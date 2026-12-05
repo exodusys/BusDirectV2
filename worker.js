@@ -2,7 +2,7 @@ import { buildIndex } from './gtfs.js';
 import { handleApi } from './api.js';
 
 // Cloudflare Worker : stocke les GTFS sélectionnés dans R2 et les met à jour par cron.
-// Bindings : R2 "BUCKET", KV "CFG", secret "ADMIN_TOKEN".
+// Binding : R2 "BUCKET" (config, GTFS, index). Secret ADMIN_TOKEN facultatif.
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -11,7 +11,23 @@ const CORS = {
 };
 const json = (d, s = 200) =>
   new Response(JSON.stringify(d), { status: s, headers: { ...CORS, 'Content-Type': 'application/json' } });
-const authed = (req, env) => req.headers.get('Authorization') === 'Bearer ' + env.ADMIN_TOKEN;
+// Configuration rangée dans R2 (aucun espace KV à créer)
+const r2kv = (B) => ({
+  get: async (k) => { const o = await B.get('cfg/' + k); return o ? o.text() : null; },
+  put: (k, v) => B.put('cfg/' + k, v),
+});
+const withCfg = (env) => (env.CFG ? env : { ...env, CFG: r2kv(env.BUCKET) });
+
+// Jeton admin : secret ADMIN_TOKEN si défini, sinon le premier jeton envoyé est enregistré
+async function authed(req, env) {
+  const h = req.headers.get('Authorization') || '';
+  if (!h.startsWith('Bearer ') || h.length < 15) return false;
+  const tok = h.slice(7);
+  if (env.ADMIN_TOKEN) return tok === env.ADMIN_TOKEN;
+  const saved = await env.CFG.get('admin_token');
+  if (!saved) { await env.CFG.put('admin_token', tok); return true; }
+  return saved === tok;
+}
 
 async function getConfig(env) {
   return JSON.parse((await env.CFG.get('feeds')) || '[]');
@@ -56,6 +72,7 @@ async function refreshAll(env) {
 
 export default {
   async fetch(req, env, ctx) {
+    env = withCfg(env);
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
     const url = new URL(req.url);
     const p = url.pathname;
@@ -108,7 +125,7 @@ export default {
     if (p === '/proxy') {
       const target = url.searchParams.get('url');
       const known = (await getConfig(env)).some((f) => f.url === target);
-      if (!target || (!known && !authed(req, env) && !/^https:\/\//.test(target))) return json({ error: 'url' }, 400);
+      if (!target || (!known && !(await authed(req, env)) && !/^https:\/\//.test(target))) return json({ error: 'url' }, 400);
       const up = await fetch(target);
       const name = (url.searchParams.get('name') || 'gtfs').replace(/[^\w-]/g, '');
       return new Response(up.body, {
@@ -125,14 +142,14 @@ export default {
 
     // Admin
     if (p === '/config' && req.method === 'PUT') {
-      if (!authed(req, env)) return json({ error: 'non autorisé' }, 401);
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       const feeds = await req.json();
       if (!Array.isArray(feeds)) return json({ error: 'tableau attendu' }, 400);
       await env.CFG.put('feeds', JSON.stringify(feeds));
       return json({ ok: true, count: feeds.length });
     }
     if (p === '/refresh' && req.method === 'POST') {
-      if (!authed(req, env)) return json({ error: 'non autorisé' }, 401);
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       ctx.waitUntil(refreshAll(env));
       return json({ ok: true, message: 'Mise à jour lancée en arrière-plan' });
     }
@@ -142,6 +159,7 @@ export default {
 
   // Cron : mise à jour automatique
   async scheduled(event, env, ctx) {
+    env = withCfg(env);
     ctx.waitUntil(refreshAll(env));
   },
 };

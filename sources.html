@@ -56,9 +56,9 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
 <main>
   <details id="settings">
     <summary>Réglages</summary>
-    <p class="meta">Worker Cloudflare (URL + jeton ADMIN_TOKEN). Stockés seulement dans ce navigateur.</p>
+    <p class="meta">Worker Cloudflare. Le jeton est créé automatiquement : garde-le (il est lié à ce navigateur) pour pouvoir synchroniser depuis un autre appareil.</p>
     <div class="row">
-      <input id="wurl" placeholder="https://busdirect-gtfs.xxx.workers.dev" style="flex:1">
+      <input id="wurl" placeholder="https://busdirectv2.zdhmch4gnb-2ab.workers.dev" style="flex:1">
       <input id="wtok" type="password" placeholder="Jeton">
     </div>
     <p class="meta">Clé API Transitland (gratuite sur transit.land) :</p>
@@ -90,6 +90,10 @@ const nrm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'')
 const safeId=s=>String(s).replace(/[^\w-]+/g,'_').slice(0,90);
 
 let feeds=[], sel=new Map(JSON.parse(LS('sel2')||'[]')), open=new Set();
+const DEF_WORKER='https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
+if(!LS('wurl'))SS('wurl',DEF_WORKER);
+// Jeton créé automatiquement la première fois (enregistré par le Worker à la première synchro)
+if(!LS('wtok'))SS('wtok',[...crypto.getRandomValues(new Uint8Array(24))].map(b=>b.toString(16).padStart(2,'0')).join(''));
 ['wurl','wtok','gzurl','tlkey'].forEach(k=>$(k).value=LS(k));
 $('wsave').onclick=()=>{['wurl','wtok','gzurl','tlkey'].forEach(k=>SS(k,$(k).value.trim()));log('Réglages enregistrés.')};
 $('countries').innerHTML=EU.map(c=>`<option value="${cname(c)}">`).join('');

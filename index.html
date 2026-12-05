@@ -83,7 +83,7 @@ var h=document.head,m1=document.createElement('meta');m1.name='theme-color';m1.c
 <script>
  
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
-const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirect-gtfs.REMPLACE.workers.dev';
+const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
 const PLAN_VERSIONS = ['v5','v4','v3','v2','v1'];
 

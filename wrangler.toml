@@ -1,19 +1,16 @@
-name = "busdirect-gtfs"
+name = "busdirectv2"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 
-# Mise à jour chaque nuit à 03:17 UTC
+# Mise à jour automatique des GTFS chaque nuit à 03:17 UTC
 [triggers]
 crons = ["17 3 * * *"]
 
+# Fichiers GTFS, index et configuration
 [[r2_buckets]]
 binding = "BUCKET"
 bucket_name = "busdirect-gtfs"
 
-[[kv_namespaces]]
-binding = "CFG"
-id = "REMPLACE_PAR_L_ID_KV"
-
-# Le traitement des gros GTFS demande le forfait Workers Paid (limite CPU plus élevée)
-[limits]
-cpu_ms = 300000
+# Forfait Workers Paid uniquement : retire le # des deux lignes suivantes
+# [limits]
+# cpu_ms = 300000
