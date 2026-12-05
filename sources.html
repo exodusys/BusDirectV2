@@ -27,6 +27,10 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
 #settings{padding:10px 12px}
 #bar{position:fixed;bottom:0;left:0;right:0;background:var(--card);padding:10px 14px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;align-items:center;border-top:1px solid #8883}
 #bar span{flex:1;font-size:13px;color:var(--mut)}
+#licbox .lrow{background:var(--card2);border-radius:12px;padding:10px;margin:6px 0}
+#licbox .lrow b{font-size:14px}.lim{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.ok{background:#22c55e33}.no{background:#ef444440}.wa{background:#f59e0b44}
+.tag.lic{cursor:help}
 #log{white-space:pre-wrap;font:12px ui-monospace,monospace;color:var(--mut);max-height:140px;overflow:auto}
 </style>
 </head>
@@ -42,8 +46,9 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
     </select>
     <select id="lic">
       <option value="CC-BY-4.0">CC BY 4.0</option>
-      <option value="open">Licences ouvertes</option>
-      <option value="all">Toutes</option>
+      <option value="@com">Usage commercial autorisé</option>
+      <option value="@closed">Utilisable dans une app non libre</option>
+      <option value="all">Toutes les licences</option>
     </select>
     <button class="pri" id="load">Charger</button>
   </div>
@@ -67,6 +72,10 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
     <input id="gzurl" style="width:100%" placeholder="https://…/feeds.json">
     <div class="row" style="margin-top:8px"><button id="wsave">Enregistrer</button><button id="wstat">État du Worker</button></div>
   </details>
+  <details id="licbox">
+    <summary style="padding:10px 12px">Licences trouvées et leurs limites</summary>
+    <div id="liclist" style="padding:0 12px 12px"><p class="meta">Charge un catalogue pour voir les licences.</p></div>
+  </details>
   <div id="log"></div>
   <div id="list"></div>
 </main>
@@ -78,7 +87,40 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
 
 <script>
 const EU=['AL','AD','AT','BA','BE','BG','BY','CH','CY','CZ','DE','DK','EE','ES','FI','FR','GB','GR','HR','HU','IE','IS','IT','LI','LT','LU','LV','MC','MD','ME','MK','MT','NL','NO','PL','PT','RO','RS','SE','SI','SK','SM','UA','VA','XK'];
-const OPEN=/^(CC-BY|CC0|ODbL|ODC-By|PDDL|etalab|DL-DE|NLOD|OGL|MIT|LO-)/i;
+// Conditions principales de chaque licence.
+// com : usage commercial · att : attribution · sa : partage à l'identique · nd : pas de modification
+const LIC={
+ 'CC0-1.0':{n:'CC0 1.0 (domaine public)',com:1,att:0,sa:0,nd:0,d:'Aucune obligation. Citer la source reste une bonne pratique.'},
+ 'PDDL-1.0':{n:'ODC PDDL (domaine public)',com:1,att:0,sa:0,nd:0,d:'Aucune obligation.'},
+ 'DL-DE-ZERO-2.0':{n:'Datenlizenz Deutschland Zero 2.0',com:1,att:0,sa:0,nd:0,d:'Aucune obligation (Allemagne).'},
+ 'CC-BY-4.0':{n:'CC BY 4.0',com:1,att:1,sa:0,nd:0,d:'Citer la source, indiquer la licence et signaler les modifications.'},
+ 'CC-BY-3.0':{n:'CC BY 3.0',com:1,att:1,sa:0,nd:0,d:'Comme CC BY 4.0, ancienne version.'},
+ 'CC-BY-2.0':{n:'CC BY 2.0',com:1,att:1,sa:0,nd:0,d:'Comme CC BY 4.0, ancienne version.'},
+ 'CC-BY-SA-4.0':{n:'CC BY-SA 4.0',com:1,att:1,sa:1,nd:0,d:'Citer la source. Les données modifiées doivent être redistribuées sous la même licence.'},
+ 'CC-BY-SA-3.0':{n:'CC BY-SA 3.0',com:1,att:1,sa:1,nd:0,d:'Comme CC BY-SA 4.0, ancienne version.'},
+ 'CC-BY-NC-4.0':{n:'CC BY-NC 4.0',com:0,att:1,sa:0,nd:0,d:'Interdit tout usage commercial (publicité, abonnement, vente).'},
+ 'CC-BY-NC-SA-4.0':{n:'CC BY-NC-SA 4.0',com:0,att:1,sa:1,nd:0,d:'Pas d’usage commercial, et même licence pour les données modifiées.'},
+ 'CC-BY-ND-4.0':{n:'CC BY-ND 4.0',com:1,att:1,sa:0,nd:1,d:'Aucune modification autorisée : filtrer ou fusionner les données peut déjà poser problème.'},
+ 'CC-BY-NC-ND-4.0':{n:'CC BY-NC-ND 4.0',com:0,att:1,sa:0,nd:1,d:'Pas d’usage commercial ni de modification.'},
+ 'ODbL-1.0':{n:'ODbL 1.0',com:1,att:1,sa:1,nd:0,d:'Citer la source. Une base de données dérivée publiée doit rester sous ODbL (partage à l’identique de la base, pas de l’app).'},
+ 'ODC-By-1.0':{n:'ODC Attribution 1.0',com:1,att:1,sa:0,nd:0,d:'Citer la source.'},
+ 'etalab-2.0':{n:'Licence Ouverte / Etalab 2.0',com:1,att:1,sa:0,nd:0,d:'Citer la source et la date de mise à jour (France).'},
+ 'DL-DE-BY-2.0':{n:'Datenlizenz Deutschland Namensnennung 2.0',com:1,att:1,sa:0,nd:0,d:'Citer la source (Allemagne).'},
+ 'NLOD-2.0':{n:'Norwegian Licence for Open Government Data 2.0',com:1,att:1,sa:0,nd:0,d:'Citer la source (Norvège).'},
+ 'OGL-UK-3.0':{n:'Open Government Licence 3.0',com:1,att:1,sa:0,nd:0,d:'Citer la source (Royaume-Uni).'},
+ 'IODL-2.0':{n:'Italian Open Data Licence 2.0',com:1,att:1,sa:0,nd:0,d:'Citer la source (Italie).'},
+ 'MIT':{n:'MIT',com:1,att:1,sa:0,nd:0,d:'Garder la mention de copyright.'},
+ 'Apache-2.0':{n:'Apache 2.0',com:1,att:1,sa:0,nd:0,d:'Garder la mention de copyright et la licence.'},
+ 'opentransportdata.swiss':{n:'Conditions opentransportdata.swiss',com:1,att:1,sa:0,nd:0,d:'Gratuit, même en commercial. Citer la source, clé API et limites de requêtes pour certains services (Suisse).'},
+};
+const licInfo=id=>LIC[id]||(id?{n:id,com:null,att:null,sa:null,nd:null,d:'Licence spécifique : lis les conditions du producteur avant de l’utiliser.',custom:1}:{n:'Licence inconnue',com:null,att:null,sa:null,nd:null,d:'Aucune licence indiquée : considère que tout usage nécessite une autorisation du producteur.',unk:1});
+const limTags=i=>[
+  i.com===1?['ok','Commercial ✓']:i.com===0?['no','Pas commercial']:['wa','Commercial ?'],
+  i.att===1?['wa','Attribution']:i.att===0?['ok','Sans attribution']:null,
+  i.sa===1?['wa','Partage identique']:null,
+  i.nd===1?['no','Pas de modification']:null,
+].filter(Boolean);
+const usable=(i,mode)=>mode==='@com'?i.com===1&&!i.nd:mode==='@closed'?i.com===1&&!i.nd&&!i.sa:true;
 const $=id=>document.getElementById(id);
 const LS=k=>{try{return localStorage.getItem('bdsrc_'+k)||''}catch(e){return ''}};
 const SS=(k,v)=>{try{localStorage.setItem('bdsrc_'+k,v)}catch(e){}};
@@ -107,11 +149,24 @@ function countryCodes(){
 function lic(l){
   if(!l)return '';
   if(typeof l==='object')l=l['spdx-identifier']||l.spdx_identifier||l.spdx||l.id||l.url||'';
-  l=String(l).trim();
-  if(/creativecommons\.org\/licenses\/by\/4\.0/i.test(l)||/^cc[- ]?by[- ]?4\.0$/i.test(l))return 'CC-BY-4.0';
-  if(/creativecommons\.org\/publicdomain\/zero/i.test(l))return 'CC0-1.0';
-  if(/opendatacommons\.org\/licenses\/odbl/i.test(l))return 'ODbL-1.0';
-  if(/etalab|licence-ouverte|open-licence/i.test(l))return 'etalab-2.0';
+  l=String(l).trim(); const L=l.toLowerCase();
+  let m=/creativecommons\.org\/licenses\/([a-z-]+)\/(\d\.\d)/.exec(L);
+  if(m)return 'CC-'+m[1].toUpperCase()+'-'+m[2];
+  m=/^cc[- ]?(by(?:[- ](?:nc|sa|nd))*)[- ]?(\d\.\d)?$/.exec(L);
+  if(m)return 'CC-'+m[1].toUpperCase().replace(/ /g,'-')+'-'+(m[2]||'4.0');
+  if(/publicdomain\/zero|^cc0/.test(L))return 'CC0-1.0';
+  if(/odbl/.test(L))return 'ODbL-1.0';
+  if(/pddl/.test(L))return 'PDDL-1.0';
+  if(/odc[-_ ]?by|opendatacommons\.org\/licenses\/by/.test(L))return 'ODC-By-1.0';
+  if(/etalab|licence[- ]ouverte|open[- ]licen[cs]e.*france|lo-2/.test(L))return 'etalab-2.0';
+  if(/dl-de[-\/]zero|zero-2-0/.test(L))return 'DL-DE-ZERO-2.0';
+  if(/dl-de[-\/]by|by-2-0|datenlizenz/.test(L))return 'DL-DE-BY-2.0';
+  if(/nlod/.test(L))return 'NLOD-2.0';
+  if(/open-government-licence|ogl/.test(L))return 'OGL-UK-3.0';
+  if(/iodl/.test(L))return 'IODL-2.0';
+  if(/opentransportdata\.swiss/.test(L))return 'opentransportdata.swiss';
+  if(/^mit$/.test(L))return 'MIT';
+  if(/apache/.test(L))return 'Apache-2.0';
   return l;
 }
 // Passe par le Worker si possible (évite les blocages CORS)
@@ -215,17 +270,17 @@ async function loadGtfsZone(){
 // ---------- Affichage par pays ----------
 function visible(){
   const q=nrm($('q').value), m=$('lic').value, cc=countryCodes();
-  return feeds.filter(f=>(m==='all'||(m==='open'?OPEN.test(f.license):f.license==='CC-BY-4.0'))
+  return feeds.filter(f=>(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):(f.license||'?')===m))
     &&(!cc||cc.includes(f.country))&&(!q||nrm(f.name+' '+(f.place||'')+' '+f.url).includes(q)));
 }
 function card(f){
   const d=document.createElement('label');d.className='card';
   d.innerHTML=`<input type="checkbox"><div><b></b><div class="meta"></div>
-    <span class="tag cat"></span><span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${f.key?'<span class="tag key">clé requise</span>':''}</div>`;
+    <span class="tag cat"></span><span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(licInfo(f.license)).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.key?'<span class="tag key">clé requise</span>':''}</div>`;
   d.querySelector('b').textContent=f.name+(f.place?' ('+f.place+')':'');
   d.querySelector('.meta').textContent=f.url;
   d.querySelector('.cat').textContent=f.cat;
-  d.querySelector('.lic').textContent=f.license||'licence ?';
+  const li=licInfo(f.license);d.querySelector('.lic').textContent=li.n;d.querySelector('.lic').title=li.d;
   const cb=d.querySelector('input');cb.checked=sel.has(f.id);
   cb.onchange=()=>{cb.checked?sel.set(f.id,f):sel.delete(f.id);saveSel();render(true)};
   return d;
@@ -251,7 +306,23 @@ function render(keepScroll){
     L.appendChild(det);
   }
   count();
+  if(!keepScroll)renderLic();
   if(keepScroll)scrollTo(0,y);
+}
+function renderLic(){
+  const by={};feeds.forEach(f=>{const k=f.license||'?';by[k]=(by[k]||0)+1});
+  const keys=Object.keys(by).sort((a,b)=>by[b]-by[a]);
+  const sel_=$('lic'),cur=sel_.value;
+  [...sel_.querySelectorAll('option.dyn')].forEach(o=>o.remove());
+  keys.forEach(k=>{const o=document.createElement('option');o.className='dyn';o.value=k;o.textContent=licInfo(k==='?'?'':k).n+' ('+by[k]+')';sel_.appendChild(o)});
+  sel_.value=[...sel_.options].some(o=>o.value===cur)?cur:'CC-BY-4.0';
+  const box=$('liclist');box.innerHTML=keys.length?'':'<p class="meta">Charge un catalogue pour voir les licences.</p>';
+  keys.forEach(k=>{const i=licInfo(k==='?'?'':k),r=document.createElement('div');r.className='lrow';
+    r.innerHTML=`<b></b> <span class="cnt">${by[k]} source(s)</span><div class="lim">${limTags(i).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}</div><p class="meta" style="margin:6px 0 4px"></p><button class="sm">Afficher ces sources</button>`;
+    r.querySelector('b').textContent=i.n;r.querySelector('p').textContent=i.d;
+    r.querySelector('button').onclick=()=>{$('lic').value=k;render();scrollTo(0,0)};
+    box.appendChild(r)});
+  box.insertAdjacentHTML('beforeend','<p class="meta">Résumé indicatif, pas un avis juridique : vérifie toujours les conditions exactes du producteur.</p>');
 }
 const saveSel=()=>SS('sel2',JSON.stringify([...sel]));
 const count=()=>$('count').textContent=sel.size+' sélectionnée(s) · '+feeds.length+' chargées';
@@ -283,7 +354,9 @@ $('sync').onclick=async()=>{
   const w=LS('wurl'),t=LS('wtok');
   if(!w||!t)return log('Configure l’URL du Worker et le jeton dans les réglages.');
   const body=[...sel.values()].map(({id,name,country,url,kind,license,attribution})=>({id,name,country,url,kind,license,attribution}));
-  const bad=body.filter(f=>f.license!=='CC-BY-4.0').length, keyed=[...sel.values()].filter(f=>f.key).length;
+  const risky=body.map(f=>[f,licInfo(f.license)]).filter(([,i])=>i.com!==1||i.nd||i.sa);
+  if(risky.length&&!confirm('Attention, '+risky.length+' source(s) ont des limites :\n'+risky.slice(0,8).map(([f,i])=>'• '+f.name+' — '+i.n+' : '+i.d).join('\n')+(risky.length>8?'\n…':'')+'\n\nContinuer ?'))return;
+  const bad=0, keyed=[...sel.values()].filter(f=>f.key).length;
   if(bad&&!confirm(bad+' source(s) ne sont pas en CC BY 4.0. Continuer ?'))return;
   if(keyed)log('⚠ '+keyed+' source(s) demandent une clé API : ajoute-la dans la configuration du Worker (champ headers).');
   try{
