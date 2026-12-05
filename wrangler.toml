@@ -10,7 +10,7 @@ crons = ["*/10 * * * *"]
 # "github" : indexation par GitHub Actions (forfait Workers gratuit). Mettre "worker" avec le forfait Workers Paid.
 INDEXER = "github"
 # Dépôt où tourne le workflow (pour le lancer dès qu'une source est installée, avec le secret GH_TOKEN)
-GH_REPO = "exodusys/BusDirect"
+GH_REPO = "exodusys/BusDirectV2"
 BATCH = "10"
 
 # Fichiers GTFS, index et configuration

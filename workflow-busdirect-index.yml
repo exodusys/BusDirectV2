@@ -1,0 +1,32 @@
+# Indexation des GTFS BusDirect (gratuit, sans les limites du forfait Workers gratuit)
+name: BusDirect – indexation GTFS
+
+on:
+  schedule:
+    - cron: '17 * * * *'        # chaque heure
+  workflow_dispatch:             # bouton « Run workflow »
+  repository_dispatch:
+    types: [busdirect-index]     # déclenché par le Worker quand tu installes des sources
+
+concurrency:
+  group: busdirect-index
+  cancel-in-progress: false
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Installer le client R2
+        run: npm install --no-save --no-package-lock @aws-sdk/client-s3
+      - name: Télécharger et indexer
+        run: node --max-old-space-size=6500 indexer/run.mjs
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: busdirect-gtfs

@@ -24,6 +24,10 @@ Rien d'autre à configurer :
 
 Elle impose d'afficher la source et la licence. Chaque trajet porte le champ `source`, et `/feeds` renvoie `attribution`.
 
+## Important depuis un iPhone
+
+iOS n'envoie pas les dossiers dont le nom commence par un point, comme `.github`. Une copie du workflow est donc fournie sous le nom `workflow-busdirect-index.yml`. Sur GitHub, ouvre **Add file → Create new file**, nomme le fichier `.github/workflows/busdirect-index.yml` et colle son contenu.
+
 ## Indexation par GitHub Actions (forfait Workers gratuit)
 
 Le forfait gratuit de Cloudflare ne laisse pas assez de calcul au Worker pour indexer les GTFS. C'est donc GitHub Actions qui télécharge et indexe les sources, puis range le résultat dans R2. Le Worker se contente de répondre à l'app.
