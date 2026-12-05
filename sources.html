@@ -5,23 +5,29 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>BusDirect – Sources GTFS</title>
 <style>
-:root{--bg:#0f1115;--card:#181b22;--fg:#e8eaf0;--mut:#8a90a0;--acc:#3b82f6;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444}
-@media (prefers-color-scheme:light){:root{--bg:#f4f5f8;--card:#fff;--fg:#14161c;--mut:#667}}
+:root{--bg:#0f1115;--card:#181b22;--card2:#20242d;--fg:#e8eaf0;--mut:#8a90a0;--acc:#3b82f6}
+@media (prefers-color-scheme:light){:root{--bg:#f4f5f8;--card:#fff;--card2:#f0f2f6;--fg:#14161c;--mut:#667}}
 *{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg)}
 header{position:sticky;top:0;z-index:5;background:var(--bg);padding:12px 14px 8px;border-bottom:1px solid #8883}
 h1{font-size:18px;margin:0 0 8px}a{color:var(--acc)}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px}
 input,select,button{font:inherit;padding:8px 10px;border-radius:10px;border:1px solid #8885;background:var(--card);color:var(--fg)}
-button{cursor:pointer}button.pri{background:var(--acc);color:#fff;border:0}
+button{cursor:pointer}button.pri{background:var(--acc);color:#fff;border:0}button.sm{padding:4px 9px;font-size:13px}
 main{padding:10px 14px 90px}
-.card{background:var(--card);border-radius:14px;padding:12px;margin:8px 0;display:flex;gap:10px;align-items:flex-start}
-.card input[type=checkbox]{margin-top:4px;width:20px;height:20px}
-.meta{color:var(--mut);font-size:13px}.tag{display:inline-block;font-size:11px;padding:2px 7px;border-radius:99px;background:#8882;margin:2px 4px 0 0}
-.tag.rt{background:#22c55e33}.tag.lic{background:#3b82f633}
-details{background:var(--card);border-radius:14px;padding:10px 12px;margin:8px 0}
+details{background:var(--card);border-radius:14px;margin:8px 0}
+details>summary{padding:12px;cursor:pointer;display:flex;align-items:center;gap:8px;list-style:none}
+details>summary::-webkit-details-marker{display:none}
+details>summary::before{content:'▸';color:var(--mut);transition:transform .15s}details[open]>summary::before{transform:rotate(90deg)}
+.cname{flex:1;font-weight:600}.cnt{color:var(--mut);font-size:13px}
+.items{padding:0 10px 10px}
+.card{background:var(--card2);border-radius:12px;padding:10px;margin:6px 0;display:flex;gap:10px;align-items:flex-start}
+.card input{margin-top:3px;width:20px;height:20px;flex:none}
+.meta{color:var(--mut);font-size:12px;word-break:break-all}.tag{display:inline-block;font-size:11px;padding:2px 7px;border-radius:99px;background:#8882;margin:3px 4px 0 0}
+.tag.rt{background:#22c55e33}.tag.lic{background:#3b82f633}.tag.cat{background:#a855f733}.tag.key{background:#f59e0b44}
+#settings{padding:10px 12px}
 #bar{position:fixed;bottom:0;left:0;right:0;background:var(--card);padding:10px 14px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;align-items:center;border-top:1px solid #8883}
 #bar span{flex:1;font-size:13px;color:var(--mut)}
-#log{white-space:pre-wrap;font:12px ui-monospace,monospace;color:var(--mut);max-height:160px;overflow:auto}
+#log{white-space:pre-wrap;font:12px ui-monospace,monospace;color:var(--mut);max-height:140px;overflow:auto}
 </style>
 </head>
 <body>
@@ -29,30 +35,37 @@ details{background:var(--card);border-radius:14px;padding:10px 12px;margin:8px 0
   <h1>Sources GTFS / GTFS‑RT (Europe)</h1>
   <div class="row">
     <select id="src">
-      <option value="transitous">Catalogue Transitous (Europe)</option>
-      <option value="gtfszone">Catalogue gtfs.zone (URL JSON)</option>
+      <option value="transitous">Transitous</option>
+      <option value="mdb">Mobility Database</option>
+      <option value="transitland">Transitland</option>
+      <option value="gtfszone">gtfs.zone (URL JSON)</option>
     </select>
     <select id="lic">
-      <option value="CC-BY-4.0">CC BY 4.0 seulement</option>
-      <option value="open">Toutes licences ouvertes</option>
+      <option value="CC-BY-4.0">CC BY 4.0</option>
+      <option value="open">Licences ouvertes</option>
       <option value="all">Toutes</option>
     </select>
-    <input id="q" placeholder="Filtrer (pays, nom…)" style="flex:1;min-width:140px">
     <button class="pri" id="load">Charger</button>
+  </div>
+  <div class="row">
+    <input id="country" list="countries" placeholder="Pays (ex. Suisse, FR)" style="flex:1;min-width:120px">
+    <datalist id="countries"></datalist>
+    <input id="q" placeholder="Nom, ville, opérateur…" style="flex:1;min-width:120px">
   </div>
 </header>
 <main>
-  <details>
-    <summary>Réglages Cloudflare</summary>
-    <p class="meta">URL de ton Worker (voir README) et jeton d'admin. Stockés uniquement dans ce navigateur.</p>
+  <details id="settings">
+    <summary>Réglages</summary>
+    <p class="meta">Worker Cloudflare (URL + jeton ADMIN_TOKEN). Stockés seulement dans ce navigateur.</p>
     <div class="row">
       <input id="wurl" placeholder="https://busdirect-gtfs.xxx.workers.dev" style="flex:1">
-      <input id="wtok" type="password" placeholder="Jeton ADMIN_TOKEN">
-      <button id="wsave">Enregistrer</button>
-      <button id="wstat">État du Worker</button>
+      <input id="wtok" type="password" placeholder="Jeton">
     </div>
-    <p class="meta">URL JSON gtfs.zone (export du catalogue) :</p>
+    <p class="meta">Clé API Transitland (gratuite sur transit.land) :</p>
+    <input id="tlkey" style="width:100%" placeholder="apikey">
+    <p class="meta">URL JSON du catalogue gtfs.zone :</p>
     <input id="gzurl" style="width:100%" placeholder="https://…/feeds.json">
+    <div class="row" style="margin-top:8px"><button id="wsave">Enregistrer</button><button id="wstat">État du Worker</button></div>
   </details>
   <div id="log"></div>
   <div id="list"></div>
@@ -64,122 +77,211 @@ details{background:var(--card);border-radius:14px;padding:10px 12px;margin:8px 0
 </div>
 
 <script>
-const EU=['al','ad','at','ba','be','bg','by','ch','cy','cz','de','dk','ee','es','fi','fr','gb','uk','gr','hr','hu','ie','is','it','li','lt','lu','lv','mc','md','me','mk','mt','nl','no','pl','pt','ro','rs','se','si','sk','sm','ua','va','xk','eu'];
-const OPEN=/^(CC-BY|CC0|ODbL|ODC-By|PDDL|etalab|DL-DE|NLOD|OGL|MIT)/i;
-const TR_API='https://api.github.com/repos/public-transport/transitous/contents/feeds';
-const TR_RAW='https://raw.githubusercontent.com/public-transport/transitous/main/feeds/';
+const EU=['AL','AD','AT','BA','BE','BG','BY','CH','CY','CZ','DE','DK','EE','ES','FI','FR','GB','GR','HR','HU','IE','IS','IT','LI','LT','LU','LV','MC','MD','ME','MK','MT','NL','NO','PL','PT','RO','RS','SE','SI','SK','SM','UA','VA','XK'];
+const OPEN=/^(CC-BY|CC0|ODbL|ODC-By|PDDL|etalab|DL-DE|NLOD|OGL|MIT|LO-)/i;
+const $=id=>document.getElementById(id);
 const LS=k=>{try{return localStorage.getItem('bdsrc_'+k)||''}catch(e){return ''}};
 const SS=(k,v)=>{try{localStorage.setItem('bdsrc_'+k,v)}catch(e){}};
-const $=id=>document.getElementById(id);
-let feeds=[], sel=new Set(JSON.parse(LS('sel')||'[]'));
-
 const log=m=>{$('log').textContent+=m+'\n';$('log').scrollTop=1e9};
-['wurl','wtok','gzurl'].forEach(k=>$(k).value=LS(k));
-$('wsave').onclick=()=>{['wurl','wtok','gzurl'].forEach(k=>SS(k,$(k).value.trim()));log('Réglages enregistrés.')};
+const flag=cc=>/^[A-Z]{2}$/.test(cc)?String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65)):'🌐';
+const DN=(()=>{try{return new Intl.DisplayNames(['fr'],{type:'region'})}catch(e){return null}})();
+const cname=cc=>{if(cc==='UK')cc='GB';try{return DN?DN.of(cc):cc}catch(e){return cc||'Inconnu'}};
+const nrm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');
+const safeId=s=>String(s).replace(/[^\w-]+/g,'_').slice(0,90);
 
-// Normalise une licence (chaîne, objet SPDX, URL) en identifiant
+let feeds=[], sel=new Map(JSON.parse(LS('sel2')||'[]')), open=new Set();
+['wurl','wtok','gzurl','tlkey'].forEach(k=>$(k).value=LS(k));
+$('wsave').onclick=()=>{['wurl','wtok','gzurl','tlkey'].forEach(k=>SS(k,$(k).value.trim()));log('Réglages enregistrés.')};
+$('countries').innerHTML=EU.map(c=>`<option value="${cname(c)}">`).join('');
+$('src').value=LS('src')||'transitous';
+
+// Pays saisi -> codes ISO (accepte nom français ou code)
+function countryCodes(){
+  const v=nrm($('country').value.trim()); if(!v) return null;
+  return EU.filter(c=>nrm(c)===v||nrm(cname(c)).includes(v)).concat(v==='uk'?['GB']:[]);
+}
 function lic(l){
   if(!l)return '';
-  if(typeof l==='object')l=l['spdx-identifier']||l.spdx_identifier||l.spdx||l.id||l.name||l.url||'';
-  l=String(l);
+  if(typeof l==='object')l=l['spdx-identifier']||l.spdx_identifier||l.spdx||l.id||l.url||'';
+  l=String(l).trim();
   if(/creativecommons\.org\/licenses\/by\/4\.0/i.test(l)||/^cc[- ]?by[- ]?4\.0$/i.test(l))return 'CC-BY-4.0';
+  if(/creativecommons\.org\/publicdomain\/zero/i.test(l))return 'CC0-1.0';
+  if(/opendatacommons\.org\/licenses\/odbl/i.test(l))return 'ODbL-1.0';
+  if(/etalab|licence-ouverte|open-licence/i.test(l))return 'etalab-2.0';
   return l;
 }
+// Passe par le Worker si possible (évite les blocages CORS)
+async function getText(u){
+  const w=LS('wurl');
+  try{const r=await fetch(u,{cache:'no-store'});if(r.ok)return await r.text()}catch(e){}
+  if(w){const r=await fetch(w+'/catalog?u='+encodeURIComponent(u));if(r.ok)return await r.text()}
+  throw new Error('inaccessible : '+u);
+}
+// Parseur CSV complet (guillemets, retours à la ligne)
+function csv(t){
+  const rows=[];let row=[],cur='',q=false;
+  for(let i=0;i<t.length;i++){const c=t[i];
+    if(q){if(c==='"'){if(t[i+1]==='"'){cur+='"';i++}else q=false}else cur+=c}
+    else if(c==='"')q=true;else if(c===','){row.push(cur);cur=''}
+    else if(c==='\n'){row.push(cur);rows.push(row);row=[];cur=''}else if(c!=='\r')cur+=c}
+  if(cur||row.length){row.push(cur);rows.push(row)}
+  const h=rows.shift()||[];return rows.map(r=>Object.fromEntries(h.map((k,i)=>[k,r[i]??''])));
+}
 
-// Catalogue Transitous : un fichier JSON par pays
+// ---------- Catalogues ----------
 async function loadTransitous(){
-  const r=await fetch(TR_API,{cache:'no-store'});
-  if(!r.ok)throw new Error('GitHub '+r.status);
-  const files=(await r.json()).filter(f=>f.name.endsWith('.json')&&EU.includes(f.name.split(/[-_.]/)[0]));
-  const out=[];
-  await Promise.all(files.map(async f=>{
+  const files=JSON.parse(await getText('https://api.github.com/repos/public-transport/transitous/contents/feeds'))
+    .filter(f=>f.name.endsWith('.json')&&EU.includes(f.name.split(/[-_.]/)[0].toUpperCase()));
+  const cc=countryCodes(), out=[];
+  await Promise.all(files.filter(f=>!cc||cc.includes(f.name.split(/[-_.]/)[0].toUpperCase())).map(async f=>{
     try{
-      const j=await (await fetch(TR_RAW+f.name)).json();
-      const cc=f.name.split(/[-_.]/)[0].toUpperCase();
+      const j=JSON.parse(await getText('https://raw.githubusercontent.com/public-transport/transitous/main/feeds/'+f.name));
+      const c=f.name.split(/[-_.]/)[0].toUpperCase();
       for(const s of j.sources||[]){
-        if(!s.url||(s.type&&!/^(http|url)$/.test(s.type)))continue; // ignore références atlas/MDB
-        out.push({id:(cc+'-'+(s.name||s.url)).replace(/[^\w-]+/g,'_').slice(0,80),
-          name:s.name||s.url,country:cc,url:s.url,
-          kind:s.spec==='gtfs-rt'?'rt':'static',
-          license:lic(s.license),attribution:s.license?.['attribution-text']||s.name||''});
+        if(!s.url||(s.type&&!/^(http|url)$/.test(s.type)))continue;
+        out.push({id:safeId('tr-'+c+'-'+(s.name||s.url)),cat:'Transitous',name:s.name||s.url,country:c,url:s.url,
+          kind:s.spec==='gtfs-rt'?'rt':'static',license:lic(s.license),attribution:s.license?.['attribution-text']||s.name||''});
       }
     }catch(e){log('⚠ '+f.name+' : '+e.message)}
   }));
   return out;
 }
-
-// Catalogue gtfs.zone : parseur tolérant (tableau, {feeds:[]}, DMFR…)
+async function loadMdb(){
+  // CSV v2 (actuel), avec repli sur l'ancien CSV
+  let txt; try{txt=await getText('https://files.mobilitydatabase.org/feeds_v2.csv')}catch(e){txt=await getText('https://storage.googleapis.com/storage/v1/b/mdb-csv/o/sources.csv?alt=media')}
+  const rows=csv(txt);
+  const cc=countryCodes();
+  return rows.filter(r=>{const c=(r['location.country_code']||'').toUpperCase();return EU.includes(c)&&(!cc||cc.includes(c))&&!/deprecated|inactive/.test(r.status||'')&&!r['redirect.id']})
+    .map(r=>({id:safeId('mdb-'+String(r.id||r.mdb_source_id).replace(/^mdb-/,'')),cat:'Mobility Database',
+      name:[r.provider,r.name].filter(Boolean).join(' – ')||('MDB '+(r.id||r.mdb_source_id)),
+      place:r['location.municipality']||r['location.subdivision_name']||'',
+      country:r['location.country_code'].toUpperCase(),
+      url:r['urls.latest']||r['urls.direct_download'],
+      kind:r.data_type==='gtfs-rt'?'rt':'static',license:lic(r['urls.license']),
+      key:r['urls.authentication_type']&&r['urls.authentication_type']!=='0',
+      attribution:r.provider||''}))
+    .filter(f=>f.url);
+}
+async function loadTransitland(){
+  const key=LS('tlkey'); if(!key) throw new Error('Ajoute ta clé API Transitland dans les réglages');
+  const cc=countryCodes()||EU;
+  if(cc.length>8&&!confirm('Charger Transitland pour toute l’Europe ('+cc.length+' pays) ? C’est plus long. Sinon, choisis un pays.'))return [];
+  const out=[], api='https://transit.land/api/v2/rest/';
+  for(const c of cc){
+    try{
+      // Opérateurs du pays -> identifiants de flux
+      const ids=new Set(); let after=0;
+      for(let page=0;page<5;page++){
+        const j=JSON.parse(await getText(`${api}operators?adm0_iso=${c}&limit=100&after=${after}&apikey=${key}`));
+        (j.operators||[]).forEach(o=>(o.feeds||[]).forEach(f=>ids.add(f.onestop_id)));
+        if(!j.meta?.after||!(j.operators||[]).length)break; after=j.meta.after;
+      }
+      const list=[...ids];
+      for(let i=0;i<list.length;i+=50){
+        const j=JSON.parse(await getText(`${api}feeds?onestop_id=${list.slice(i,i+50).join(',')}&limit=100&apikey=${key}`));
+        for(const f of j.feeds||[]){
+          const L=lic(f.license?.spdx_identifier||f.license?.url), base={cat:'Transitland',country:c,license:L,
+            attribution:f.license?.attribution_text||f.name||f.onestop_id,key:!!(f.authorization&&f.authorization.type)};
+          const u=f.urls||{};
+          if(u.static_current)out.push({...base,id:safeId('tl-'+f.onestop_id),name:f.name||f.onestop_id,url:u.static_current,kind:'static'});
+          for(const [k,lab] of [['realtime_trip_updates','retards'],['realtime_vehicle_positions','véhicules'],['realtime_alerts','alertes']])
+            if(u[k])out.push({...base,id:safeId('tl-'+f.onestop_id+'-'+k),name:(f.name||f.onestop_id)+' · '+lab,url:u[k],kind:'rt'});
+        }
+      }
+      log(cname(c)+' : '+list.length+' flux Transitland');
+    }catch(e){log('⚠ '+cname(c)+' : '+e.message)}
+  }
+  return out;
+}
 async function loadGtfsZone(){
-  const u=$('gzurl').value.trim()||LS('gzurl');
-  if(!u)throw new Error("Renseigne l'URL JSON du catalogue gtfs.zone dans les réglages");
-  const j=await (await fetch(u,{cache:'no-store'})).json();
-  const arr=Array.isArray(j)?j:(j.feeds||j.data||j.items||[]);
-  const out=[];
+  const u=LS('gzurl'); if(!u) throw new Error("Renseigne l'URL JSON du catalogue gtfs.zone dans les réglages");
+  const j=JSON.parse(await getText(u)), arr=Array.isArray(j)?j:(j.feeds||j.data||j.items||[]), out=[];
   for(const f of arr){
-    const cc=String(f.country||f.country_code||f.location?.country_code||f.locations?.[0]?.country_code||'').toLowerCase();
-    if(cc&&!EU.includes(cc))continue;
-    const L=lic(f.license||f.license_spdx_identifier||f.license?.spdx_identifier);
-    const base={country:cc.toUpperCase(),license:L,attribution:f.attribution||f.license?.attribution_text||f.provider||f.name||''};
-    const st=f.url||f.static_url||f.download_url||f.urls?.static_current||f.source_info?.producer_url;
-    const name=f.name||f.provider||f.id;
-    if(st)out.push({...base,id:String(f.id||name).replace(/[^\w-]+/g,'_'),name,url:st,kind:(f.spec||f.type||'').toString().includes('rt')?'rt':'static'});
-    for(const [k,v] of Object.entries(f.realtime||f.urls||{})){
-      if(/realtime|trip_updates|vehicle|alerts/i.test(k)&&typeof v==='string')
-        out.push({...base,id:String(f.id||name).replace(/[^\w-]+/g,'_')+'_'+k,name:name+' · '+k,url:v,kind:'rt'});
-    }
+    const c=String(f.country||f.country_code||f.location?.country_code||f.locations?.[0]?.country_code||'').toUpperCase();
+    if(c&&!EU.includes(c))continue;
+    const name=f.name||f.provider||f.id, base={cat:'gtfs.zone',country:c,license:lic(f.license||f.license_spdx_identifier),attribution:f.attribution||f.provider||name||''};
+    const st=f.url||f.static_url||f.download_url||f.urls?.static_current;
+    if(st)out.push({...base,id:safeId('gz-'+(f.id||name)),name,url:st,kind:String(f.spec||f.type||'').includes('rt')?'rt':'static'});
+    for(const [k,v] of Object.entries(f.realtime||f.urls||{}))
+      if(/realtime|trip_updates|vehicle|alerts/i.test(k)&&typeof v==='string')out.push({...base,id:safeId('gz-'+(f.id||name)+'-'+k),name:name+' · '+k,url:v,kind:'rt'});
   }
   return out;
 }
 
-function render(){
-  const q=$('q').value.toLowerCase(), m=$('lic').value;
-  const vis=feeds.filter(f=>(m==='all'||(m==='open'?OPEN.test(f.license):f.license==='CC-BY-4.0'))
-    &&(!q||(f.name+' '+f.country+' '+f.url).toLowerCase().includes(q)));
-  $('list').innerHTML=vis.length?'':'<p class="meta">Aucune source. Clique sur « Charger ».</p>';
-  for(const f of vis.slice(0,600)){
-    const d=document.createElement('label');d.className='card';
-    d.innerHTML=`<input type="checkbox" ${sel.has(f.id)?'checked':''}><div><b></b><div class="meta"></div>
-      <span class="tag">${f.country||'?'}</span><span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span></div>`;
-    d.querySelector('b').textContent=f.name;
-    d.querySelector('.meta').textContent=f.url;
-    d.querySelector('.lic').textContent=f.license||'licence ?';
-    d.querySelector('input').onchange=e=>{e.target.checked?sel.add(f.id):sel.delete(f.id);SS('sel',JSON.stringify([...sel]));count()};
-    $('list').appendChild(d);
-  }
-  if(vis.length>600)$('list').insertAdjacentHTML('beforeend','<p class="meta">… affine le filtre ('+vis.length+' résultats)</p>');
-  count();
+// ---------- Affichage par pays ----------
+function visible(){
+  const q=nrm($('q').value), m=$('lic').value, cc=countryCodes();
+  return feeds.filter(f=>(m==='all'||(m==='open'?OPEN.test(f.license):f.license==='CC-BY-4.0'))
+    &&(!cc||cc.includes(f.country))&&(!q||nrm(f.name+' '+(f.place||'')+' '+f.url).includes(q)));
 }
-const count=()=>$('count').textContent=sel.size+' sélectionnée(s) · '+feeds.length+' sources';
-const chosen=()=>feeds.filter(f=>sel.has(f.id));
+function card(f){
+  const d=document.createElement('label');d.className='card';
+  d.innerHTML=`<input type="checkbox"><div><b></b><div class="meta"></div>
+    <span class="tag cat"></span><span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${f.key?'<span class="tag key">clé requise</span>':''}</div>`;
+  d.querySelector('b').textContent=f.name+(f.place?' ('+f.place+')':'');
+  d.querySelector('.meta').textContent=f.url;
+  d.querySelector('.cat').textContent=f.cat;
+  d.querySelector('.lic').textContent=f.license||'licence ?';
+  const cb=d.querySelector('input');cb.checked=sel.has(f.id);
+  cb.onchange=()=>{cb.checked?sel.set(f.id,f):sel.delete(f.id);saveSel();render(true)};
+  return d;
+}
+function render(keepScroll){
+  const y=scrollY, vis=visible(), groups={};
+  vis.forEach(f=>(groups[f.country||'?']||=[]).push(f));
+  const keys=Object.keys(groups).sort((a,b)=>cname(a).localeCompare(cname(b),'fr'));
+  const L=$('list');L.innerHTML='';
+  if(!keys.length)L.innerHTML='<p class="meta">Aucune source. Choisis un catalogue puis « Charger ».</p>';
+  const single=keys.length===1;
+  for(const c of keys){
+    const arr=groups[c].sort((a,b)=>(a.kind>b.kind)-(a.kind<b.kind)||a.name.localeCompare(b.name,'fr'));
+    const n=arr.filter(f=>sel.has(f.id)).length;
+    const det=document.createElement('details');det.open=single||open.has(c);
+    det.innerHTML=`<summary><span>${flag(c)}</span><span class="cname"></span><span class="cnt">${n?n+' ✓ · ':''}${arr.length}</span><button class="sm">Tout</button></summary><div class="items"></div>`;
+    det.querySelector('.cname').textContent=c==='?'?'Pays inconnu':cname(c);
+    const fill=()=>{const box=det.querySelector('.items');if(box.childElementCount)return;arr.forEach(f=>box.appendChild(card(f)))};
+    if(det.open)fill();
+    det.ontoggle=()=>{det.open?(open.add(c),fill()):open.delete(c)};
+    det.querySelector('button').onclick=e=>{e.preventDefault();const all=arr.every(f=>sel.has(f.id));
+      arr.forEach(f=>all?sel.delete(f.id):sel.set(f.id,f));saveSel();render(true)};
+    L.appendChild(det);
+  }
+  count();
+  if(keepScroll)scrollTo(0,y);
+}
+const saveSel=()=>SS('sel2',JSON.stringify([...sel]));
+const count=()=>$('count').textContent=sel.size+' sélectionnée(s) · '+feeds.length+' chargées';
 
 $('load').onclick=async()=>{
-  $('log').textContent='';log('Chargement…');
-  try{feeds=await ($('src').value==='transitous'?loadTransitous():loadGtfsZone());
-    SS('cache',JSON.stringify(feeds));log(feeds.length+' sources européennes trouvées.')}
-  catch(e){log('Erreur : '+e.message)}
+  SS('src',$('src').value);$('log').textContent='';log('Chargement…');
+  try{
+    const fn={transitous:loadTransitous,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
+    const got=await fn();
+    // Fusion : on garde les sources des autres catalogues déjà chargées
+    const cat=got[0]?.cat, ids=new Set(got.map(f=>f.id));
+    feeds=feeds.filter(f=>f.cat!==cat&&!ids.has(f.id)).concat(got);
+    try{SS('cache2',JSON.stringify(feeds))}catch(e){}
+    log(got.length+' sources trouvées.');
+  }catch(e){log('Erreur : '+e.message)}
   render();
 };
-$('q').oninput=render;$('lic').onchange=render;
+let tmr;['q','country'].forEach(k=>$(k).oninput=()=>{clearTimeout(tmr);tmr=setTimeout(()=>render(),200)});
+$('lic').onchange=()=>render();
 
-// Téléchargement : via le Worker (pas de souci CORS) sinon lien direct
+// ---------- Téléchargement et synchronisation ----------
 $('dl').onclick=()=>{
-  const w=LS('wurl');
-  chosen().filter(f=>f.kind==='static').forEach((f,i)=>setTimeout(()=>{
-    const a=document.createElement('a');
-    a.href=w?`${w}/proxy?url=${encodeURIComponent(f.url)}&name=${f.id}`:f.url;
-    a.download=f.id+'.zip';a.target='_blank';a.click();
-  },i*800));
-  const rt=chosen().filter(f=>f.kind==='rt').length;
-  if(rt)log(rt+' flux RT ignorés : ils sont en direct, utilise la synchro Cloudflare.');
+  const w=LS('wurl'), st=[...sel.values()].filter(f=>f.kind==='static');
+  st.forEach((f,i)=>setTimeout(()=>{const a=document.createElement('a');
+    a.href=w?`${w}/proxy?url=${encodeURIComponent(f.url)}&name=${f.id}`:f.url;a.download=f.id+'.zip';a.target='_blank';a.click()},i*800));
+  if(sel.size>st.length)log((sel.size-st.length)+' flux RT ignorés : ils sont en direct, utilise la synchro Cloudflare.');
 };
-
-// Envoie la sélection au Worker, qui télécharge et met à jour par cron
 $('sync').onclick=async()=>{
   const w=LS('wurl'),t=LS('wtok');
   if(!w||!t)return log('Configure l’URL du Worker et le jeton dans les réglages.');
-  const body=chosen().map(({id,name,country,url,kind,license,attribution})=>({id,name,country,url,kind,license,attribution}));
-  const bad=body.filter(f=>f.license!=='CC-BY-4.0');
-  if(bad.length&&!confirm(bad.length+' source(s) ne sont pas en CC BY 4.0. Continuer ?'))return;
+  const body=[...sel.values()].map(({id,name,country,url,kind,license,attribution})=>({id,name,country,url,kind,license,attribution}));
+  const bad=body.filter(f=>f.license!=='CC-BY-4.0').length, keyed=[...sel.values()].filter(f=>f.key).length;
+  if(bad&&!confirm(bad+' source(s) ne sont pas en CC BY 4.0. Continuer ?'))return;
+  if(keyed)log('⚠ '+keyed+' source(s) demandent une clé API : ajoute-la dans la configuration du Worker (champ headers).');
   try{
     let r=await fetch(w+'/config',{method:'PUT',headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify(body)});
     log('Config : '+r.status+' '+await r.text());
@@ -187,11 +289,9 @@ $('sync').onclick=async()=>{
     log('Mise à jour : '+r.status+' '+await r.text());
   }catch(e){log('Erreur : '+e.message)}
 };
-$('wstat').onclick=async()=>{
-  try{const r=await fetch(LS('wurl')+'/feeds');log(JSON.stringify(await r.json(),null,1))}catch(e){log('Erreur : '+e.message)}
-};
+$('wstat').onclick=async()=>{try{const r=await fetch(LS('wurl')+'/feeds');log(JSON.stringify(await r.json(),null,1))}catch(e){log('Erreur : '+e.message)}};
 
-try{feeds=JSON.parse(LS('cache')||'[]')}catch(e){}
+try{feeds=JSON.parse(LS('cache2')||'[]')}catch(e){}
 render();
 </script>
 </body>
