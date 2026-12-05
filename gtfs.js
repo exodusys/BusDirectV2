@@ -158,7 +158,7 @@ export async function buildIndex(B, f) {
   for (let b = 0; b * BUCKET_SIZE < trips.length; b++) {
     await B.put(pre + 'b/' + b + '.json', JSON.stringify(trips.slice(b * BUCKET_SIZE, (b + 1) * BUCKET_SIZE)));
   }
-  const meta = { fmt: 2, v, tz, agencies, routes, routeIds, cal, cd, svcs, heads, stops, tiles: Object.keys(tiles), trips: trips.length,
+  const meta = { fmt: 2, v, tz, country: f.country, agencies, routes, routeIds, cal, cd, svcs, heads, stops, tiles: Object.keys(tiles), trips: trips.length,
     name: f.name, license: f.license, attribution: f.attribution, built: new Date().toISOString() };
   const old = await B.get(`idx/${f.id}/meta.json`);
   await B.put(`idx/${f.id}/meta.json`, JSON.stringify(meta));

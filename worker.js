@@ -35,9 +35,17 @@ async function getConfig(env) {
 }
 
 // Télécharge un GTFS statique seulement s'il a changé (ETag / Last-Modified)
+// État de toutes les sources dans un seul fichier (lecture rapide de /feeds)
+async function getStatus(env) { return JSON.parse((await env.CFG.get('status')) || '{}'); }
+async function setStatus(env, id, val) {
+  const st = await getStatus(env);
+  if (val === null) delete st[id]; else st[id] = val;
+  await env.CFG.put('status', JSON.stringify(st));
+}
 async function refreshOne(env, f, force = false) {
   const res = await refreshInner(env, f, force).catch((e) => ({ id: f.id, status: 'erreur ' + e.message }));
-  await env.CFG.put('stat:' + f.id, JSON.stringify({ ...res, at: new Date().toISOString() }));
+  const m = JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}');
+  await setStatus(env, f.id, { ...res, at: new Date().toISOString(), updated: m.updated || null });
   return res;
 }
 async function refreshInner(env, f, force) {
@@ -75,37 +83,52 @@ async function refreshInner(env, f, force) {
   return { id: f.id, status: 'mis à jour', ...stats };
 }
 
-async function refreshAll(env) {
+// Traitement par petits lots : quelques sources par exécution (limites de Cloudflare).
+// Le cron relance un lot toutes les 10 minutes jusqu'à ce que tout soit à jour.
+const BATCH = 3, MAX_AGE = 20 * 3600e3;
+async function runBatch(env) {
   const feeds = (await getConfig(env)).filter((f) => f.kind === 'static');
-  const res = [];
-  for (const f of feeds) {
-    res.push(await refreshOne(env, f));
-  }
-  await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res }));
+  const st = await getStatus(env), pending = JSON.parse((await env.CFG.get('pending')) || '[]');
+  const now = Date.now(), byId = new Map(feeds.map((f) => [f.id, f]));
+  const todo = [...new Set([...pending.filter((id) => byId.has(id)),
+    ...feeds.filter((f) => !st[f.id]).map((f) => f.id),
+    ...feeds.filter((f) => st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
+  const lot = todo.slice(0, BATCH), res = [];
+  for (const id of lot) res.push(await refreshOne(env, byId.get(id), pending.includes(id)));
+  const left = JSON.parse((await env.CFG.get('pending')) || '[]').filter((id) => !lot.includes(id));
+  await env.CFG.put('pending', JSON.stringify(left));
+  const prev = JSON.parse((await env.CFG.get('lastRun')) || 'null');
+  await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res, remaining: Math.max(0, todo.length - lot.length), prev: prev?.at || null }));
   return res;
 }
+async function queue(env, ids) {
+  const p = JSON.parse((await env.CFG.get('pending')) || '[]');
+  await env.CFG.put('pending', JSON.stringify([...new Set([...ids, ...p])]));
+}
 
-export default {
-  async fetch(req, env, ctx) {
-    env = withCfg(env);
+const H = {
+  async route(req, env, ctx) {
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
     const url = new URL(req.url);
     const p = url.pathname;
 
     // Liste publique des sources + attribution (obligatoire en CC BY 4.0)
     if (p === '/feeds' && req.method === 'GET') {
-      const cfg = await getConfig(env);
-      const out = await Promise.all(cfg.map(async (f) => ({
+      const [cfg, st, pend] = await Promise.all([getConfig(env), getStatus(env), env.CFG.get('pending')]);
+      const pending = new Set(JSON.parse(pend || '[]')), sizes = {};
+      let cursor;
+      do { const l = await env.BUCKET.list({ prefix: 'gtfs/', cursor, limit: 1000 }); l.objects.forEach((o) => (sizes[o.key.slice(5, -4)] = o.size)); cursor = l.truncated ? l.cursor : null; } while (cursor);
+      const out = cfg.map((f) => ({
         id: f.id, name: f.name, country: f.country, kind: f.kind,
         license: f.license, attribution: f.attribution, source: f.url,
         needsKey: !!f.needsKey, hasKey: !!((f.auth && f.auth.value) || f.headers), keyOk: f.auth?.ok ?? null, keyAt: f.auth?.at || null,
         authInfo: f.authInfo || '', authType: f.auth?.type || f.authType || '', authName: f.auth?.name || f.authName || '', authPrefix: f.auth?.prefix ?? f.authPrefix ?? '',
         network: f.network, city: f.city, modes: f.modes, licenseUrl: f.licenseUrl,
         url: f.kind === 'static' ? `${url.origin}/gtfs/${f.id}.zip` : `${url.origin}/rt/${f.id}`,
-        updated: JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}').updated || null,
-        stat: JSON.parse((await env.CFG.get('stat:' + f.id)) || 'null'),
-        size: f.kind === 'static' ? (await env.BUCKET.head('gtfs/' + f.id + '.zip'))?.size || null : null,
-      })));
+        updated: st[f.id]?.updated || null,
+        stat: st[f.id] || null, queued: pending.has(f.id),
+        size: f.kind === 'static' ? sizes[f.id] || null : null,
+      }));
       return json({ feeds: out, lastRun: JSON.parse((await env.CFG.get('lastRun')) || 'null') });
     }
 
@@ -214,7 +237,8 @@ export default {
       const cfg = await getConfig(env), byId = new Map(cfg.map((f) => [f.id, f]));
       add.forEach((f) => f && f.id && f.url && byId.set(f.id, { ...byId.get(f.id), ...f }));
       await env.CFG.put('feeds', JSON.stringify([...byId.values()]));
-      ctx.waitUntil((async () => { for (const f of add) if (f.kind === 'static') await refreshOne(env, f); })());
+      await queue(env, add.filter((f) => f.kind === 'static').map((f) => f.id));
+      ctx.waitUntil(runBatch(env));
       return json({ ok: true, count: byId.size, added: add.length });
     }
     // Test (et enregistrement) d'une clé API pour une source
@@ -260,7 +284,8 @@ export default {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       const id = decodeURIComponent(p.slice(7)), cfg = await getConfig(env);
       await env.CFG.put('feeds', JSON.stringify(cfg.filter((f) => f.id !== id)));
-      const keys = ['gtfs/' + id + '.zip', 'cfg/meta:' + id, 'cfg/stat:' + id];
+      const keys = ['gtfs/' + id + '.zip', 'cfg/meta:' + id];
+      await setStatus(env, id, null);
       let cursor;
       do { const l = await env.BUCKET.list({ prefix: `idx/${id}/`, cursor }); keys.push(...l.objects.map((o) => o.key)); cursor = l.truncated ? l.cursor : null; } while (cursor);
       for (let i = 0; i < keys.length; i += 1000) await env.BUCKET.delete(keys.slice(i, i + 1000));
@@ -273,10 +298,12 @@ export default {
         const f = (await getConfig(env)).find((x) => x.id === one);
         if (!f) return json({ error: 'introuvable' }, 404);
         ctx.waitUntil(refreshOne(env, f, url.searchParams.get('force') === '1'));
+        await setStatus(env, f.id, null);
         return json({ ok: true, message: 'Mise à jour de ' + f.name + ' lancée' });
       }
-      ctx.waitUntil(refreshAll(env));
-      return json({ ok: true, message: 'Mise à jour lancée en arrière-plan' });
+      await queue(env, (await getConfig(env)).filter((f) => f.kind === 'static').map((f) => f.id));
+      ctx.waitUntil(runBatch(env));
+      return json({ ok: true, message: 'Mise à jour lancée : ' + BATCH + ' sources toutes les 10 minutes' });
     }
 
     return json({ routes: ['/feeds', 'POST /feeds', 'PATCH|DELETE /feeds/:id', '/gtfs/:id.zip', '/rt/:id', 'PUT /config', 'POST /refresh?id=&force=1', '/api/v5/…'] });
@@ -285,6 +312,15 @@ export default {
   // Cron : mise à jour automatique
   async scheduled(event, env, ctx) {
     env = withCfg(env);
-    ctx.waitUntil(refreshAll(env));
+    ctx.waitUntil(runBatch(env));
   },
+};
+
+export default {
+  async fetch(req, env, ctx) {
+    // Toute erreur renvoie du JSON avec CORS (sinon le navigateur affiche « Load failed »)
+    try { return await H.route(req, withCfg(env), ctx); }
+    catch (e) { return json({ error: 'Erreur du Worker : ' + e.message }, 500); }
+  },
+  scheduled: (e, env, ctx) => H.scheduled(e, env, ctx),
 };

@@ -2,9 +2,9 @@ name = "busdirectv2"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 
-# Mise à jour automatique des GTFS chaque nuit à 03:17 UTC
+# Toutes les 10 min : traite un petit lot de sources (chaque source est revérifiée toutes les 20 h)
 [triggers]
-crons = ["17 3 * * *"]
+crons = ["*/10 * * * *"]
 
 # Fichiers GTFS, index et configuration
 [[r2_buckets]]

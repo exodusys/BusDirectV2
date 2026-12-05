@@ -656,19 +656,20 @@ async function loadInst(){
   clearTimeout(iTimer);loadStorage();
   const w=LS('wurl'); if(!w){$('iList').innerHTML='<p class="meta">Renseigne l’URL du Worker dans les réglages (onglet Catalogues).</p>';return}
   try{
-    const r=await fetch(w+'/feeds',{cache:'no-store'});
+    let r; try{r=await fetch(w+'/feeds',{cache:'no-store'})}catch(e){throw new Error('le Worker ne répond pas (réseau ou limite Cloudflare dépassée). Réessaie dans un instant.')}
     const txt=await r.text(); let j;
-    try{j=JSON.parse(txt)}catch(e){throw new Error(/hello world/i.test(txt)?'le Worker n’est pas encore déployé (il répond « Hello world »)':'réponse inattendue du Worker')}
+    try{j=JSON.parse(txt);if(j.error&&!j.feeds)throw new Error(j.error)}catch(e){if(j?.error)throw e;throw new Error(/hello world/i.test(txt)?'le Worker n’est pas encore déployé (il répond « Hello world »)':'réponse inattendue du Worker')}
     inst=j.feeds||[];
-    const lr=j.lastRun;$('iSum').textContent=inst.length+' source(s) installée(s) · dernière mise à jour générale : '+fmtDate(lr?.at);
+    const lr=j.lastRun, wait=inst.filter(f=>f.kind==='static'&&(f.queued||!f.stat)).length, err=inst.filter(f=>/^erreur/.test(f.stat?.status||'')).length;
+    $('iSum').textContent=inst.length+' source(s) installée(s) · '+(wait?wait+' en attente (≈ '+Math.ceil(wait/3)*10+' min) · ':'')+(err?err+' en erreur · ':'')+'dernier traitement : '+fmtDate(lr?.at);
     renderInst();
     // Rafraîchit tant qu'une source n'a pas fini d'être traitée
-    if(inst.some(f=>f.kind==='static'&&!f.stat))iTimer=setTimeout(loadInst,8000);
-  }catch(e){$('iList').innerHTML='<p class="meta">Impossible de lire le Worker : '+e.message+'</p>'}
+    if(wait)iTimer=setTimeout(loadInst,60000);
+  }catch(e){const p='<p class="meta">⚠️ Impossible de lire le Worker : '+e.message+' <button class="sm" onclick="loadInst()">Réessayer</button></p>';if(inst.length){$('iList').insertAdjacentHTML('afterbegin',p)}else $('iList').innerHTML=p}
 }
 function statusOf(f){
   if(f.kind==='rt')return ['st-ok','Flux temps réel relayé en direct'];
-  if(!f.stat)return ['st-wait','En attente de téléchargement / indexation…'];
+  if(f.queued||!f.stat)return ['st-wait','En file d’attente (3 sources traitées toutes les 10 min)…'];
   if(/^erreur/.test(f.stat.status))return ['st-err',f.stat.status];
   const n=f.stat.stops!=null?' · '+f.stat.stops+' arrêts, '+f.stat.trips+' courses':'';
   return ['st-ok',f.stat.status+n];

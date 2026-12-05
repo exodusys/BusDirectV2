@@ -4,7 +4,7 @@ import { tileKey, BUCKET_SIZE } from './gtfs.js';
 import { decodeTripUpdates } from './rt.js';
 import { withAuth } from './auth.js';
 
-const mem = { metas: new Map(), tiles: new Map(), buckets: new Map(), rt: null, rtAt: 0 };
+const mem = { metas: new Map(), tiles: new Map(), buckets: new Map(), rt: new Map() };
 const lru = (m, k, v, max) => { m.set(k, v); if (m.size > max) m.delete(m.keys().next().value); return v; };
 
 // ---------- Fuseaux horaires et calendriers ----------
@@ -56,9 +56,11 @@ async function trip(env, M, ti) {
 }
 
 // ---------- Temps réel ----------
-async function realtime(env) {
-  if (mem.rt && Date.now() - mem.rtAt < 20e3) return mem.rt;
-  const feeds = JSON.parse((await env.CFG.get('feeds')) || '[]').filter((f) => f.kind === 'rt');
+// Temps réel du même pays que la course (au plus 6 flux, limites de Cloudflare)
+async function realtime(env, cc) {
+  const c = mem.rt.get(cc || '');
+  if (c && Date.now() - c.at < 20e3) return c.data;
+  const feeds = JSON.parse((await env.CFG.get('feeds')) || '[]').filter((f) => f.kind === 'rt' && (!cc || !f.country || f.country === cc) && !/gtfs-sa|alert/i.test(f.url)).slice(0, 6);
   const all = {};
   await Promise.all(feeds.map(async (f) => {
     try {
@@ -67,7 +69,7 @@ async function realtime(env) {
       if (r.ok) Object.assign(all, decodeTripUpdates(new Uint8Array(await r.arrayBuffer())));
     } catch {}
   }));
-  mem.rt = all; mem.rtAt = Date.now();
+  mem.rt.set(cc || '', { at: Date.now(), data: all });
   return all;
 }
 // Heures réelles (ms) pour chaque arrêt d'une course
@@ -115,7 +117,7 @@ function encPoly(coords, prec = 6) {
 }
 async function transitLeg(env, M, ti, ymd, i0, i1) {
   const t = await trip(env, M, ti); const st = t[4], base = dayBase(M.tz, ymd);
-  const rt = await realtime(env), live = applyRt(rt[t[0]], st, base, M);
+  const rt = await realtime(env, M.country), live = applyRt(rt[t[0]], st, base, M);
   const sched = st.map((s) => ({ a: base + s[1] * 1000, d: base + s[2] * 1000 }));
   const r = M.routes[t[1]], L = live.stops;
   const from = place(M, st[i0][0], L[i0], sched[i0]), to = place(M, st[i1][0], L[i1], sched[i1]);
