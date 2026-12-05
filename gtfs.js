@@ -173,5 +173,8 @@ export async function buildIndex(B, f) {
       cursor = l.truncated ? l.cursor : null;
     } while (cursor);
   }
-  return { stops: stops.length, trips: trips.length, tiles: Object.keys(tiles).length };
+  // Modes réellement présents (route_type) et réseaux (agences)
+  const M = (t) => (t === 0 || t === 1 || (t >= 400 && t < 500) || (t >= 900 && t < 1000) ? 'tram' : t === 2 || t === 7 || t === 12 || (t >= 100 && t < 200) || t === 1400 ? 'train' : t === 4 || (t >= 1000 && t < 1300) ? 'bateau' : t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'bus' : 'autre');
+  const modes = [...new Set(routes.map((r) => M(r[2])))];
+  return { stops: stops.length, trips: trips.length, tiles: Object.keys(tiles).length, modes, agencies: Object.values(agencies).filter(Boolean).slice(0, 10) };
 }

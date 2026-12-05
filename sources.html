@@ -35,6 +35,13 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
 body.inst #catHead,body.inst #catMain,body.inst #bar{display:none}body:not(.inst) #instMain{display:none}
 .st-ok{color:#22c55e}.st-err{color:#ef4444}.st-wait{color:#f59e0b}
 .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+#modes label{display:flex;align-items:center;gap:4px;font-size:14px;background:var(--card);padding:5px 9px;border-radius:99px}#modes input{width:16px;height:16px}
+.net{font-size:13px;margin-top:2px}
+.ib{flex:none;width:28px;height:28px;padding:0;border-radius:50%;font-weight:700;font-style:italic;font-family:Georgia,serif}
+dialog{border:0;border-radius:16px;background:var(--card);color:var(--fg);max-width:560px;width:calc(100% - 24px);padding:16px;max-height:85vh;overflow:auto}
+dialog::backdrop{background:#0008}dialog h2{font-size:17px;margin:0 0 6px}dialog h3{font-size:14px;margin:14px 0 4px}
+dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;margin-top:8px}dialog dd{margin:0;word-break:break-word}
+.sz-ok{background:#22c55e33}.sz-mid{background:#f59e0b44}.sz-big{background:#ef444440}
 #log{white-space:pre-wrap;font:12px ui-monospace,monospace;color:var(--mut);max-height:140px;overflow:auto}
 </style>
 </head>
@@ -45,7 +52,10 @@ body.inst #catHead,body.inst #catMain,body.inst #bar{display:none}body:not(.inst
   <div id="catHead">
   <div class="row">
     <select id="src">
+      <option value="all">Tous les catalogues (maximum de sources)</option>
       <option value="ch">Suisse – opendata.swiss</option>
+      <option value="fr">France – transport.data.gouv.fr</option>
+      <option value="nap">Allemagne / Pays-Bas – flux nationaux</option>
       <option value="transitous">Transitous</option>
       <option value="mdb">Mobility Database</option>
       <option value="transitland">Transitland</option>
@@ -62,7 +72,13 @@ body.inst #catHead,body.inst #catMain,body.inst #bar{display:none}body:not(.inst
   <div class="row">
     <input id="country" list="countries" placeholder="Pays (ex. Suisse, FR)" style="flex:1;min-width:120px">
     <datalist id="countries"></datalist>
-    <input id="q" placeholder="Nom, ville, opérateur…" style="flex:1;min-width:120px">
+    <input id="q" placeholder="Réseau, ville…" style="flex:1;min-width:120px">
+  </div>
+  <div class="row" id="modes">
+    <label><input type="checkbox" value="bus" checked> 🚌 Bus</label>
+    <label><input type="checkbox" value="tram" checked> 🚋 Tram</label>
+    <label><input type="checkbox" value="train" checked> 🚆 Train</label>
+    <label><input type="checkbox" value="bateau" checked> ⛴️ Bateau</label>
   </div>
   </div>
 </header>
@@ -100,6 +116,7 @@ body.inst #catHead,body.inst #catMain,body.inst #bar{display:none}body:not(.inst
   </div>
   <div id="log"></div>
 </main>
+<dialog id="info"><div id="infoBody"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="pri" id="infoClose">Fermer</button></div></dialog>
 <div id="bar">
   <span id="count">0 sélectionnée(s)</span>
   <button id="dl">Télécharger</button>
@@ -137,6 +154,18 @@ const LIC={
  'terms_ask':{n:'opendata.swiss – Usage commercial sur autorisation',com:0,att:1,sa:0,nd:0,d:'Usage commercial seulement avec l’autorisation du producteur.'},
  'opentransportdata.swiss':{n:'Conditions opentransportdata.swiss',com:1,att:1,sa:0,nd:0,d:'Gratuit, même en commercial. Citer la source, clé API et limites de requêtes pour certains services (Suisse).'},
 };
+function licUrl(id){
+  const m=/^CC-(BY(?:-NC)?(?:-SA)?(?:-ND)?)-(\d\.\d)$/.exec(id||'');
+  if(m)return 'https://creativecommons.org/licenses/'+m[1].toLowerCase()+'/'+m[2]+'/deed.fr';
+  return {'CC0-1.0':'https://creativecommons.org/publicdomain/zero/1.0/deed.fr','ODbL-1.0':'https://opendatacommons.org/licenses/odbl/1-0/',
+    'ODC-By-1.0':'https://opendatacommons.org/licenses/by/1-0/','PDDL-1.0':'https://opendatacommons.org/licenses/pddl/1-0/',
+    'etalab-2.0':'https://www.etalab.gouv.fr/licence-ouverte-open-licence/','DL-DE-BY-2.0':'https://www.govdata.de/dl-de/by-2-0',
+    'DL-DE-ZERO-2.0':'https://www.govdata.de/dl-de/zero-2-0','NLOD-2.0':'https://data.norge.no/nlod/en/2.0',
+    'OGL-UK-3.0':'https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/','IODL-2.0':'https://www.dati.gov.it/iodl/2.0/',
+    'MIT':'https://spdx.org/licenses/MIT.html','Apache-2.0':'https://www.apache.org/licenses/LICENSE-2.0',
+    'opentransportdata.swiss':'https://opentransportdata.swiss','terms_open':'https://opendata.swiss/fr/terms-of-use',
+    'terms_by':'https://opendata.swiss/fr/terms-of-use','terms_ask':'https://opendata.swiss/fr/terms-of-use'}[id]||null;
+}
 const licInfo=id=>LIC[id]||(id?{n:id,com:null,att:null,sa:null,nd:null,d:'Licence spécifique : lis les conditions du producteur avant de l’utiliser.',custom:1}:{n:'Licence inconnue',com:null,att:null,sa:null,nd:null,d:'Aucune licence indiquée : considère que tout usage nécessite une autorisation du producteur.',unk:1});
 const limTags=i=>[
   i.com===1?['ok','Commercial ✓']:i.com===0?['no','Pas commercial']:['wa','Commercial ?'],
@@ -163,7 +192,7 @@ if(!LS('wtok'))SS('wtok',[...crypto.getRandomValues(new Uint8Array(24))].map(b=>
 ['wurl','wtok','gzurl','tlkey','otdkey'].forEach(k=>$(k).value=LS(k));
 $('wsave').onclick=()=>{['wurl','wtok','gzurl','tlkey','otdkey'].forEach(k=>SS(k,$(k).value.trim()));log('Réglages enregistrés.')};
 $('countries').innerHTML=EU.map(c=>`<option value="${cname(c)}">`).join('');
-$('src').value=LS('src')||'transitous';
+$('src').value=LS('src')||'all';
 
 // Pays saisi -> codes ISO (accepte nom français ou code)
 function countryCodes(){
@@ -182,7 +211,7 @@ function lic(l){
   if(/odbl/.test(L))return 'ODbL-1.0';
   if(/pddl/.test(L))return 'PDDL-1.0';
   if(/odc[-_ ]?by|opendatacommons\.org\/licenses\/by/.test(L))return 'ODC-By-1.0';
-  if(/etalab|licence[- ]ouverte|open[- ]licen[cs]e.*france|lo-2/.test(L))return 'etalab-2.0';
+  if(/^lov2$|^fr-lo$|etalab|licence[- ]ouverte|open[- ]licen[cs]e.*france|lo-2/.test(L))return 'etalab-2.0';
   if(/dl-de[-\/]zero|zero-2-0/.test(L))return 'DL-DE-ZERO-2.0';
   if(/dl-de[-\/]by|by-2-0|datenlizenz/.test(L))return 'DL-DE-BY-2.0';
   if(/nlod/.test(L))return 'NLOD-2.0';
@@ -194,6 +223,85 @@ function lic(l){
   if(/apache/.test(L))return 'Apache-2.0';
   return l;
 }
+// ---------- Modes de transport ----------
+const MODE_ICON={bus:'🚌 Bus',tram:'🚋 Tram',train:'🚆 Train',bateau:'⛴️ Bateau'};
+// Sources hors transports publics (vélos, trottinettes, autopartage, avions, taxis, parkings…)
+const EXCL=/\b(gbfs|bike|bikes|bikeshare|bicycle|velo|v[ée]lo|v[ée]los|cycle|scooters?|trottinettes?|e-?scooter|car ?shar\w*|carsharing|autopartage|mobility car|taxi|uber|flights?|airlines?|aviation|parking|charging|recharge|on-?demand|sur demande|rufbus|pubtrans|ride ?shar\w*|covoiturage)\b/i;
+function detectModes(t){
+  t=nrm(t); const m=new Set();
+  if(/\b(bus|busse|autobus|bussen|car postal|postauto|autopostale|coach|trolley\w*|filobus)\b/.test(t))m.add('bus');
+  if(/\b(tram|tramway|trams|strassenbahn|tranvia|metro|u-?bahn|subway|light ?rail|stadtbahn)\b/.test(t))m.add('tram');
+  if(/\b(train|trains|rail|railway|bahn|sncf|sbb|cff|ffs|db|oebb|obb|trenitalia|renfe|ns|nmbs|sncb|cp|pkp|cd|mav|zssk|vr|sj|dsb|nsb|vy|ter|transilien|s-?bahn|regio\w*|chemin de fer|ferrovi\w*|eisenbahn|funicul\w*|zahnrad)\b/.test(t))m.add('train');
+  if(/\b(ferry|ferries|ferrys|bateau|bateaux|boat|ship|schiff\w*|navigation|cgn|bac|faehre|fahre|vaporetto|traghett\w*|lake|lac|see)\b/.test(t))m.add('bateau');
+  return [...m];
+}
+// Complète réseau, ville et modes à partir des informations disponibles
+function enrich(f){
+  f.network=f.network||f.attribution||f.name;
+  f.city=f.city||f.place||'';
+  if(!f.modes||!f.modes.length)f.modes=detectModes([f.name,f.network,f.city,f.url].join(' '));
+  return f;
+}
+
+// ---------- Fenêtre « conditions d'utilisation » ----------
+const yn=v=>v===1||v===true||v==='yes'?'✅ Oui':v===0||v===false||v==='no'?'❌ Non':'❔ Non précisé';
+function showInfo(f){
+  const id=f.license||'', i=licInfo(id), url=f.licenseUrl||licUrl(id), B=$('infoBody');
+  const t=f.terms||[], tlYN=v=>v==='yes'?'✅ Oui':v==='no'?'❌ Non':'❔ Non précisé';
+  B.innerHTML=`<h2></h2><div class="meta src"></div>
+    <h3>Licence</h3><div><b class="ln"></b></div><div class="lim">${limTags(i).map(([c,x])=>`<span class="tag ${c}">${x}</span>`).join('')}</div>
+    <p class="ld" style="margin:8px 0"></p>
+    <dl>
+      <dt>Usage commercial (app payante, publicité)</dt><dd>${yn(i.com)}</dd>
+      <dt>Citer la source obligatoire</dt><dd>${i.att===1?'✅ Oui — affiche la mention ci-dessous dans ton app':i.att===0?'Non (recommandé)':'❔ Non précisé'}</dd>
+      <dt>Partage à l’identique des données modifiées</dt><dd>${i.sa===1?'⚠️ Oui':i.sa===0?'Non':'❔ Non précisé'}</dd>
+      <dt>Modification des données autorisée</dt><dd>${i.nd===1?'❌ Non':i.nd===0?'✅ Oui':'❔ Non précisé'}</dd>
+      ${t.some(x=>x)?`<dt>Conditions déclarées à Transitland</dt><dd>Commercial : ${tlYN(t[0])} · Produits dérivés : ${tlYN(t[2])} · Redistribution : ${tlYN(t[3])} · Sans attribution : ${tlYN(t[4])}</dd>`:''}
+      <dt>Mention à afficher</dt><dd class="att"></dd>
+      <dt>Accès</dt><dd>${f.key||f.headers?'🔑 Clé API ou inscription nécessaire'+(f.authInfo?' — <a class="auth" target="_blank" rel="noopener">s’inscrire</a>':''):'Libre, sans inscription'}</dd>
+      <dt>Réseau · Ville</dt><dd class="nc"></dd>
+      <dt>Catalogue</dt><dd class="ct"></dd>
+    </dl>
+    <h3>Liens</h3>
+    <div class="row">${url?'<a class="lu" target="_blank" rel="noopener">Texte de la licence</a>':''}<a class="su" target="_blank" rel="noopener">Fichier source</a></div>
+    <p class="meta" style="margin-top:12px">Résumé indicatif, pas un avis juridique. Seules les conditions publiées par le producteur font foi.</p>`;
+  B.querySelector('h2').textContent=f.name;B.querySelector('.src').textContent=f.url||f.source||'';
+  B.querySelector('.ln').textContent=i.n;B.querySelector('.ld').textContent=i.d;
+  B.querySelector('.att').textContent=(f.attribution||f.network||f.name)+(i.n?' — licence '+i.n:'');
+  B.querySelector('.nc').textContent=(f.network||'—')+' · '+(f.city||'—');B.querySelector('.ct').textContent=f.cat||'Installée sur Cloudflare';
+  if(url)B.querySelector('.lu').href=url;B.querySelector('.su').href=f.url||f.source||'#';
+  const au=B.querySelector('.auth');if(au)au.href=f.authInfo;
+  $('info').showModal();
+}
+$('infoClose').onclick=()=>$('info').close();
+$('info').onclick=e=>{if(e.target===$('info'))$('info').close()};
+
+// ---------- Taille des fichiers ----------
+let SIZES={};try{SIZES=JSON.parse(LS('sizes')||'{}')}catch(e){}
+const fmtMo=b=>b==null||b<0?null:b>=1e9?(b/1e9).toFixed(1).replace('.',',')+' Go':b>=1e6?(b/1e6).toFixed(b>=1e8?0:1).replace('.',',')+' Mo':Math.max(1,Math.round(b/1e3))+' Ko';
+function sizeTag(f){
+  if(f.kind==='rt')return ['','Temps réel'];
+  const b=f.size??SIZES[f.url];
+  if(b===undefined)return ['','Taille…'];
+  if(b==null||b<0)return ['','Taille inconnue'];
+  return b<=15e6?['sz-ok',fmtMo(b)]:b<=40e6?['sz-mid',fmtMo(b)+' · lourd']:['sz-big',fmtMo(b)+' · trop gros pour l’indexation'];
+}
+const sizeQ=[];let sizeRun=0;
+function askSize(f,el){
+  if(f.kind==='rt'||f.size!=null||SIZES[f.url]!==undefined)return;
+  sizeQ.push([f,el]);pumpSize();
+}
+async function pumpSize(){
+  const w=LS('wurl');if(!w)return;
+  while(sizeRun<4&&sizeQ.length){
+    const [f,el]=sizeQ.shift();if(SIZES[f.url]!==undefined){paintSize(f,el);continue}
+    sizeRun++;
+    fetch(w+'/size?url='+encodeURIComponent(f.url)).then(r=>r.json()).then(j=>{SIZES[f.url]=j.size??-1}).catch(()=>{SIZES[f.url]=-1})
+      .finally(()=>{sizeRun--;paintSize(f,el);try{SS('sizes',JSON.stringify(SIZES))}catch(e){}pumpSize()});
+  }
+}
+function paintSize(f,el){if(!el)return;const [c,t]=sizeTag(f);el.className='tag '+c;el.textContent=t}
+
 // Passe par le Worker si possible (évite les blocages CORS)
 async function getText(u){
   const w=LS('wurl');
@@ -218,10 +326,10 @@ async function loadSwiss(){
   const key=LS('otdkey'), H=key?{Authorization:'Bearer '+key}:null, Y=new Date().getFullYear();
   const base={cat:'opendata.swiss',country:'CH',license:'opentransportdata.swiss',attribution:'opentransportdata.swiss'};
   const out=[
-    {...base,id:'ch-otd-gtfs-'+Y,name:'Horaire suisse '+Y+' (tous les transports publics)',url:`https://data.opentransportdata.swiss/dataset/timetable-${Y}-gtfs2020/permalink`,kind:'static',place:'national, très volumineux'},
-    {...base,id:'ch-otd-gtfs-'+(Y+1),name:'Horaire suisse '+(Y+1)+' (tous les transports publics)',url:`https://data.opentransportdata.swiss/dataset/timetable-${Y+1}-gtfs2020/permalink`,kind:'static',place:'national, très volumineux'},
-    {...base,id:'ch-otd-gtfs-rt',name:'Temps réel suisse – retards (GTFS-RT)',url:'https://api.opentransportdata.swiss/la/gtfs-rt',kind:'rt',key:true,headers:H},
-    {...base,id:'ch-otd-gtfs-sa',name:'Temps réel suisse – perturbations (GTFS-RT Service Alerts)',url:'https://api.opentransportdata.swiss/la/gtfs-sa',kind:'rt',key:true,headers:H},
+    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],id:'ch-otd-gtfs-'+Y,name:'Horaire suisse '+Y+' (tous les transports publics)',url:`https://data.opentransportdata.swiss/dataset/timetable-${Y}-gtfs2020/permalink`,kind:'static',place:'national, très volumineux'},
+    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],id:'ch-otd-gtfs-'+(Y+1),name:'Horaire suisse '+(Y+1)+' (tous les transports publics)',url:`https://data.opentransportdata.swiss/dataset/timetable-${Y+1}-gtfs2020/permalink`,kind:'static',place:'national, très volumineux'},
+    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],id:'ch-otd-gtfs-rt',name:'Temps réel suisse – retards (GTFS-RT)',url:'https://api.opentransportdata.swiss/la/gtfs-rt',kind:'rt',key:true,headers:H},
+    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],id:'ch-otd-gtfs-sa',name:'Temps réel suisse – perturbations (GTFS-RT Service Alerts)',url:'https://api.opentransportdata.swiss/la/gtfs-sa',kind:'rt',key:true,headers:H},
   ];
   try{
     const j=JSON.parse(await getText('https://ckan.opendata.swiss/api/3/action/package_search?q=gtfs&rows=200'));
@@ -232,12 +340,56 @@ async function loadSwiss(){
       const r=res.sort((a,b)=>String(b.modified||b.created||'').localeCompare(String(a.modified||a.created||'')))[0];
       if(!r||!r.url||out.some(o=>o.url===r.url))continue;
       if(/timetable-20\d\d-gtfs/.test(p.name)||/fahrplan-20\d\d-gtfs/.test(p.name))continue; // déjà dans les sources fixes
-      out.push({cat:'opendata.swiss',country:'CH',id:safeId('ch-ods-'+p.name),name:title,place:p.organization?.title?.fr||p.organization?.title?.de||'',
+      out.push({cat:'opendata.swiss',country:'CH',id:safeId('ch-ods-'+p.name),name:title,network:p.organization?.title?.fr||p.organization?.title?.de||'',city:(p.spatial||p.coverage||'').toString().replace(/^schweiz$/i,'Suisse'),
         url:r.url,kind:/realtime|gtfs-rt|protobuf/i.test(r.url+' '+(r.format||''))?'rt':'static',
         license:lic(r.rights||p.license_id||(p.terms_of_use||'')),attribution:p.organization?.title?.de||title});
     }
   }catch(e){log('⚠ Recherche opendata.swiss : '+e.message)}
   if(!key)log('Astuce : ajoute ta clé opentransportdata.swiss dans les réglages pour le temps réel suisse.');
+  return out;
+}
+// France : point d'accès national (tous les réseaux urbains, régionaux, TER…)
+async function loadFrance(){
+  const arr=JSON.parse(await getText('https://transport.data.gouv.fr/api/datasets')), out=[];
+  for(const d of arr){
+    if(d.type!=='public-transit')continue;
+    const L=lic(d.licence), net=d.publisher?.name||'', city=(d.covered_area?.name||d.aom?.name||(d.covered_area?.[0]?.nom)||'').toString();
+    for(const r of d.resources||[]){
+      const fm=String(r.format||'').toLowerCase(); if(!/^gtfs(-rt)?$/.test(fm)||!r.url)continue;
+      if(r.is_available===false)continue;
+      out.push({cat:'transport.data.gouv.fr',country:'FR',id:safeId('fr-'+(r.id||r.datagouv_id||d.id)),name:d.title+(r.title&&r.title!==d.title?' – '+r.title:''),
+        url:r.original_url||r.url,kind:fm==='gtfs-rt'?'rt':'static',license:L,size:r.filesize||null,attribution:net||d.title,network:net,city});
+    }
+  }
+  return out;
+}
+// Allemagne et Pays-Bas : flux nationaux agrégés
+async function loadNap(){
+  const de={cat:'Flux nationaux',country:'DE',license:'CC-BY-4.0',attribution:'GTFS.DE / DELFI e.V.',network:'Tous les réseaux allemands',city:'Allemagne entière'};
+  const nl={cat:'Flux nationaux',country:'NL',license:'CC0-1.0',attribution:'OVapi',network:'Tous les réseaux néerlandais',city:'Pays-Bas entiers'};
+  return [
+    {...de,id:'de-gtfsde-local',name:'Allemagne – transports locaux (bus, tram, métro)',url:'https://download.gtfs.de/germany/nv_free/latest.zip',kind:'static',modes:['bus','tram']},
+    {...de,id:'de-gtfsde-regional',name:'Allemagne – trains régionaux',url:'https://download.gtfs.de/germany/rv_free/latest.zip',kind:'static',modes:['train']},
+    {...de,id:'de-gtfsde-long',name:'Allemagne – grandes lignes',url:'https://download.gtfs.de/germany/fv_free/latest.zip',kind:'static',modes:['train']},
+    {...de,id:'de-gtfsde-rt',name:'Allemagne – temps réel',url:'https://realtime.gtfs.de/realtime-free.pb',kind:'rt',modes:['bus','tram','train']},
+    {...nl,id:'nl-ovapi',name:'Pays-Bas – tous les transports publics',url:'https://gtfs.ovapi.nl/nl/gtfs-nl.zip',kind:'static',modes:['bus','tram','train','bateau']},
+    {...nl,id:'nl-ovapi-rt',name:'Pays-Bas – temps réel (retards)',url:'https://gtfs.ovapi.nl/nl/tripUpdates.pb',kind:'rt',modes:['bus','tram','train','bateau']},
+  ];
+}
+// Tous les catalogues, sans doublons (même URL ou même nom dans le même pays)
+async function loadAll(){
+  const order=[['opendata.swiss',loadSwiss],['transport.data.gouv.fr',loadFrance],['Flux nationaux',loadNap],['Mobility Database',loadMdb],['Transitous',loadTransitous]];
+  if(LS('tlkey')&&countryCodes())order.push(['Transitland',loadTransitland]);
+  if(LS('gzurl'))order.push(['gtfs.zone',loadGtfsZone]);
+  const res=await Promise.all(order.map(async([n,fn])=>{try{const r=await fn();log(n+' : '+r.length+' source(s)');return r}catch(e){log('⚠ '+n+' : '+e.message);return []}}));
+  const seenU=new Set(), seenN=new Set(), out=[];
+  const ku=u=>String(u||'').toLowerCase().replace(/^https?:\/\//,'').replace(/^www\./,'').replace(/[?#].*$/,'').replace(/\/+$/,'');
+  for(const f of res.flat()){
+    const a=ku(f.url), b=f.country+'|'+f.kind+'|'+nrm(f.name).replace(/[^a-z0-9]/g,'');
+    if(seenU.has(a)||seenN.has(b))continue; seenU.add(a);seenN.add(b);out.push(f);
+  }
+  if(!LS('tlkey'))log('Transitland non inclus : ajoute ta clé dans les réglages et choisis un pays.');
+  out.forEach(f=>f._all=1);
   return out;
 }
 async function loadTransitous(){
@@ -251,7 +403,7 @@ async function loadTransitous(){
       for(const s of j.sources||[]){
         if(!s.url||(s.type&&!/^(http|url)$/.test(s.type)))continue;
         out.push({id:safeId('tr-'+c+'-'+(s.name||s.url)),cat:'Transitous',name:s.name||s.url,country:c,url:s.url,
-          kind:s.spec==='gtfs-rt'?'rt':'static',license:lic(s.license),attribution:s.license?.['attribution-text']||s.name||''});
+          kind:s.spec==='gtfs-rt'?'rt':'static',license:lic(s.license),licenseUrl:s.license?.url||'',attribution:s.license?.['attribution-text']||s.name||''});
       }
     }catch(e){log('⚠ '+f.name+' : '+e.message)}
   }));
@@ -265,13 +417,14 @@ async function loadMdb(){
   return rows.filter(r=>{const c=(r['location.country_code']||'').toUpperCase();return EU.includes(c)&&(!cc||cc.includes(c))&&!/deprecated|inactive/.test(r.status||'')&&!r['redirect.id']})
     .map(r=>({id:safeId('mdb-'+String(r.id||r.mdb_source_id).replace(/^mdb-/,'')),cat:'Mobility Database',
       name:[r.provider,r.name].filter(Boolean).join(' – ')||('MDB '+(r.id||r.mdb_source_id)),
-      place:r['location.municipality']||r['location.subdivision_name']||'',
+      network:r.provider||'',city:[r['location.municipality'],r['location.subdivision_name']].filter(Boolean).filter((x,i,a)=>a.indexOf(x)===i).join(', '),
+      dtype:r.data_type||'',
       country:r['location.country_code'].toUpperCase(),
       url:r['urls.latest']||r['urls.direct_download'],
-      kind:r.data_type==='gtfs-rt'?'rt':'static',license:lic(r['urls.license']),
+      kind:r.data_type==='gtfs-rt'?'rt':'static',license:lic(r['urls.license']),licenseUrl:/^https?:/.test(r['urls.license']||'')?r['urls.license']:'',authInfo:r['urls.authentication_info']||'',
       key:r['urls.authentication_type']&&r['urls.authentication_type']!=='0',
       attribution:r.provider||''}))
-    .filter(f=>f.url);
+    .filter(f=>f.url&&(!f.dtype||/^gtfs/.test(f.dtype)));
 }
 async function loadTransitland(){
   const key=LS('tlkey'); if(!key) throw new Error('Ajoute ta clé API Transitland dans les réglages');
@@ -281,18 +434,22 @@ async function loadTransitland(){
   for(const c of cc){
     try{
       // Opérateurs du pays -> identifiants de flux
-      const ids=new Set(); let after=0;
+      const ids=new Set(), ops={}; let after=0;
       for(let page=0;page<5;page++){
         const j=JSON.parse(await getText(`${api}operators?adm0_iso=${c}&limit=100&after=${after}&apikey=${key}`));
-        (j.operators||[]).forEach(o=>(o.feeds||[]).forEach(f=>ids.add(f.onestop_id)));
+        (j.operators||[]).forEach(o=>{
+          const pl=(o.places||[]).find(p=>p.city_name)||(o.places||[])[0]||{};
+          (o.feeds||[]).forEach(f=>{ids.add(f.onestop_id);const cur=ops[f.onestop_id]||{n:[],c:[]};
+            if(o.name&&!cur.n.includes(o.name))cur.n.push(o.name);const city=pl.city_name||pl.adm1_name;if(city&&!cur.c.includes(city))cur.c.push(city);ops[f.onestop_id]=cur})});
         if(!j.meta?.after||!(j.operators||[]).length)break; after=j.meta.after;
       }
       const list=[...ids];
       for(let i=0;i<list.length;i+=50){
         const j=JSON.parse(await getText(`${api}feeds?onestop_id=${list.slice(i,i+50).join(',')}&limit=100&apikey=${key}`));
         for(const f of j.feeds||[]){
-          const L=lic(f.license?.spdx_identifier||f.license?.url), base={cat:'Transitland',country:c,license:L,
-            attribution:f.license?.attribution_text||f.name||f.onestop_id,key:!!(f.authorization&&f.authorization.type)};
+          const L=lic(f.license?.spdx_identifier||f.license?.url), base={cat:'Transitland',country:c,license:L,licenseUrl:f.license?.url||'',terms:[f.license?.commercial_use_allowed,f.license?.share_alike_optional,f.license?.create_derived_product,f.license?.redistribution_allowed,f.license?.use_without_attribution],
+            attribution:f.license?.attribution_text||f.name||f.onestop_id,key:!!(f.authorization&&f.authorization.type),
+            network:(ops[f.onestop_id]?.n||[]).slice(0,3).join(', ')||f.name||'',city:(ops[f.onestop_id]?.c||[]).slice(0,3).join(', ')};
           const u=f.urls||{};
           if(u.static_current)out.push({...base,id:safeId('tl-'+f.onestop_id),name:f.name||f.onestop_id,url:u.static_current,kind:'static'});
           for(const [k,lab] of [['realtime_trip_updates','retards'],['realtime_vehicle_positions','véhicules'],['realtime_alerts','alertes']])
@@ -310,7 +467,7 @@ async function loadGtfsZone(){
   for(const f of arr){
     const c=String(f.country||f.country_code||f.location?.country_code||f.locations?.[0]?.country_code||'').toUpperCase();
     if(c&&!EU.includes(c))continue;
-    const name=f.name||f.provider||f.id, base={cat:'gtfs.zone',country:c,license:lic(f.license||f.license_spdx_identifier),attribution:f.attribution||f.provider||name||''};
+    const name=f.name||f.provider||f.id, base={cat:'gtfs.zone',country:c,license:lic(f.license||f.license_spdx_identifier),attribution:f.attribution||f.provider||name||'',network:f.provider||f.agency||f.operator||'',city:f.municipality||f.city||f.location?.municipality||f.region||''};
     const st=f.url||f.static_url||f.download_url||f.urls?.static_current;
     if(st)out.push({...base,id:safeId('gz-'+(f.id||name)),name,url:st,kind:String(f.spec||f.type||'').includes('rt')?'rt':'static'});
     for(const [k,v] of Object.entries(f.realtime||f.urls||{}))
@@ -321,15 +478,19 @@ async function loadGtfsZone(){
 
 // ---------- Affichage par pays ----------
 function visible(){
-  const q=nrm($('q').value), m=$('lic').value, cc=countryCodes();
-  return feeds.filter(f=>(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):(f.license||'?')===m))
-    &&(!cc||cc.includes(f.country))&&(!q||nrm(f.name+' '+(f.place||'')+' '+f.url).includes(q)));
+  const q=nrm($('q').value), m=$('lic').value, cc=countryCodes(), want=[...document.querySelectorAll('#modes input:checked')].map(i=>i.value);
+  return feeds.filter(f=>(!f.modes.length||f.modes.some(x=>want.includes(x)))&&(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):(f.license||'?')===m))
+    &&(!cc||cc.includes(f.country))&&(!q||nrm(f.name+' '+f.network+' '+f.city+' '+f.url).includes(q)));
 }
 function card(f){
   const d=document.createElement('label');d.className='card';
-  d.innerHTML=`<input type="checkbox"><div><b></b><div class="meta"></div>
-    <span class="tag cat"></span><span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(licInfo(f.license)).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.key?'<span class="tag key">clé requise</span>':''}</div>`;
-  d.querySelector('b').textContent=f.name+(f.place?' ('+f.place+')':'');
+  d.innerHTML=`<input type="checkbox"><div style="flex:1;min-width:0"><b></b><div class="net"></div><div class="meta"></div>
+    ${(f.modes.length?f.modes:[]).map(x=>`<span class="tag">${MODE_ICON[x]}</span>`).join('')||'<span class="tag">Mode non précisé</span>'}<span class="tag szt"></span><span class="tag cat"></span><span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(licInfo(f.license)).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.key?'<span class="tag key">clé requise</span>':''}</div>`;
+  d.querySelector('b').textContent=f.name;
+  d.querySelector('.net').textContent='Réseau : '+(f.network||'—')+' · Ville : '+(f.city||'—');
+  const sz=d.querySelector('.szt');paintSize(f,sz);askSize(f,sz);
+  const ib=document.createElement('button');ib.className='ib';ib.textContent='i';ib.title='Conditions d’utilisation';
+  ib.onclick=e=>{e.preventDefault();e.stopPropagation();showInfo(f)};d.appendChild(ib);
   d.querySelector('.meta').textContent=f.url;
   d.querySelector('.cat').textContent=f.cat;
   const li=licInfo(f.license);d.querySelector('.lic').textContent=li.n;d.querySelector('.lic').title=li.d;
@@ -382,11 +543,12 @@ const count=()=>$('count').textContent=sel.size+' sélectionnée(s) · '+feeds.l
 $('load').onclick=async()=>{
   SS('src',$('src').value);$('log').textContent='';log('Chargement…');
   try{
-    const fn={ch:loadSwiss,transitous:loadTransitous,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
-    const got=await fn();
+    const fn={all:loadAll,fr:loadFrance,nap:loadNap,ch:loadSwiss,transitous:loadTransitous,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
+    const raw=await fn(), got=raw.map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url].join(' ')));
+    if(raw.length>got.length)log((raw.length-got.length)+' source(s) écartée(s) : vélos, trottinettes, autopartage, avions, taxis…');
     // Fusion : on garde les sources des autres catalogues déjà chargées
     const cat=got[0]?.cat, ids=new Set(got.map(f=>f.id));
-    feeds=feeds.filter(f=>f.cat!==cat&&!ids.has(f.id)).concat(got);
+    feeds=$('src').value==='all'?got:feeds.filter(f=>f.cat!==cat&&!ids.has(f.id)).concat(got);
     try{SS('cache2',JSON.stringify(feeds))}catch(e){}
     log(got.length+' sources trouvées.');
   }catch(e){log('Erreur : '+e.message)}
@@ -394,6 +556,7 @@ $('load').onclick=async()=>{
 };
 let tmr;['q','country'].forEach(k=>$(k).oninput=()=>{clearTimeout(tmr);tmr=setTimeout(()=>render(),200)});
 $('lic').onchange=()=>render();
+document.querySelectorAll('#modes input').forEach(i=>i.onchange=()=>render());
 
 // ---------- Téléchargement et synchronisation ----------
 $('dl').onclick=()=>{
@@ -405,7 +568,7 @@ $('dl').onclick=()=>{
 $('sync').onclick=async()=>{
   const w=LS('wurl'),t=LS('wtok');
   if(!w||!t)return log('Configure l’URL du Worker et le jeton dans les réglages.');
-  const body=[...sel.values()].map(({id,name,country,url,kind,license,attribution,headers})=>({id,name,country,url,kind,license,attribution,...(headers?{headers}:{})}));
+  const body=[...sel.values()].map(({id,name,country,url,kind,license,attribution,headers,network,city,modes,licenseUrl})=>({id,name,country,url,kind,license,attribution,network,city,modes,licenseUrl,...(headers?{headers}:{})}));
   const risky=body.map(f=>[f,licInfo(f.license)]).filter(([,i])=>i.com!==1||i.nd||i.sa);
   if(risky.length&&!confirm('Attention, '+risky.length+' source(s) ont des limites :\n'+risky.slice(0,8).map(([f,i])=>'• '+f.name+' — '+i.n+' : '+i.d).join('\n')+(risky.length>8?'\n…':'')+'\n\nContinuer ?'))return;
   const bad=0, keyed=[...sel.values()].filter(f=>f.key).length;
@@ -454,7 +617,7 @@ function statusOf(f){
 }
 function renderInst(){
   const q=nrm($('iq').value), groups={};
-  inst.filter(f=>!q||nrm(f.name+' '+f.source+' '+f.id).includes(q)).forEach(f=>(groups[f.country||'?']||=[]).push(f));
+  inst.filter(f=>!q||nrm(f.name+' '+f.source+' '+f.id+' '+(f.network||'')+' '+(f.city||'')+' '+(f.stat?.agencies||[]).join(' ')).includes(q)).forEach(f=>(groups[f.country||'?']||=[]).push(f));
   const keys=Object.keys(groups).sort((a,b)=>cname(a).localeCompare(cname(b),'fr')), L=$('iList');
   L.innerHTML=keys.length?'':'<p class="meta">Aucune source installée. Ajoute-en depuis l’onglet Catalogues.</p>';
   for(const c of keys){
@@ -466,11 +629,16 @@ function renderInst(){
       const li=licInfo(f.license),[sc,st]=statusOf(f),d=document.createElement('div');d.className='card';
       d.innerHTML=`<div style="flex:1;min-width:0"><b></b><div class="meta src"></div>
         <span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(li).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.headers?'<span class="tag key">clé API</span>':''}
+        <div class="net"></div>
         <div class="meta"><span class="${sc}"></span>${f.kind==='static'?' · fichier : '+(fmtSize(f.size)||'—')+' · téléchargé : '+fmtDate(f.updated):''}</div>
         <div class="acts">${f.kind==='static'?'<button class="sm" data-a="up">Mettre à jour</button><button class="sm" data-a="dl">Télécharger</button>':''}<button class="sm" data-a="ed">Modifier</button><button class="sm" data-a="rm">Supprimer</button></div></div>`;
       d.querySelector('b').textContent=f.name;d.querySelector('.src').textContent=f.source;
+      const modes=(f.stat?.modes||f.modes||[]).map(x=>MODE_ICON[x]).filter(Boolean).join(' · ');
+      d.querySelector('.net').textContent='Réseau : '+((f.stat?.agencies||[]).slice(0,4).join(', ')||f.network||'—')+' · Ville : '+(f.city||'—')+(modes?' · '+modes:'');
       d.querySelector('.lic').textContent=li.n;d.querySelector('.lic').title=li.d;d.querySelector('.'+sc).textContent=st;
       d.querySelectorAll('button').forEach(b=>b.onclick=()=>act(b.dataset.a,f));
+      const ib=document.createElement('button');ib.className='ib';ib.textContent='i';ib.title='Conditions d’utilisation';
+      ib.onclick=()=>showInfo({...f,url:f.source,licenseUrl:f.licenseUrl,key:!!f.headers});d.appendChild(ib);
       box.appendChild(d)});
     L.appendChild(det);
   }
@@ -504,7 +672,7 @@ $('iAll').onclick=async()=>{
   try{const r=await fetch(LS('wurl')+'/refresh',{method:'POST',headers:auth()});log(r.ok?'Mise à jour générale lancée.':'Erreur '+r.status+' (jeton ?)');setTimeout(loadInst,8000)}catch(e){log('Erreur : '+e.message)}
 };
 
-try{feeds=JSON.parse(LS('cache2')||'[]')}catch(e){}
+try{feeds=JSON.parse(LS('cache2')||'[]').map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url].join(' ')))}catch(e){}
 render();
 if(LS('tab')==='inst')showTab(true);
 </script>

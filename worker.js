@@ -88,6 +88,7 @@ export default {
       const out = await Promise.all(cfg.map(async (f) => ({
         id: f.id, name: f.name, country: f.country, kind: f.kind,
         license: f.license, attribution: f.attribution, source: f.url,
+        network: f.network, city: f.city, modes: f.modes, licenseUrl: f.licenseUrl,
         url: f.kind === 'static' ? `${url.origin}/gtfs/${f.id}.zip` : `${url.origin}/rt/${f.id}`,
         updated: JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}').updated || null,
         stat: JSON.parse((await env.CFG.get('stat:' + f.id)) || 'null'),
@@ -119,11 +120,28 @@ export default {
       return r;
     }
 
+    // Taille d'un fichier distant (HEAD, sinon requête d'un seul octet)
+    if (p === '/size') {
+      const t = url.searchParams.get('url') || '';
+      if (!/^https?:\/\//.test(t)) return json({ error: 'url' }, 400);
+      try {
+        let r = await fetch(t, { method: 'HEAD', redirect: 'follow', headers: { 'User-Agent': 'BusDirect' } });
+        let size = +r.headers.get('Content-Length') || null;
+        if (!size || !r.ok) {
+          r = await fetch(t, { redirect: 'follow', headers: { 'User-Agent': 'BusDirect', Range: 'bytes=0-0' } });
+          const cr = r.headers.get('Content-Range');
+          size = cr ? +cr.split('/')[1] || null : (r.status === 200 ? +r.headers.get('Content-Length') || null : null);
+          try { await r.body?.cancel(); } catch {}
+        }
+        return json({ size, status: r.status }, 200, { 'Cache-Control': 'public, max-age=86400' });
+      } catch (e) { return json({ size: null, error: e.message }); }
+    }
+
     // Catalogues de sources (évite les blocages CORS du navigateur), hôtes autorisés uniquement
     if (p === '/catalog') {
       const t = url.searchParams.get('u') || '';
       let h; try { h = new URL(t).hostname; } catch { return json({ error: 'url' }, 400); }
-      if (!['storage.googleapis.com', 'transit.land', 'api.github.com', 'raw.githubusercontent.com', 'gtfs.zone', 'files.mobilitydatabase.org', 'opendata.swiss'].some((x) => h === x || h.endsWith('.' + x))) return json({ error: 'hôte refusé' }, 403);
+      if (!['storage.googleapis.com', 'transit.land', 'api.github.com', 'raw.githubusercontent.com', 'gtfs.zone', 'files.mobilitydatabase.org', 'opendata.swiss', 'transport.data.gouv.fr'].some((x) => h === x || h.endsWith('.' + x))) return json({ error: 'hôte refusé' }, 403);
       const up = await fetch(t, { headers: { 'User-Agent': 'BusDirect' }, cf: { cacheTtl: 3600, cacheEverything: true } });
       return new Response(up.body, { status: up.status, headers: { ...CORS, 'Content-Type': up.headers.get('Content-Type') || 'text/plain' } });
     }
@@ -171,7 +189,7 @@ export default {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       const id = decodeURIComponent(p.slice(7)), patch = await req.json(), cfg = await getConfig(env), f = cfg.find((x) => x.id === id);
       if (!f) return json({ error: 'introuvable' }, 404);
-      for (const k of ['name', 'url', 'headers', 'license', 'attribution', 'country']) if (k in patch) f[k] = patch[k];
+      for (const k of ['name', 'url', 'headers', 'license', 'attribution', 'country', 'network', 'city', 'modes']) if (k in patch) f[k] = patch[k];
       await env.CFG.put('feeds', JSON.stringify(cfg));
       return json({ ok: true, feed: f });
     }
