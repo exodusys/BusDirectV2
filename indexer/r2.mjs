@@ -2,9 +2,18 @@
 import { S3Client, GetObjectCommand, PutObjectCommand, HeadObjectCommand, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
 
 export function r2Bucket() {
-  const { R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET = 'busdirect-gtfs' } = process.env;
-  if (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY) throw new Error('Secrets R2_ACCOUNT_ID, R2_ACCESS_KEY_ID et R2_SECRET_ACCESS_KEY manquants');
-  const s3 = new S3Client({ region: 'auto', endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  const clean = (v) => String(v || '').replace(/\s+/g, '');
+  const raw = clean(process.env.R2_ACCOUNT_ID), R2_ACCESS_KEY_ID = clean(process.env.R2_ACCESS_KEY_ID), R2_SECRET_ACCESS_KEY = clean(process.env.R2_SECRET_ACCESS_KEY);
+  const R2_BUCKET = clean(process.env.R2_BUCKET) || 'busdirect-gtfs';
+  if (!raw || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY) throw new Error('Secrets R2_ACCOUNT_ID, R2_ACCESS_KEY_ID et R2_SECRET_ACCESS_KEY manquants');
+  // Accepte l'Account ID seul ou l'URL complète « https://<id>.r2.cloudflarestorage.com »
+  const id = (raw.match(/[0-9a-f]{32}/i) || [])[0];
+  if (!id) throw new Error('R2_ACCOUNT_ID invalide : il faut l’Account ID Cloudflare (32 caractères hexadécimaux), pas le nom du compte ni le token.');
+  if (R2_ACCESS_KEY_ID.length !== 32) console.warn('⚠ R2_ACCESS_KEY_ID ne fait pas 32 caractères : vérifie que c’est bien l’« Access Key ID » du token R2.');
+  if (R2_SECRET_ACCESS_KEY.length !== 64) console.warn('⚠ R2_SECRET_ACCESS_KEY ne fait pas 64 caractères : vérifie que c’est bien le « Secret Access Key ».');
+  const endpoint = `https://${id}.r2.cloudflarestorage.com`;
+  console.log('R2 : compte ' + id.slice(0, 4) + '…' + id.slice(-4) + ', bucket ' + R2_BUCKET);
+  const s3 = new S3Client({ region: 'auto', endpoint, forcePathStyle: true,
     credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY } });
   const Bucket = R2_BUCKET;
   const notFound = (e) => e?.$metadata?.httpStatusCode === 404 || e?.name === 'NoSuchKey' || e?.name === 'NotFound';
