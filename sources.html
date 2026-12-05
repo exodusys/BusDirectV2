@@ -62,12 +62,14 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
   <div class="row">
     <select id="src">
       <option value="all">Tous les catalogues (maximum de sources)</option>
+      <option value="curated">Sélection vérifiée (Europe + Suisse)</option>
       <option value="ch">Suisse – opendata.swiss</option>
       <option value="fr">France – transport.data.gouv.fr</option>
       <option value="nap">Allemagne / Pays-Bas – flux nationaux</option>
       <option value="transitous">Transitous</option>
       <option value="mdb">Mobility Database</option>
       <option value="transitland">Transitland</option>
+      <option value="community">Catalogue communautaire (~28 000 flux)</option>
       <option value="gtfszone">gtfs.zone (URL JSON)</option>
     </select>
     <select id="lic">
@@ -412,6 +414,64 @@ async function loadFrance(){
   }
   return out;
 }
+// Sélection vérifiée : flux nationaux et grandes villes avec adresse de téléchargement directe
+const CURATED=[
+ // Suisse
+ ['CH','Suisse – horaire complet (copie geOps de opentransportdata.swiss)','https://gtfs.geops.ch/dl/gtfs_complete.zip','static','opentransportdata.swiss','opentransportdata.swiss / geOps','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau']],
+ ['CH','Suisse – temps réel retards (GTFS-RT)','https://api.opentransportdata.swiss/la/gtfs-rt','rt','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau'],{key:1,authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer '}],
+ ['CH','Suisse – perturbations (GTFS-RT Service Alerts)','https://api.opentransportdata.swiss/la/gtfs-sa','rt','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau'],{key:1,authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer '}],
+ // Europe : flux nationaux
+ ['NO','Norvège – tous les transports (Entur)','https://storage.googleapis.com/marduk-production/outbound/gtfs/rb_norway-aggregated-gtfs.zip','static','NLOD-2.0','Entur','Tous les réseaux norvégiens','Norvège entière',['bus','tram','train','bateau']],
+ ['NO','Norvège – temps réel retards (Entur)','https://api.entur.io/realtime/v1/gtfs-rt/trip-updates','rt','NLOD-2.0','Entur','Tous les réseaux norvégiens','Norvège entière',['bus','tram','train','bateau']],
+ ['DK','Danemark – tous les transports (Rejseplanen)','https://www.rejseplanen.info/labs/GTFS.zip','static','','Rejseplanen','Tous les réseaux danois','Danemark entier',['bus','tram','train','bateau'],{key:1,authInfo:'https://labs.rejseplanen.dk/'}],
+ ['EE','Estonie – tous les transports (Transpordiamet)','https://peatus.ee/gtfs/gtfs.zip','static','','Transpordiamet','Tous les réseaux estoniens','Estonie entière',['bus','tram','train','bateau']],
+ ['FI','Finlande – flux national (Traficom)','https://traffic.navici.com/tiedostot/gtfs.zip','static','CC-BY-4.0','Traficom','Réseaux finlandais','Finlande',['bus','tram','train','bateau']],
+ ['FI','Helsinki – HSL','https://dev.hsl.fi/gtfs/hsl.zip','static','CC-BY-4.0','HSL','HSL','Helsinki',['bus','tram','train','bateau']],
+ ['FI','Helsinki – HSL temps réel retards','https://realtime.hsl.fi/realtime/trip-updates/v2/hsl','rt','CC-BY-4.0','HSL','HSL','Helsinki',['bus','tram','train','bateau']],
+ ['IE','Irlande – tous les opérateurs (TFI / NTA)','https://www.transportforireland.ie/transitData/Data/GTFS_All.zip','static','CC-BY-4.0','National Transport Authority','Tous les réseaux irlandais','Irlande entière',['bus','tram','train']],
+ ['IE','Irlande – opérateurs avec temps réel (TFI / NTA)','https://www.transportforireland.ie/transitData/Data/GTFS_Realtime.zip','static','CC-BY-4.0','National Transport Authority','Dublin Bus, Bus Éireann, Go-Ahead…','Irlande',['bus']],
+ ['LT','Lituanie – tous les transports','https://www.visimarsrutai.lt/gtfs/gtfs_all.zip','static','','visimarsrutai.lt','Réseaux lituaniens','Lituanie entière',['bus','tram','train']],
+ ['NL','Pays-Bas – tous les transports (OpenOV)','http://gtfs.openov.nl/gtfs-rt/gtfs-openov-nl.zip','static','CC0-1.0','OpenOV / NDOV','Tous les réseaux néerlandais','Pays-Bas entiers',['bus','tram','train','bateau']],
+ ['NL','Pays-Bas – temps réel retards (OVapi)','http://gtfs.ovapi.nl/nl/tripUpdates.pb','rt','CC0-1.0','OVapi','Tous les réseaux néerlandais','Pays-Bas entiers',['bus','tram','train','bateau']],
+ ['SE','Suède – tous les transports (copie communautaire Trafiklab)','https://scraped.data.public-transport.earth/se/gtfs.zip','static','CC0-1.0','Trafiklab / Samtrafiken','Tous les réseaux suédois','Suède entière',['bus','tram','train','bateau']],
+ ['DE','Allemagne – DELFI (copie communautaire)','https://scraped.data.public-transport.earth/de/gtfs.zip','static','CC-BY-4.0','DELFI e.V.','Réseaux allemands (~75 %)','Allemagne',['bus','tram','train']],
+ ['LU','Luxembourg – tous les transports (copie communautaire)','https://scraped.data.public-transport.earth/lu/gtfs.zip','static','','Administration des transports publics','Réseaux luxembourgeois','Luxembourg',['bus','tram','train']],
+ ['BE','Belgique – trains SNCB (flux amélioré non officiel)','https://data.gtfs.be/sncb/gtfs/be-sncb-gtfs.zip','static','','SNCB-NMBS','SNCB-NMBS','Belgique',['train']],
+ ['ES','Espagne – Renfe grandes lignes et AVE','https://ssl.renfe.com/gtransit/Fichero_AV_LD/google_transit.zip','static','https://data.renfe.com/legal','Renfe','Renfe','Espagne',['train']],
+ ['ES','Espagne – Renfe Cercanías (trains de banlieue)','https://ssl.renfe.com/ftransit/Fichero_CER_FOMENTO/fomento_transit.zip','static','https://data.renfe.com/legal','Renfe','Renfe Cercanías','Madrid, Barcelone, Valence…',['train']],
+ ['CZ','Prague et Bohême centrale – PID','https://data.pid.cz/PID_GTFS.zip','static','','ROPID / PID','PID','Prague',['bus','tram','train','bateau']],
+ ['PL','Varsovie – ZTM (mkuran.pl)','https://mkuran.pl/gtfs/warsaw.zip','static','CC0-1.0','ZTM Warszawa, Mikołaj Kuranowski','ZTM Warszawa','Varsovie',['bus','tram','train']],
+ ['PL','Varsovie – WKD (train)','https://mkuran.pl/gtfs/wkd.zip','static','CC0-1.0','WKD, Mikołaj Kuranowski','WKD','Varsovie',['train']],
+ ['PL','Varsovie – WKD temps réel','https://mkuran.pl/gtfs/wkd.pb','rt','CC0-1.0','Mikołaj Kuranowski','WKD','Varsovie',['train']],
+ ['PL','Lublin – ZTM','https://mkuran.pl/gtfs/lublin.zip','static','CC0-1.0','ZTM Lublin','ZTM Lublin','Lublin',['bus']],
+ ['PL','Rzeszów – ZTM','https://mkuran.pl/gtfs/rzeszow.zip','static','','ZTM Rzeszów','ZTM Rzeszów','Rzeszów',['bus']],
+ ['PL','Kielce – ZTM','https://mkuran.pl/gtfs/kielce.zip','static','','ZTM Kielce','ZTM Kielce','Kielce',['bus']],
+ ['PL','Cracovie – bus (ZTP)','https://gtfs.ztp.krakow.pl/GTFS_KRK_A.zip','static','','ZTP Kraków','ZTP Kraków','Cracovie',['bus']],
+ ['IT','Milan – ATM','https://dati.comune.milano.it/gtfs.zip','static','','Comune di Milano / ATM','ATM','Milan',['bus','tram']],
+ ['IT','Rome – Roma Mobilità','https://romamobilita.it/sites/default/files/rome_static_gtfs.zip','static','','Roma Servizi per la Mobilità','ATAC / Roma TPL','Rome',['bus','tram']],
+ ['IT','Naples – ANM','http://www.anm.it/google/google-transit.zip','static','','ANM','ANM','Naples',['bus','tram','train']],
+ ['IT','Gênes – AMT','https://www.amt.genova.it/amt/GTFS/GTFS_AMT_GENOVA.zip','static','','AMT Genova','AMT','Gênes',['bus','train','bateau']],
+ // Europe : longue distance
+ ['EU','FlixBus / FlixTrain – Europe','http://gtfs.gis.flix.tech/gtfs_generic_eu.zip','static','ODbL-1.0','FlixMobility','FlixBus, FlixTrain','Europe',['bus','train']],
+ ['GB','FlixBus – Royaume-Uni','http://gtfs.gis.flix.tech/gtfs_generic_gb.zip','static','ODbL-1.0','FlixMobility','FlixBus','Royaume-Uni',['bus']],
+];
+async function loadCurated(){
+  return CURATED.map(([country,name,url,kind,license,attribution,network,city,modes,extra])=>({cat:'Sélection vérifiée',country,id:safeId('cur-'+country+'-'+name),name,url,kind,license:lic(license),
+    licenseUrl:/^https?:/.test(license)?license:'',attribution,network,city,modes,...(extra||{})}));
+}
+// Catalogue communautaire github.com/jqueguiner/gtfs (index catalog.csv, colonnes détectées automatiquement)
+async function loadCommunity(){
+  const rows=csv(await getText('https://raw.githubusercontent.com/jqueguiner/gtfs/main/catalog.csv'));
+  if(!rows.length)throw new Error('catalogue vide');
+  const k=Object.keys(rows[0]), col=re=>k.find(x=>re.test(x));
+  const cU=col(/url/i), cC=col(/country|pays|cc$/i), cL=col(/licen/i), cN=col(/operator|agency|name|provider/i), cY=col(/city|ville|municip/i);
+  if(!cU)throw new Error('colonne URL introuvable dans catalog.csv');
+  const cc=countryCodes();
+  return rows.map(r=>({c:String(r[cC]||'').toUpperCase().slice(0,2),r})).filter(({c})=>EU.includes(c)&&(!cc||cc.includes(c)))
+    .map(({c,r})=>({cat:'Communautaire',country:c,id:safeId('com-'+c+'-'+(r[cN]||r[cU])),name:r[cN]||r[cU],network:r[cN]||'',city:r[cY]||'',
+      url:r[cU],kind:/gtfs-?rt|\.pb$|realtime/i.test(r[cU])?'rt':'static',license:lic(r[cL]),attribution:r[cN]||''})).filter(f=>/^https?:/.test(f.url));
+}
+
 // Allemagne et Pays-Bas : flux nationaux agrégés
 async function loadNap(){
   const de={cat:'Flux nationaux',country:'DE',license:'CC-BY-4.0',attribution:'GTFS.DE / DELFI e.V.',network:'Tous les réseaux allemands',city:'Allemagne entière'};
@@ -427,7 +487,7 @@ async function loadNap(){
 }
 // Tous les catalogues, sans doublons (même URL ou même nom dans le même pays)
 async function loadAll(){
-  const order=[['opendata.swiss',loadSwiss],['transport.data.gouv.fr',loadFrance],['Flux nationaux',loadNap],['Mobility Database',loadMdb],['Transitous',loadTransitous]];
+  const order=[['Sélection vérifiée',loadCurated],['opendata.swiss',loadSwiss],['transport.data.gouv.fr',loadFrance],['Flux nationaux',loadNap],['Mobility Database',loadMdb],['Transitous',loadTransitous]];
   if(LS('tlkey')&&countryCodes())order.push(['Transitland',loadTransitland]);
   if(LS('gzurl'))order.push(['gtfs.zone',loadGtfsZone]);
   const res=await Promise.all(order.map(async([n,fn])=>{try{const r=await fn();log(n+' : '+r.length+' source(s)');return r}catch(e){log('⚠ '+n+' : '+e.message);return []}}));
@@ -615,7 +675,7 @@ const count=()=>{const ni=feeds.filter(isInst).length;$('count').textContent=sel
 $('load').onclick=async()=>{
   SS('src',$('src').value);$('log').textContent='';log('Chargement…');
   try{
-    const fn={all:loadAll,fr:loadFrance,nap:loadNap,ch:loadSwiss,transitous:loadTransitous,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
+    const fn={curated:loadCurated,community:loadCommunity,all:loadAll,fr:loadFrance,nap:loadNap,ch:loadSwiss,transitous:loadTransitous,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
     const raw=await fn(), got=raw.map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url,f.id].join(' '))&&!/gbfs/i.test(f.id+f.url));
     if(raw.length>got.length)log((raw.length-got.length)+' source(s) écartée(s) : vélos, trottinettes, autopartage, avions, taxis…');
     // Fusion : on garde les sources des autres catalogues déjà chargées
