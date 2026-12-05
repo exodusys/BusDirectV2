@@ -101,6 +101,17 @@ async function runBatch(env) {
   await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res, remaining: Math.max(0, todo.length - lot.length), prev: prev?.at || null }));
   return res;
 }
+// Efface peu à peu les index des sources supprimées (limites de Cloudflare)
+async function emptyTrash(env, max = 400) {
+  const trash = JSON.parse((await env.CFG.get('trash')) || '[]');
+  let ops = 0;
+  while (trash.length && ops < max) {
+    const l = await env.BUCKET.list({ prefix: `idx/${trash[0]}/`, limit: 1000 }); ops++;
+    if (!l.objects.length) { trash.shift(); continue; }
+    await env.BUCKET.delete(l.objects.map((o) => o.key)); ops++;
+  }
+  await env.CFG.put('trash', JSON.stringify(trash));
+}
 async function queue(env, ids) {
   const p = JSON.parse((await env.CFG.get('pending')) || '[]');
   await env.CFG.put('pending', JSON.stringify([...new Set([...ids, ...p])]));
@@ -279,6 +290,21 @@ const H = {
       await env.CFG.put('feeds', JSON.stringify(cfg));
       return json({ ok: true, feed: f });
     }
+    // Suppression groupée (ex. tout un pays) : retrait immédiat, nettoyage des index par le cron
+    if (p === '/feeds/delete' && req.method === 'POST') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      const ids = new Set((await req.json()).ids || []);
+      if (!ids.size) return json({ error: 'aucune source' }, 400);
+      const cfg = await getConfig(env);
+      await env.CFG.put('feeds', JSON.stringify(cfg.filter((f) => !ids.has(f.id))));
+      const st = await getStatus(env); ids.forEach((id) => delete st[id]); await env.CFG.put('status', JSON.stringify(st));
+      const keys = [...ids].flatMap((id) => ['gtfs/' + id + '.zip', 'cfg/meta:' + id, 'idx/' + id + '/meta.json']);
+      for (let i = 0; i < keys.length; i += 1000) await env.BUCKET.delete(keys.slice(i, i + 1000));
+      const trash = JSON.parse((await env.CFG.get('trash')) || '[]');
+      await env.CFG.put('trash', JSON.stringify([...new Set([...trash, ...ids])]));
+      ctx.waitUntil(emptyTrash(env));
+      return json({ ok: true, removed: ids.size });
+    }
     // Suppression d'une source et de tous ses fichiers
     if (p.startsWith('/feeds/') && req.method === 'DELETE') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
@@ -312,7 +338,7 @@ const H = {
   // Cron : mise à jour automatique
   async scheduled(event, env, ctx) {
     env = withCfg(env);
-    ctx.waitUntil(runBatch(env));
+    ctx.waitUntil(emptyTrash(env, 100).then(() => runBatch(env)));
   },
 };
 

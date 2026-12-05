@@ -199,7 +199,9 @@ const usable=(i,mode)=>mode==='@com'?i.com===1&&!i.nd:mode==='@closed'?i.com===1
 const $=id=>document.getElementById(id);
 const LS=k=>{try{return localStorage.getItem('bdsrc_'+k)||''}catch(e){return ''}};
 const SS=(k,v)=>{try{localStorage.setItem('bdsrc_'+k,v)}catch(e){}};
-const log=m=>{$('log').textContent+=m+'\n';$('log').scrollTop=1e9};
+const log=m=>{
+  if(/\b401\b/.test(m)&&!log.shown){log.shown=1;m+='\n→ Jeton refusé par le Worker. Ouvre « Réglages » et colle le bon jeton : la valeur du secret ADMIN_TOKEN si tu en as créé un dans Cloudflare, sinon le jeton du premier appareil qui a synchronisé. Pour repartir de zéro : supprime l’objet cfg/admin_token dans le bucket R2 busdirect-gtfs, puis réessaie.';}
+  $('log').textContent+=m+'\n';$('log').scrollTop=1e9};
 const flag=cc=>/^[A-Z]{2}$/.test(cc)?String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65)):'🌐';
 const DN=(()=>{try{return new Intl.DisplayNames(['fr'],{type:'region'})}catch(e){return null}})();
 const cname=cc=>{if(cc==='UK')cc='GB';try{return DN?DN.of(cc):cc}catch(e){return cc||'Inconnu'}};
@@ -629,7 +631,7 @@ $('sync').onclick=async()=>{
 $('wstat').onclick=async()=>{try{const r=await fetch(LS('wurl')+'/feeds');log(JSON.stringify(await r.json(),null,1))}catch(e){log('Erreur : '+e.message)}};
 
 // ---------- Onglet « Installées » ----------
-let inst=[], iTimer=null;
+let inst=[], iTimer=null, iOpen=new Set();
 const auth=()=>({'Authorization':'Bearer '+LS('wtok')});
 function showTab(i){
   document.body.classList.toggle('inst',!!i);$('tabInst').classList.toggle('on',!!i);$('tabCat').classList.toggle('on',!i);
@@ -680,11 +682,13 @@ function renderInst(){
   const keys=Object.keys(groups).sort((a,b)=>cname(a).localeCompare(cname(b),'fr')), L=$('iList');
   L.innerHTML=keys.length?'':'<p class="meta">Aucune source installée. Ajoute-en depuis l’onglet Catalogues.</p>';
   for(const c of keys){
-    const det=document.createElement('details');det.open=true;
-    det.innerHTML=`<summary><span>${flag(c)}</span><span class="cname"></span><span class="cnt">${groups[c].length}</span></summary><div class="items"></div>`;
+    const g=groups[c], gw=g.filter(f=>f.kind==='static'&&(f.queued||!f.stat)).length, ge=g.filter(f=>/^erreur/.test(f.stat?.status||'')).length;
+    const det=document.createElement('details');det.open=iOpen.has(c)||(keys.length===1);
+    det.innerHTML=`<summary><span>${flag(c)}</span><span class="cname"></span><span class="cnt">${g.length}${gw?' · ⏳'+gw:''}${ge?' · ❌'+ge:''}</span><button class="sm" title="Supprimer toutes les sources de ce pays">🗑️ Tout</button></summary><div class="items"></div>`;
     det.querySelector('.cname').textContent=c==='?'?'Pays inconnu':cname(c);
+    det.querySelector('summary button').onclick=e=>{e.preventDefault();e.stopPropagation();delCountry(c,g)};
     const box=det.querySelector('.items');
-    groups[c].sort((a,b)=>(a.kind>b.kind)-(a.kind<b.kind)||a.name.localeCompare(b.name,'fr')).forEach(f=>{
+    const fill=()=>{if(box.childElementCount)return;g.sort((a,b)=>(a.kind>b.kind)-(a.kind<b.kind)||a.name.localeCompare(b.name,'fr')).forEach(f=>{
       const li=licInfo(f.license),[sc,st]=statusOf(f),d=document.createElement('div');d.className='card';
       d.innerHTML=`<div style="flex:1;min-width:0"><b></b><div class="meta src"></div>
         <span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(li).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.headers?'<span class="tag key">clé API</span>':''}
@@ -701,7 +705,9 @@ function renderInst(){
       const ks=keySite(f.source), needs=f.needsKey||f.hasKey||!!ks||/erreur 40[13]/.test(f.stat?.status||'');
       if(needs)d.querySelector('.acts').before(keyBox(f,ks));
       else{const b=document.createElement('button');b.className='sm';b.textContent='Ajouter une clé API';b.onclick=()=>{b.replaceWith(keyBox(f,ks))};d.querySelector('.acts').appendChild(b)}
-      box.appendChild(d)});
+      box.appendChild(d)})};
+    if(det.open)fill();
+    det.ontoggle=()=>{det.open?(iOpen.add(c),fill()):iOpen.delete(c)};
     L.appendChild(det);
   }
 }
@@ -733,6 +739,16 @@ function keyBox(f,ks){
   const kr=box.querySelector('.kr');if(kr)kr.onclick=async()=>{if(!confirm('Retirer la clé de cette source ?'))return;
     await fetch(w+'/feeds/'+enc+'/key',{method:'DELETE',headers:auth()});loadInst()};
   return box;
+}
+async function delCountry(c,g){
+  const n=c==='?'?'Pays inconnu':cname(c);
+  if(!confirm('Supprimer les '+g.length+' source(s) de '+n+' de Cloudflare ?\nLes fichiers GTFS et leurs index seront effacés.'))return;
+  try{
+    const r=await fetch(LS('wurl')+'/feeds/delete',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({ids:g.map(f=>f.id)})});
+    const j=await r.json().catch(()=>({}));
+    log(r.ok?n+' : '+j.removed+' source(s) supprimée(s). Les index restants sont effacés en arrière-plan.':'Erreur '+r.status+' : '+(j.error||''));
+  }catch(e){log('Erreur : '+e.message)}
+  loadInst();
 }
 async function act(a,f){
   const w=LS('wurl'),enc=encodeURIComponent(f.id);
