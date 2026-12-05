@@ -2,6 +2,7 @@
 // calculée uniquement à partir des GTFS / GTFS-RT stockés sur Cloudflare.
 import { tileKey, BUCKET_SIZE } from './gtfs.js';
 import { decodeTripUpdates } from './rt.js';
+import { withAuth } from './auth.js';
 
 const mem = { metas: new Map(), tiles: new Map(), buckets: new Map(), rt: null, rtAt: 0 };
 const lru = (m, k, v, max) => { m.set(k, v); if (m.size > max) m.delete(m.keys().next().value); return v; };
@@ -61,7 +62,8 @@ async function realtime(env) {
   const all = {};
   await Promise.all(feeds.map(async (f) => {
     try {
-      const r = await fetch(f.url, { headers: { 'User-Agent': 'BusDirect', ...(f.headers || {}) }, cf: { cacheTtl: 20, cacheEverything: true } });
+      const [u, h] = withAuth(f);
+      const r = await fetch(u, { headers: h, cf: { cacheTtl: 20, cacheEverything: true } });
       if (r.ok) Object.assign(all, decodeTripUpdates(new Uint8Array(await r.arrayBuffer())));
     } catch {}
   }));

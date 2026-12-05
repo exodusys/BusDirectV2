@@ -1,5 +1,6 @@
 import { buildIndex } from './gtfs.js';
 import { handleApi } from './api.js';
+import { withAuth } from './auth.js';
 
 // Cloudflare Worker : stocke les GTFS sélectionnés dans R2 et les met à jour par cron.
 // Binding : R2 "BUCKET" (config, GTFS, index). Secret ADMIN_TOKEN facultatif.
@@ -40,19 +41,28 @@ async function refreshOne(env, f, force = false) {
   return res;
 }
 async function refreshInner(env, f, force) {
+  if (/gbfs|gbfs\.json|free_bike|station_information/i.test(f.id + ' ' + f.url)) return { id: f.id, status: 'ignorée : ce n’est pas un GTFS (vélos / GBFS)' };
   const metaKey = 'meta:' + f.id;
   const meta = force ? {} : JSON.parse((await env.CFG.get(metaKey)) || '{}');
   const h = { 'User-Agent': 'BusDirect-GTFS-sync' };
   if (meta.etag) h['If-None-Match'] = meta.etag;
   if (meta.lastModified) h['If-Modified-Since'] = meta.lastModified;
-  const r = await fetch(f.url, { headers: { ...h, ...(f.headers || {}) }, redirect: 'follow' });
+  const [fu, fh] = withAuth(f, f.url, h);
+  const r = await fetch(fu, { headers: fh, redirect: 'follow' });
+  if (r.status === 401 || r.status === 403) return { id: f.id, status: 'erreur ' + r.status + ' : clé API manquante ou refusée' };
   if (r.status === 304) {
     const m = await env.BUCKET.get(`idx/${f.id}/meta.json`);
     if (m && (await m.json()).fmt === 2) return { id: f.id, status: 'inchangé' };
   }
   if (r.status === 304) { await buildIndex(env.BUCKET, f); return { id: f.id, status: 'indexé' }; }
   if (!r.ok) return { id: f.id, status: 'erreur ' + r.status };
-  await env.BUCKET.put('gtfs/' + f.id + '.zip', r.body, {
+  // R2 exige une longueur connue : flux de longueur fixe si le serveur la donne, sinon lecture complète
+  const len = +r.headers.get('Content-Length') || 0, enc = r.headers.get('Content-Encoding');
+  let body;
+  if (len && !enc) { const fl = new FixedLengthStream(len); r.body.pipeTo(fl.writable); body = fl.readable; }
+  else body = await r.arrayBuffer();
+  if (!(len || body.byteLength)) return { id: f.id, status: 'erreur fichier vide' };
+  await env.BUCKET.put('gtfs/' + f.id + '.zip', body, {
     httpMetadata: { contentType: 'application/zip' },
     customMetadata: { source: f.url, license: f.license || '', attribution: f.attribution || '' },
   });
@@ -88,6 +98,8 @@ export default {
       const out = await Promise.all(cfg.map(async (f) => ({
         id: f.id, name: f.name, country: f.country, kind: f.kind,
         license: f.license, attribution: f.attribution, source: f.url,
+        needsKey: !!f.needsKey, hasKey: !!((f.auth && f.auth.value) || f.headers), keyOk: f.auth?.ok ?? null, keyAt: f.auth?.at || null,
+        authInfo: f.authInfo || '', authType: f.auth?.type || f.authType || '', authName: f.auth?.name || f.authName || '', authPrefix: f.auth?.prefix ?? f.authPrefix ?? '',
         network: f.network, city: f.city, modes: f.modes, licenseUrl: f.licenseUrl,
         url: f.kind === 'static' ? `${url.origin}/gtfs/${f.id}.zip` : `${url.origin}/rt/${f.id}`,
         updated: JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}').updated || null,
@@ -113,7 +125,8 @@ export default {
       const cache = caches.default;
       let r = await cache.match(req);
       if (!r) {
-        const up = await fetch(f.url, { headers: { 'User-Agent': 'BusDirect-GTFS-sync' } });
+        const [ru, rh] = withAuth(f);
+        const up = await fetch(ru, { headers: rh });
         r = new Response(up.body, { status: up.status, headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=20' } });
         ctx.waitUntil(cache.put(req, r.clone()));
       }
@@ -151,7 +164,9 @@ export default {
       const target = url.searchParams.get('url');
       const known = (await getConfig(env)).some((f) => f.url === target);
       if (!target || (!known && !(await authed(req, env)) && !/^https:\/\//.test(target))) return json({ error: 'url' }, 400);
-      const up = await fetch(target);
+      const kf = (await getConfig(env)).find((f) => f.url === target);
+      const [pu, ph] = kf ? withAuth(kf) : [target, { 'User-Agent': 'BusDirect' }];
+      const up = await fetch(pu, { headers: ph });
       const name = (url.searchParams.get('name') || 'gtfs').replace(/[^\w-]/g, '');
       return new Response(up.body, {
         status: up.status,
@@ -184,12 +199,41 @@ export default {
       ctx.waitUntil((async () => { for (const f of add) if (f.kind === 'static') await refreshOne(env, f); })());
       return json({ ok: true, count: byId.size, added: add.length });
     }
+    // Test (et enregistrement) d'une clé API pour une source
+    if (/^\/feeds\/[^/]+\/key$/.test(p) && (req.method === 'POST' || req.method === 'DELETE')) {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      const id = decodeURIComponent(p.split('/')[2]), cfg = await getConfig(env), f = cfg.find((x) => x.id === id);
+      if (!f) return json({ error: 'introuvable' }, 404);
+      if (req.method === 'DELETE') { delete f.auth; delete f.headers; await env.CFG.put('feeds', JSON.stringify(cfg)); return json({ ok: true, removed: true }); }
+      const b = await req.json();
+      const auth = { type: b.type === 'query' ? 'query' : 'header', name: String(b.name || (b.type === 'query' ? 'apikey' : 'Authorization')).trim(), prefix: b.prefix ?? '', value: String(b.value || '').trim() };
+      if (!auth.value) return json({ ok: false, message: 'Clé vide' }, 400);
+      const test = { ...f, headers: undefined, auth };
+      const [tu, th] = withAuth(test, f.url, f.kind === 'static' ? { Range: 'bytes=0-1023' } : {});
+      let r, bytes = 0, msg;
+      try {
+        r = await fetch(tu, { headers: th, redirect: 'follow' });
+        const buf = new Uint8Array(await r.arrayBuffer()); bytes = buf.length;
+        const ok = r.ok && bytes > 0 && (f.kind !== 'static' || (buf[0] === 0x50 && buf[1] === 0x4b));
+        msg = ok ? (f.kind === 'static' ? 'Clé valide : le fichier GTFS est accessible.' : 'Clé valide : le flux temps réel répond (' + bytes + ' octets).')
+          : r.status === 401 || r.status === 403 ? 'Clé refusée par le serveur (' + r.status + ').'
+          : r.status === 429 ? 'Trop de requêtes (429) : la clé semble valide mais la limite est atteinte, réessaie plus tard.'
+          : !r.ok ? 'Le serveur répond ' + r.status + '.' : 'Réponse inattendue (ce n’est pas un fichier GTFS / GTFS-RT).';
+        if (ok && b.save !== false) {
+          f.auth = { ...auth, ok: true, at: new Date().toISOString() }; delete f.headers;
+          await env.CFG.put('feeds', JSON.stringify(cfg));
+          if (f.kind === 'static') ctx.waitUntil(refreshOne(env, f, true));
+        }
+        return json({ ok, status: r.status, bytes, message: msg, saved: ok && b.save !== false });
+      } catch (e) { return json({ ok: false, message: 'Erreur réseau : ' + e.message }); }
+    }
+
     // Modification d'une source (nom, en-têtes pour clé API…)
     if (p.startsWith('/feeds/') && req.method === 'PATCH') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       const id = decodeURIComponent(p.slice(7)), patch = await req.json(), cfg = await getConfig(env), f = cfg.find((x) => x.id === id);
       if (!f) return json({ error: 'introuvable' }, 404);
-      for (const k of ['name', 'url', 'headers', 'license', 'attribution', 'country', 'network', 'city', 'modes']) if (k in patch) f[k] = patch[k];
+      for (const k of ['name', 'url', 'headers', 'license', 'attribution', 'country', 'network', 'city', 'modes', 'needsKey', 'authInfo', 'authType', 'authName', 'authPrefix']) if (k in patch) f[k] = patch[k];
       await env.CFG.put('feeds', JSON.stringify(cfg));
       return json({ ok: true, feed: f });
     }

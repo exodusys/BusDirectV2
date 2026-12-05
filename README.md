@@ -4,7 +4,7 @@ Worker : https://busdirectv2.zdhmch4gnb-2ab.workers.dev
 
 ## Mise en place
 
-1. Remplace dans ton dépôt GitHub les fichiers `worker.js`, `api.js`, `gtfs.js`, `rt.js` et `wrangler.toml`, puis fais un commit. Cloudflare redéploie tout seul.
+1. Remplace dans ton dépôt GitHub les fichiers `worker.js`, `api.js`, `auth.js`, `gtfs.js`, `rt.js` et `wrangler.toml`, puis fais un commit. Cloudflare redéploie tout seul.
 2. Mets `index.html` et `sources.html` sur ton hébergement (GitHub Pages, par exemple).
 3. Ouvre `sources.html`, charge un catalogue, coche des sources et clique sur « Mettre à jour sur Cloudflare ».
 

@@ -8,7 +8,8 @@
 :root{--bg:#0f1115;--card:#181b22;--card2:#20242d;--fg:#e8eaf0;--mut:#8a90a0;--acc:#3b82f6}
 @media (prefers-color-scheme:light){:root{--bg:#f4f5f8;--card:#fff;--card2:#f0f2f6;--fg:#14161c;--mut:#667}}
 *{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg)}
-header{position:sticky;top:0;z-index:5;background:var(--bg);padding:12px 14px 8px;border-bottom:1px solid #8883}
+#top{position:sticky;top:0;z-index:5;background:var(--bg);padding:12px 14px 8px;border-bottom:1px solid #8883}
+header{padding:10px 14px 0}
 h1{font-size:18px;margin:0 0 8px}a{color:var(--acc)}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px}
 input,select,button{font:inherit;padding:8px 10px;border-radius:10px;border:1px solid #8885;background:var(--card);color:var(--fg)}
@@ -31,10 +32,12 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
 #licbox .lrow b{font-size:14px}.lim{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
 .ok{background:#22c55e33}.no{background:#ef444440}.wa{background:#f59e0b44}
 .tag.lic{cursor:help}
-#tabs{display:flex;gap:6px;margin-bottom:8px}#tabs button{flex:1}#tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
-body.inst #catHead,body.inst #catMain,body.inst #bar{display:none}body:not(.inst) #instMain{display:none}
+#tabs{display:flex;gap:6px}#tabs button{flex:1}#tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+body.inst header,body.inst #catHead,body.inst #catMain,body.inst #bar{display:none}body:not(.inst) #instMain{display:none}
 .st-ok{color:#22c55e}.st-err{color:#ef4444}.st-wait{color:#f59e0b}
 .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.keybox{margin-top:8px;padding:8px;border-radius:10px;background:#f59e0b1f;font-size:13px}.keybox.ok{background:#22c55e1f}
+.keybox .row{margin:6px 0 0}.keybox input,.keybox select{padding:6px 8px;font-size:13px}.kmsg{margin-top:4px}
 #modes label{display:flex;align-items:center;gap:4px;font-size:14px;background:var(--card);padding:5px 9px;border-radius:99px}#modes input{width:16px;height:16px}
 .net{font-size:13px;margin-top:2px}
 .ib{flex:none;width:28px;height:28px;padding:0;border-radius:50%;font-weight:700;font-style:italic;font-family:Georgia,serif}
@@ -46,9 +49,11 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
 </style>
 </head>
 <body>
-<header>
+<div id="top">
   <h1>Sources GTFS / GTFS‑RT (Europe)</h1>
   <div id="tabs"><button id="tabCat" class="on">Catalogues</button><button id="tabInst">Installées sur Cloudflare</button></div>
+</div>
+<header>
   <div id="catHead">
   <div class="row">
     <select id="src">
@@ -62,10 +67,10 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <option value="gtfszone">gtfs.zone (URL JSON)</option>
     </select>
     <select id="lic">
-      <option value="CC-BY-4.0">CC BY 4.0</option>
+      <option value="all">Toutes les licences</option>
       <option value="@com">Usage commercial autorisé</option>
       <option value="@closed">Utilisable dans une app non libre</option>
-      <option value="all">Toutes les licences</option>
+      <option value="CC-BY-4.0">CC BY 4.0</option>
     </select>
     <button class="pri" id="load">Charger</button>
   </div>
@@ -173,6 +178,21 @@ const limTags=i=>[
   i.sa===1?['wa','Partage identique']:null,
   i.nd===1?['no','Pas de modification']:null,
 ].filter(Boolean);
+// Types de licences selon leurs conditions
+const LTYPES=[
+  ['libre','🟢 Libre, sans condition','Domaine public : aucune obligation.'],
+  ['att','🟢 Libre en citant la source','Usage commercial permis. Il suffit d’afficher la source et la licence.'],
+  ['sa','🟠 Citer + partage à l’identique','Usage commercial permis, mais les données modifiées doivent être republiées sous la même licence.'],
+  ['nc','🔴 Pas d’usage commercial','Interdit dans une app payante ou avec publicité.'],
+  ['nd','🔴 Pas de modification','Les données ne peuvent pas être modifiées ni fusionnées.'],
+  ['spec','⚪ Conditions spécifiques','Licence propre au producteur : lis ses conditions.'],
+  ['unk','⚪ Licence inconnue','Aucune licence indiquée : demande l’autorisation du producteur.'],
+];
+function ltype(id){
+  const i=licInfo(id||'');
+  if(i.unk)return 'unk'; if(i.custom)return 'spec';
+  if(i.com===0)return 'nc'; if(i.nd)return 'nd'; if(i.sa)return 'sa'; if(i.att===0)return 'libre'; return 'att';
+}
 const usable=(i,mode)=>mode==='@com'?i.com===1&&!i.nd:mode==='@closed'?i.com===1&&!i.nd&&!i.sa:true;
 const $=id=>document.getElementById(id);
 const LS=k=>{try{return localStorage.getItem('bdsrc_'+k)||''}catch(e){return ''}};
@@ -242,6 +262,20 @@ function enrich(f){
   if(!f.modes||!f.modes.length)f.modes=detectModes([f.name,f.network,f.city,f.url].join(' '));
   return f;
 }
+
+// ---------- Clés API : sites connus ----------
+const KEY_SITES=[
+  [/opentransportdata\.swiss/,{url:'https://api-manager.opentransportdata.swiss/',type:'header',name:'Authorization',prefix:'Bearer ',label:'opentransportdata.swiss (Suisse)'}],
+  [/bus-data\.dft\.gov\.uk/,{url:'https://data.bus-data.dft.gov.uk/account/signup/',type:'query',name:'api_key',label:'Bus Open Data Service (Royaume-Uni)'}],
+  [/trafiklab|samtrafiken/,{url:'https://developer.trafiklab.se/',type:'query',name:'key',label:'Trafiklab (Suède)'}],
+  [/digitransit\.fi/,{url:'https://portal-api.digitransit.fi/',type:'header',name:'digitransit-subscription-key',label:'Digitransit (Finlande)'}],
+  [/nationaltransport\.ie/,{url:'https://developer.nationaltransport.ie/',type:'header',name:'x-api-key',label:'National Transport Authority (Irlande)'}],
+  [/golemio\.cz/,{url:'https://api.golemio.cz/api-keys/',type:'header',name:'X-Access-Token',label:'Golemio (Prague)'}],
+  [/tfl\.gov\.uk/,{url:'https://api-portal.tfl.gov.uk/',type:'query',name:'app_key',label:'Transport for London'}],
+  [/api\.entur\.io/,{url:'https://developer.entur.org/',type:'header',name:'ET-Client-Name',label:'Entur (Norvège) – identifiant client'}],
+  [/transit\.land/,{url:'https://www.transit.land/documentation/#signing-up-for-an-api-key',type:'query',name:'apikey',label:'Transitland'}],
+];
+const keySite=u=>{for(const [re,v] of KEY_SITES)if(re.test(u||''))return v;return null};
 
 // ---------- Fenêtre « conditions d'utilisation » ----------
 const yn=v=>v===1||v===true||v==='yes'?'✅ Oui':v===0||v===false||v==='no'?'❌ Non':'❔ Non précisé';
@@ -328,8 +362,8 @@ async function loadSwiss(){
   const out=[
     {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],id:'ch-otd-gtfs-'+Y,name:'Horaire suisse '+Y+' (tous les transports publics)',url:`https://data.opentransportdata.swiss/dataset/timetable-${Y}-gtfs2020/permalink`,kind:'static',place:'national, très volumineux'},
     {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],id:'ch-otd-gtfs-'+(Y+1),name:'Horaire suisse '+(Y+1)+' (tous les transports publics)',url:`https://data.opentransportdata.swiss/dataset/timetable-${Y+1}-gtfs2020/permalink`,kind:'static',place:'national, très volumineux'},
-    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],id:'ch-otd-gtfs-rt',name:'Temps réel suisse – retards (GTFS-RT)',url:'https://api.opentransportdata.swiss/la/gtfs-rt',kind:'rt',key:true,headers:H},
-    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],id:'ch-otd-gtfs-sa',name:'Temps réel suisse – perturbations (GTFS-RT Service Alerts)',url:'https://api.opentransportdata.swiss/la/gtfs-sa',kind:'rt',key:true,headers:H},
+    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer ',id:'ch-otd-gtfs-rt',name:'Temps réel suisse – retards (GTFS-RT)',url:'https://api.opentransportdata.swiss/la/gtfs-rt',kind:'rt',key:true,headers:H},
+    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer ',id:'ch-otd-gtfs-sa',name:'Temps réel suisse – perturbations (GTFS-RT Service Alerts)',url:'https://api.opentransportdata.swiss/la/gtfs-sa',kind:'rt',key:true,headers:H},
   ];
   try{
     const j=JSON.parse(await getText('https://ckan.opendata.swiss/api/3/action/package_search?q=gtfs&rows=200'));
@@ -422,6 +456,7 @@ async function loadMdb(){
       country:r['location.country_code'].toUpperCase(),
       url:r['urls.latest']||r['urls.direct_download'],
       kind:r.data_type==='gtfs-rt'?'rt':'static',license:lic(r['urls.license']),licenseUrl:/^https?:/.test(r['urls.license']||'')?r['urls.license']:'',authInfo:r['urls.authentication_info']||'',
+      authType:r['urls.authentication_type']==='1'?'query':r['urls.authentication_type']==='2'?'header':'',authName:r['urls.api_key_parameter_name']||'',
       key:r['urls.authentication_type']&&r['urls.authentication_type']!=='0',
       attribution:r.provider||''}))
     .filter(f=>f.url&&(!f.dtype||/^gtfs/.test(f.dtype)));
@@ -448,7 +483,7 @@ async function loadTransitland(){
         const j=JSON.parse(await getText(`${api}feeds?onestop_id=${list.slice(i,i+50).join(',')}&limit=100&apikey=${key}`));
         for(const f of j.feeds||[]){
           const L=lic(f.license?.spdx_identifier||f.license?.url), base={cat:'Transitland',country:c,license:L,licenseUrl:f.license?.url||'',terms:[f.license?.commercial_use_allowed,f.license?.share_alike_optional,f.license?.create_derived_product,f.license?.redistribution_allowed,f.license?.use_without_attribution],
-            attribution:f.license?.attribution_text||f.name||f.onestop_id,key:!!(f.authorization&&f.authorization.type),
+            attribution:f.license?.attribution_text||f.name||f.onestop_id,key:!!(f.authorization&&f.authorization.type),authInfo:f.authorization?.info_url||'',authType:f.authorization?.type==='query_param'?'query':f.authorization?.type==='header'?'header':'',authName:f.authorization?.param_name||'',
             network:(ops[f.onestop_id]?.n||[]).slice(0,3).join(', ')||f.name||'',city:(ops[f.onestop_id]?.c||[]).slice(0,3).join(', ')};
           const u=f.urls||{};
           if(u.static_current)out.push({...base,id:safeId('tl-'+f.onestop_id),name:f.name||f.onestop_id,url:u.static_current,kind:'static'});
@@ -479,7 +514,7 @@ async function loadGtfsZone(){
 // ---------- Affichage par pays ----------
 function visible(){
   const q=nrm($('q').value), m=$('lic').value, cc=countryCodes(), want=[...document.querySelectorAll('#modes input:checked')].map(i=>i.value);
-  return feeds.filter(f=>(!f.modes.length||f.modes.some(x=>want.includes(x)))&&(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):(f.license||'?')===m))
+  return feeds.filter(f=>(!f.modes.length||f.modes.some(x=>want.includes(x)))&&(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):m.startsWith('t:')?ltype(f.license)===m.slice(2):(f.license||'?')===m))
     &&(!cc||cc.includes(f.country))&&(!q||nrm(f.name+' '+f.network+' '+f.city+' '+f.url).includes(q)));
 }
 function card(f){
@@ -503,7 +538,10 @@ function render(keepScroll){
   vis.forEach(f=>(groups[f.country||'?']||=[]).push(f));
   const keys=Object.keys(groups).sort((a,b)=>cname(a).localeCompare(cname(b),'fr'));
   const L=$('list');L.innerHTML='';
-  if(!keys.length)L.innerHTML='<p class="meta">Aucune source. Choisis un catalogue puis « Charger ».</p>';
+  const hidden=feeds.length-vis.length;
+  if(!keys.length)L.innerHTML=feeds.length?'<p class="meta">Aucune source ne correspond aux filtres.</p>':'<p class="meta">Aucune source. Choisis un catalogue puis « Charger ».</p>';
+  if(hidden>0){const p=document.createElement('p');p.className='meta';p.innerHTML=hidden+' source(s) masquée(s) par les filtres (licence, pays, mode ou recherche). <button class="sm" id="resetF">Tout afficher</button>';
+    L.prepend(p);p.querySelector('#resetF').onclick=()=>{$('lic').value='all';SS('lic','all');$('country').value='';$('q').value='';document.querySelectorAll('#modes input').forEach(i=>i.checked=true);render()}}
   const single=keys.length===1;
   for(const c of keys){
     const arr=groups[c].sort((a,b)=>(a.kind>b.kind)-(a.kind<b.kind)||a.name.localeCompare(b.name,'fr'));
@@ -523,19 +561,21 @@ function render(keepScroll){
   if(keepScroll)scrollTo(0,y);
 }
 function renderLic(){
-  const by={};feeds.forEach(f=>{const k=f.license||'?';by[k]=(by[k]||0)+1});
-  const keys=Object.keys(by).sort((a,b)=>by[b]-by[a]);
+  const by={},lics={};
+  feeds.forEach(f=>{const t=ltype(f.license),n=licInfo(f.license||'').n,m=(lics[t]||=new Map());by[t]=(by[t]||0)+1;m.set(n,(m.get(n)||0)+1)});
   const sel_=$('lic'),cur=sel_.value;
   [...sel_.querySelectorAll('option.dyn')].forEach(o=>o.remove());
-  keys.forEach(k=>{const o=document.createElement('option');o.className='dyn';o.value=k;o.textContent=licInfo(k==='?'?'':k).n+' ('+by[k]+')';sel_.appendChild(o)});
-  sel_.value=[...sel_.options].some(o=>o.value===cur)?cur:'CC-BY-4.0';
-  const box=$('liclist');box.innerHTML=keys.length?'':'<p class="meta">Charge un catalogue pour voir les licences.</p>';
-  keys.forEach(k=>{const i=licInfo(k==='?'?'':k),r=document.createElement('div');r.className='lrow';
-    r.innerHTML=`<b></b> <span class="cnt">${by[k]} source(s)</span><div class="lim">${limTags(i).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}</div><p class="meta" style="margin:6px 0 4px"></p><button class="sm">Afficher ces sources</button>`;
-    r.querySelector('b').textContent=i.n;r.querySelector('p').textContent=i.d;
-    r.querySelector('button').onclick=()=>{$('lic').value=k;render();scrollTo(0,0)};
+  LTYPES.filter(([k])=>by[k]).forEach(([k,n])=>{const o=document.createElement('option');o.className='dyn';o.value='t:'+k;o.textContent=n+' ('+by[k]+')';sel_.appendChild(o)});
+  sel_.value=[...sel_.options].some(o=>o.value===cur)?cur:'all';
+  const box=$('liclist');box.innerHTML=feeds.length?'':'<p class="meta">Charge un catalogue pour voir les licences.</p>';
+  LTYPES.filter(([k])=>by[k]).forEach(([k,n,d])=>{
+    const r=document.createElement('div');r.className='lrow';
+    const names=[...lics[k].entries()].sort((a,b)=>b[1]-a[1]).map(([x,c])=>x+' ('+c+')').join(', ');
+    r.innerHTML=`<b></b> <span class="cnt">${by[k]} source(s)</span><p class="meta d" style="margin:6px 0 2px"></p><p class="meta l" style="margin:0 0 6px;font-size:11px"></p><button class="sm">Afficher ces sources</button>`;
+    r.querySelector('b').textContent=n;r.querySelector('.d').textContent=d;r.querySelector('.l').textContent='Licences : '+names;
+    r.querySelector('button').onclick=()=>{$('lic').value='t:'+k;SS('lic','t:'+k);render();scrollTo(0,0)};
     box.appendChild(r)});
-  box.insertAdjacentHTML('beforeend','<p class="meta">Résumé indicatif, pas un avis juridique : vérifie toujours les conditions exactes du producteur.</p>');
+  if(feeds.length)box.insertAdjacentHTML('beforeend','<p class="meta">Résumé indicatif, pas un avis juridique : vérifie toujours les conditions exactes du producteur (bouton « i »).</p>');
 }
 const saveSel=()=>SS('sel2',JSON.stringify([...sel]));
 const count=()=>$('count').textContent=sel.size+' sélectionnée(s) · '+feeds.length+' chargées';
@@ -544,7 +584,7 @@ $('load').onclick=async()=>{
   SS('src',$('src').value);$('log').textContent='';log('Chargement…');
   try{
     const fn={all:loadAll,fr:loadFrance,nap:loadNap,ch:loadSwiss,transitous:loadTransitous,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
-    const raw=await fn(), got=raw.map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url].join(' ')));
+    const raw=await fn(), got=raw.map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url,f.id].join(' '))&&!/gbfs/i.test(f.id+f.url));
     if(raw.length>got.length)log((raw.length-got.length)+' source(s) écartée(s) : vélos, trottinettes, autopartage, avions, taxis…');
     // Fusion : on garde les sources des autres catalogues déjà chargées
     const cat=got[0]?.cat, ids=new Set(got.map(f=>f.id));
@@ -555,7 +595,8 @@ $('load').onclick=async()=>{
   render();
 };
 let tmr;['q','country'].forEach(k=>$(k).oninput=()=>{clearTimeout(tmr);tmr=setTimeout(()=>render(),200)});
-$('lic').onchange=()=>render();
+$('lic').value=LS('lic')||'all';
+$('lic').onchange=()=>{SS('lic',$('lic').value);render()};
 document.querySelectorAll('#modes input').forEach(i=>i.onchange=()=>render());
 
 // ---------- Téléchargement et synchronisation ----------
@@ -568,7 +609,8 @@ $('dl').onclick=()=>{
 $('sync').onclick=async()=>{
   const w=LS('wurl'),t=LS('wtok');
   if(!w||!t)return log('Configure l’URL du Worker et le jeton dans les réglages.');
-  const body=[...sel.values()].map(({id,name,country,url,kind,license,attribution,headers,network,city,modes,licenseUrl})=>({id,name,country,url,kind,license,attribution,network,city,modes,licenseUrl,...(headers?{headers}:{})}));
+  const body=[...sel.values()].map(({id,name,country,url,kind,license,attribution,headers,network,city,modes,licenseUrl,key,authInfo,authType,authName,authPrefix})=>({id,name,country,url,kind,license,attribution,network,city,modes,licenseUrl,
+    needsKey:!!key,authInfo:authInfo||keySite(url)?.url||'',authType:authType||keySite(url)?.type||'',authName:authName||keySite(url)?.name||'',authPrefix:authPrefix??keySite(url)?.prefix??'',...(headers?{headers}:{})}));
   const risky=body.map(f=>[f,licInfo(f.license)]).filter(([,i])=>i.com!==1||i.nd||i.sa);
   if(risky.length&&!confirm('Attention, '+risky.length+' source(s) ont des limites :\n'+risky.slice(0,8).map(([f,i])=>'• '+f.name+' — '+i.n+' : '+i.d).join('\n')+(risky.length>8?'\n…':'')+'\n\nContinuer ?'))return;
   const bad=0, keyed=[...sel.values()].filter(f=>f.key).length;
@@ -638,10 +680,42 @@ function renderInst(){
       d.querySelector('.lic').textContent=li.n;d.querySelector('.lic').title=li.d;d.querySelector('.'+sc).textContent=st;
       d.querySelectorAll('button').forEach(b=>b.onclick=()=>act(b.dataset.a,f));
       const ib=document.createElement('button');ib.className='ib';ib.textContent='i';ib.title='Conditions d’utilisation';
-      ib.onclick=()=>showInfo({...f,url:f.source,licenseUrl:f.licenseUrl,key:!!f.headers});d.appendChild(ib);
+      ib.onclick=()=>showInfo({...f,url:f.source,licenseUrl:f.licenseUrl,key:f.needsKey||f.hasKey});d.appendChild(ib);
+      const ks=keySite(f.source), needs=f.needsKey||f.hasKey||!!ks||/erreur 40[13]/.test(f.stat?.status||'');
+      if(needs)d.querySelector('.acts').before(keyBox(f,ks));
+      else{const b=document.createElement('button');b.className='sm';b.textContent='Ajouter une clé API';b.onclick=()=>{b.replaceWith(keyBox(f,ks))};d.querySelector('.acts').appendChild(b)}
       box.appendChild(d)});
     L.appendChild(det);
   }
+}
+function keyBox(f,ks){
+  const info=f.authInfo||ks?.url||'', type=f.authType||ks?.type||'header', name=f.authName||ks?.name||(type==='query'?'apikey':'Authorization'), prefix=f.authPrefix||ks?.prefix||'';
+  const box=document.createElement('div');box.className='keybox'+(f.keyOk?' ok':'');
+  box.innerHTML=`<div><b>🔑 Clé API</b> — <span class="kst"></span></div>
+    ${info?'<div><a class="kl" target="_blank" rel="noopener">Obtenir une clé'+(ks?.label?' sur '+ks.label:'')+' ↗</a></div>':'<div class="meta">Lien d’inscription inconnu : consulte le site du producteur.</div>'}
+    <div class="row"><input class="kv" type="password" placeholder="Colle ta clé ici" style="flex:1;min-width:150px" autocomplete="off"><button class="sm pri kt">Tester et enregistrer</button>${f.hasKey?'<button class="sm kr">Retirer</button>':''}</div>
+    <details><summary class="meta">Options avancées</summary><div class="row">
+      <select class="ktype"><option value="header">En-tête HTTP</option><option value="query">Paramètre d’URL</option></select>
+      <input class="kname" placeholder="Nom (ex. Authorization)" style="flex:1"><input class="kpre" placeholder="Préfixe (ex. Bearer )" style="width:120px"></div></details>
+    <div class="kmsg meta"></div>`;
+  box.querySelector('.kst').textContent=f.hasKey?(f.keyOk?'✅ validée'+(f.keyAt?' le '+fmtDate(f.keyAt):''):'enregistrée (non testée)'):'⚠️ nécessaire, non renseignée';
+  if(info)box.querySelector('.kl').href=info;
+  box.querySelector('.ktype').value=type;box.querySelector('.kname').value=name;box.querySelector('.kpre').value=prefix;
+  const msg=box.querySelector('.kmsg'), w=LS('wurl'), enc=encodeURIComponent(f.id);
+  box.querySelector('.kt').onclick=async()=>{
+    const value=box.querySelector('.kv').value.trim(); if(!value){msg.textContent='Colle d’abord ta clé.';return}
+    msg.textContent='Test en cours…';
+    try{
+      const r=await fetch(w+'/feeds/'+enc+'/key',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},
+        body:JSON.stringify({value,type:box.querySelector('.ktype').value,name:box.querySelector('.kname').value,prefix:box.querySelector('.kpre').value})});
+      const j=await r.json().catch(()=>({message:'Erreur '+r.status}));
+      msg.textContent=(j.ok?'✅ ':'❌ ')+(j.message||('Erreur '+r.status))+(j.saved?' Clé enregistrée : BusDirect l’utilise maintenant.':'');
+      if(j.saved){box.classList.add('ok');setTimeout(loadInst,2500)}
+    }catch(e){msg.textContent='❌ '+e.message}
+  };
+  const kr=box.querySelector('.kr');if(kr)kr.onclick=async()=>{if(!confirm('Retirer la clé de cette source ?'))return;
+    await fetch(w+'/feeds/'+enc+'/key',{method:'DELETE',headers:auth()});loadInst()};
+  return box;
 }
 async function act(a,f){
   const w=LS('wurl'),enc=encodeURIComponent(f.id);
@@ -658,10 +732,7 @@ async function act(a,f){
     }
     if(a==='ed'){
       const name=prompt('Nom affiché :',f.name); if(name==null)return;
-      const key=prompt('En-tête de clé API (laisser vide si aucune). Ex. : Authorization: Bearer xxxx',f.headers?Object.entries(f.headers).map(([k,v])=>k+': '+v).join(''):'');
-      if(key==null)return;
-      const m=/^\s*([^:]+):\s*(.+)$/.exec(key||'');
-      const r=await fetch(w+'/feeds/'+enc,{method:'PATCH',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({name,headers:m?{[m[1].trim()]:m[2].trim()}:null})});
+      const r=await fetch(w+'/feeds/'+enc,{method:'PATCH',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({name})});
       log(r.ok?'Modifié : '+name:'Erreur '+r.status+' (jeton ?)');
     }
   }catch(e){log('Erreur : '+e.message)}
@@ -672,7 +743,7 @@ $('iAll').onclick=async()=>{
   try{const r=await fetch(LS('wurl')+'/refresh',{method:'POST',headers:auth()});log(r.ok?'Mise à jour générale lancée.':'Erreur '+r.status+' (jeton ?)');setTimeout(loadInst,8000)}catch(e){log('Erreur : '+e.message)}
 };
 
-try{feeds=JSON.parse(LS('cache2')||'[]').map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url].join(' ')))}catch(e){}
+try{feeds=JSON.parse(LS('cache2')||'[]').map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url,f.id].join(' '))&&!/gbfs/i.test(f.id+f.url))}catch(e){}
 render();
 if(LS('tab')==='inst')showTab(true);
 </script>
