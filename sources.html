@@ -36,6 +36,7 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
 body.inst header,body.inst #catHead,body.inst #catMain,body.inst #bar{display:none}body:not(.inst) #instMain{display:none}
 .st-ok{color:#22c55e}.st-err{color:#ef4444}.st-wait{color:#f59e0b}
 .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.sbar{height:12px;border-radius:99px;background:#8883;overflow:hidden;display:flex;margin:8px 0 4px}.sbar i{display:block;height:100%}
 .keybox{margin-top:8px;padding:8px;border-radius:10px;background:#f59e0b1f;font-size:13px}.keybox.ok{background:#22c55e1f}
 .keybox .row{margin:6px 0 0}.keybox input,.keybox select{padding:6px 8px;font-size:13px}.kmsg{margin-top:4px}
 #modes label{display:flex;align-items:center;gap:4px;font-size:14px;background:var(--card);padding:5px 9px;border-radius:99px}#modes input{width:16px;height:16px}
@@ -94,6 +95,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <button class="pri" id="iAll">Tout mettre à jour</button>
       <input id="iq" placeholder="Filtrer les sources installées…" style="flex:1;min-width:120px">
     </div>
+    <div id="stor" class="card" style="display:block"><b>Stockage Cloudflare R2</b><div class="meta">Calcul…</div></div>
     <p class="meta" id="iSum"></p>
     <div id="iList"><p class="meta">Chargement…</p></div>
   </section>
@@ -636,8 +638,22 @@ function showTab(i){
 $('tabCat').onclick=()=>showTab(false);$('tabInst').onclick=()=>showTab(true);
 const fmtSize=b=>b==null?'':b>1e6?(b/1e6).toFixed(1).replace('.',',')+' Mo':Math.round(b/1e3)+' Ko';
 const fmtDate=d=>d?new Date(d).toLocaleString('fr-CH',{dateStyle:'short',timeStyle:'short'}):'jamais';
+async function loadStorage(){
+  const el=$('stor'), w=LS('wurl'); if(!w)return;
+  try{
+    const j=await (await fetch(w+'/storage',{cache:'no-store'})).json();
+    const pct=x=>Math.min(100,x/j.free*100), C={gtfs:'#3b82f6',index:'#a855f7',config:'#22c55e',autre:'#94a3b8'}, L={gtfs:'Fichiers GTFS',index:'Index (horaires)',config:'Configuration',autre:'Autre'};
+    const top=Object.entries(j.per).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([id,b])=>{const f=inst.find(x=>x.id===id);return (f?f.name:id)+' : '+fmtMo(b)}).join(' · ');
+    el.innerHTML=`<b>Stockage Cloudflare R2</b>
+      <div style="font-size:15px;margin-top:4px">${fmtMo(j.total)||'0 Ko'} utilisés · <b>${fmtMo(j.available)}</b> disponibles sur ${fmtMo(j.free)} gratuits</div>
+      <div class="sbar">${Object.keys(C).map(k=>j.by[k]?`<i style="width:${pct(j.by[k])}%;background:${C[k]}" title="${L[k]}"></i>`:'').join('')}</div>
+      <div class="meta">${Object.keys(C).filter(k=>j.by[k]).map(k=>`<span style="color:${C[k]}">●</span> ${L[k]} ${fmtMo(j.by[k])}`).join(' · ')} · ${j.count} objets</div>
+      ${top?`<div class="meta" style="margin-top:4px">Plus gros : ${top}</div>`:''}
+      <div class="meta" style="margin-top:4px">${j.total>j.free?'⚠️ Au-delà de 10 Go, Cloudflare facture environ 0,015 $ par Go et par mois.':'R2 n’a pas de limite stricte : au-delà des 10 Go gratuits, le stockage est facturé.'}</div>`;
+  }catch(e){el.innerHTML='<b>Stockage Cloudflare R2</b><div class="meta">Indisponible : '+e.message+'</div>'}
+}
 async function loadInst(){
-  clearTimeout(iTimer);
+  clearTimeout(iTimer);loadStorage();
   const w=LS('wurl'); if(!w){$('iList').innerHTML='<p class="meta">Renseigne l’URL du Worker dans les réglages (onglet Catalogues).</p>';return}
   try{
     const r=await fetch(w+'/feeds',{cache:'no-store'});

@@ -133,6 +133,24 @@ export default {
       return r;
     }
 
+    // Espace utilisé dans R2 (total, par type, par source)
+    if (p === '/storage') {
+      const by = { gtfs: 0, index: 0, config: 0, autre: 0 }, per = {};
+      let total = 0, count = 0, cursor;
+      do {
+        const l = await env.BUCKET.list({ cursor, limit: 1000 });
+        for (const o of l.objects) {
+          total += o.size; count++;
+          const k = o.key, id = k.startsWith('gtfs/') ? k.slice(5).replace(/\.zip$/, '') : k.startsWith('idx/') ? k.split('/')[1] : null;
+          by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('cfg/') ? 'config' : 'autre'] += o.size;
+          if (id) per[id] = (per[id] || 0) + o.size;
+        }
+        cursor = l.truncated ? l.cursor : null;
+      } while (cursor);
+      const FREE = 10 * 1e9; // offre gratuite R2 : 10 Go
+      return json({ total, count, by, per, free: FREE, available: Math.max(0, FREE - total) }, 200, { 'Cache-Control': 'no-store' });
+    }
+
     // Taille d'un fichier distant (HEAD, sinon requête d'un seul octet)
     if (p === '/size') {
       const t = url.searchParams.get('url') || '';
