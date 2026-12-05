@@ -6,7 +6,7 @@ import { handleApi } from './api.js';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,PUT,POST,OPTIONS',
+  'Access-Control-Allow-Methods': 'GET,PUT,POST,PATCH,DELETE,OPTIONS',
   'Access-Control-Allow-Headers': 'Authorization,Content-Type',
 };
 const json = (d, s = 200) =>
@@ -34,13 +34,18 @@ async function getConfig(env) {
 }
 
 // Télécharge un GTFS statique seulement s'il a changé (ETag / Last-Modified)
-async function refreshOne(env, f) {
+async function refreshOne(env, f, force = false) {
+  const res = await refreshInner(env, f, force).catch((e) => ({ id: f.id, status: 'erreur ' + e.message }));
+  await env.CFG.put('stat:' + f.id, JSON.stringify({ ...res, at: new Date().toISOString() }));
+  return res;
+}
+async function refreshInner(env, f, force) {
   const metaKey = 'meta:' + f.id;
-  const meta = JSON.parse((await env.CFG.get(metaKey)) || '{}');
+  const meta = force ? {} : JSON.parse((await env.CFG.get(metaKey)) || '{}');
   const h = { 'User-Agent': 'BusDirect-GTFS-sync' };
   if (meta.etag) h['If-None-Match'] = meta.etag;
   if (meta.lastModified) h['If-Modified-Since'] = meta.lastModified;
-  const r = await fetch(f.url, { headers: h, redirect: 'follow' });
+  const r = await fetch(f.url, { headers: { ...h, ...(f.headers || {}) }, redirect: 'follow' });
   if (r.status === 304) {
     const m = await env.BUCKET.get(`idx/${f.id}/meta.json`);
     if (m && (await m.json()).fmt === 2) return { id: f.id, status: 'inchangé' };
@@ -64,7 +69,7 @@ async function refreshAll(env) {
   const feeds = (await getConfig(env)).filter((f) => f.kind === 'static');
   const res = [];
   for (const f of feeds) {
-    try { res.push(await refreshOne(env, f)); } catch (e) { res.push({ id: f.id, status: 'erreur ' + e.message }); }
+    res.push(await refreshOne(env, f));
   }
   await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res }));
   return res;
@@ -78,13 +83,15 @@ export default {
     const p = url.pathname;
 
     // Liste publique des sources + attribution (obligatoire en CC BY 4.0)
-    if (p === '/feeds') {
+    if (p === '/feeds' && req.method === 'GET') {
       const cfg = await getConfig(env);
       const out = await Promise.all(cfg.map(async (f) => ({
         id: f.id, name: f.name, country: f.country, kind: f.kind,
         license: f.license, attribution: f.attribution, source: f.url,
         url: f.kind === 'static' ? `${url.origin}/gtfs/${f.id}.zip` : `${url.origin}/rt/${f.id}`,
         updated: JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}').updated || null,
+        stat: JSON.parse((await env.CFG.get('stat:' + f.id)) || 'null'),
+        size: f.kind === 'static' ? (await env.BUCKET.head('gtfs/' + f.id + '.zip'))?.size || null : null,
       })));
       return json({ feeds: out, lastRun: JSON.parse((await env.CFG.get('lastRun')) || 'null') });
     }
@@ -116,7 +123,7 @@ export default {
     if (p === '/catalog') {
       const t = url.searchParams.get('u') || '';
       let h; try { h = new URL(t).hostname; } catch { return json({ error: 'url' }, 400); }
-      if (!['storage.googleapis.com', 'transit.land', 'api.github.com', 'raw.githubusercontent.com', 'gtfs.zone', 'files.mobilitydatabase.org'].some((x) => h === x || h.endsWith('.' + x))) return json({ error: 'hôte refusé' }, 403);
+      if (!['storage.googleapis.com', 'transit.land', 'api.github.com', 'raw.githubusercontent.com', 'gtfs.zone', 'files.mobilitydatabase.org', 'opendata.swiss'].some((x) => h === x || h.endsWith('.' + x))) return json({ error: 'hôte refusé' }, 403);
       const up = await fetch(t, { headers: { 'User-Agent': 'BusDirect' }, cf: { cacheTtl: 3600, cacheEverything: true } });
       return new Response(up.body, { status: up.status, headers: { ...CORS, 'Content-Type': up.headers.get('Content-Type') || 'text/plain' } });
     }
@@ -148,13 +155,51 @@ export default {
       await env.CFG.put('feeds', JSON.stringify(feeds));
       return json({ ok: true, count: feeds.length });
     }
+    // Ajout / mise à jour de sources sans effacer les autres
+    if (p === '/feeds' && req.method === 'POST') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      const add = await req.json();
+      if (!Array.isArray(add)) return json({ error: 'tableau attendu' }, 400);
+      const cfg = await getConfig(env), byId = new Map(cfg.map((f) => [f.id, f]));
+      add.forEach((f) => f && f.id && f.url && byId.set(f.id, { ...byId.get(f.id), ...f }));
+      await env.CFG.put('feeds', JSON.stringify([...byId.values()]));
+      ctx.waitUntil((async () => { for (const f of add) if (f.kind === 'static') await refreshOne(env, f); })());
+      return json({ ok: true, count: byId.size, added: add.length });
+    }
+    // Modification d'une source (nom, en-têtes pour clé API…)
+    if (p.startsWith('/feeds/') && req.method === 'PATCH') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      const id = decodeURIComponent(p.slice(7)), patch = await req.json(), cfg = await getConfig(env), f = cfg.find((x) => x.id === id);
+      if (!f) return json({ error: 'introuvable' }, 404);
+      for (const k of ['name', 'url', 'headers', 'license', 'attribution', 'country']) if (k in patch) f[k] = patch[k];
+      await env.CFG.put('feeds', JSON.stringify(cfg));
+      return json({ ok: true, feed: f });
+    }
+    // Suppression d'une source et de tous ses fichiers
+    if (p.startsWith('/feeds/') && req.method === 'DELETE') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      const id = decodeURIComponent(p.slice(7)), cfg = await getConfig(env);
+      await env.CFG.put('feeds', JSON.stringify(cfg.filter((f) => f.id !== id)));
+      const keys = ['gtfs/' + id + '.zip', 'cfg/meta:' + id, 'cfg/stat:' + id];
+      let cursor;
+      do { const l = await env.BUCKET.list({ prefix: `idx/${id}/`, cursor }); keys.push(...l.objects.map((o) => o.key)); cursor = l.truncated ? l.cursor : null; } while (cursor);
+      for (let i = 0; i < keys.length; i += 1000) await env.BUCKET.delete(keys.slice(i, i + 1000));
+      return json({ ok: true, removed: keys.length });
+    }
     if (p === '/refresh' && req.method === 'POST') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      const one = url.searchParams.get('id');
+      if (one) {
+        const f = (await getConfig(env)).find((x) => x.id === one);
+        if (!f) return json({ error: 'introuvable' }, 404);
+        ctx.waitUntil(refreshOne(env, f, url.searchParams.get('force') === '1'));
+        return json({ ok: true, message: 'Mise à jour de ' + f.name + ' lancée' });
+      }
       ctx.waitUntil(refreshAll(env));
       return json({ ok: true, message: 'Mise à jour lancée en arrière-plan' });
     }
 
-    return json({ routes: ['/feeds', '/gtfs/:id.zip', '/rt/:id', 'PUT /config', 'POST /refresh'] });
+    return json({ routes: ['/feeds', 'POST /feeds', 'PATCH|DELETE /feeds/:id', '/gtfs/:id.zip', '/rt/:id', 'PUT /config', 'POST /refresh?id=&force=1', '/api/v5/…'] });
   },
 
   // Cron : mise à jour automatique

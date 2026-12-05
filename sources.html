@@ -31,14 +31,21 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
 #licbox .lrow b{font-size:14px}.lim{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
 .ok{background:#22c55e33}.no{background:#ef444440}.wa{background:#f59e0b44}
 .tag.lic{cursor:help}
+#tabs{display:flex;gap:6px;margin-bottom:8px}#tabs button{flex:1}#tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+body.inst #catHead,body.inst #catMain,body.inst #bar{display:none}body:not(.inst) #instMain{display:none}
+.st-ok{color:#22c55e}.st-err{color:#ef4444}.st-wait{color:#f59e0b}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 #log{white-space:pre-wrap;font:12px ui-monospace,monospace;color:var(--mut);max-height:140px;overflow:auto}
 </style>
 </head>
 <body>
 <header>
   <h1>Sources GTFS / GTFS‑RT (Europe)</h1>
+  <div id="tabs"><button id="tabCat" class="on">Catalogues</button><button id="tabInst">Installées sur Cloudflare</button></div>
+  <div id="catHead">
   <div class="row">
     <select id="src">
+      <option value="ch">Suisse – opendata.swiss</option>
       <option value="transitous">Transitous</option>
       <option value="mdb">Mobility Database</option>
       <option value="transitland">Transitland</option>
@@ -57,8 +64,19 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
     <datalist id="countries"></datalist>
     <input id="q" placeholder="Nom, ville, opérateur…" style="flex:1;min-width:120px">
   </div>
+  </div>
 </header>
 <main>
+  <section id="instMain">
+    <div class="row">
+      <button id="iRefresh">Actualiser</button>
+      <button class="pri" id="iAll">Tout mettre à jour</button>
+      <input id="iq" placeholder="Filtrer les sources installées…" style="flex:1;min-width:120px">
+    </div>
+    <p class="meta" id="iSum"></p>
+    <div id="iList"><p class="meta">Chargement…</p></div>
+  </section>
+  <div id="catMain">
   <details id="settings">
     <summary>Réglages</summary>
     <p class="meta">Worker Cloudflare. Le jeton est créé automatiquement : garde-le (il est lié à ce navigateur) pour pouvoir synchroniser depuis un autre appareil.</p>
@@ -66,6 +84,8 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
       <input id="wurl" placeholder="https://busdirectv2.zdhmch4gnb-2ab.workers.dev" style="flex:1">
       <input id="wtok" type="password" placeholder="Jeton">
     </div>
+    <p class="meta">Clé API opentransportdata.swiss (gratuite, nécessaire pour le temps réel suisse) :</p>
+    <input id="otdkey" style="width:100%" placeholder="eyJ…">
     <p class="meta">Clé API Transitland (gratuite sur transit.land) :</p>
     <input id="tlkey" style="width:100%" placeholder="apikey">
     <p class="meta">URL JSON du catalogue gtfs.zone :</p>
@@ -76,13 +96,14 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
     <summary style="padding:10px 12px">Licences trouvées et leurs limites</summary>
     <div id="liclist" style="padding:0 12px 12px"><p class="meta">Charge un catalogue pour voir les licences.</p></div>
   </details>
-  <div id="log"></div>
   <div id="list"></div>
+  </div>
+  <div id="log"></div>
 </main>
 <div id="bar">
   <span id="count">0 sélectionnée(s)</span>
   <button id="dl">Télécharger</button>
-  <button class="pri" id="sync">Mettre à jour sur Cloudflare</button>
+  <button class="pri" id="sync">Installer sur Cloudflare</button>
 </div>
 
 <script>
@@ -111,6 +132,9 @@ const LIC={
  'IODL-2.0':{n:'Italian Open Data Licence 2.0',com:1,att:1,sa:0,nd:0,d:'Citer la source (Italie).'},
  'MIT':{n:'MIT',com:1,att:1,sa:0,nd:0,d:'Garder la mention de copyright.'},
  'Apache-2.0':{n:'Apache 2.0',com:1,att:1,sa:0,nd:0,d:'Garder la mention de copyright et la licence.'},
+ 'terms_open':{n:'opendata.swiss – Open use',com:1,att:0,sa:0,nd:0,d:'Usage libre, même commercial. Citer la source est recommandé.'},
+ 'terms_by':{n:'opendata.swiss – Open use, citer la source',com:1,att:1,sa:0,nd:0,d:'Usage libre, même commercial, en citant la source (Suisse).'},
+ 'terms_ask':{n:'opendata.swiss – Usage commercial sur autorisation',com:0,att:1,sa:0,nd:0,d:'Usage commercial seulement avec l’autorisation du producteur.'},
  'opentransportdata.swiss':{n:'Conditions opentransportdata.swiss',com:1,att:1,sa:0,nd:0,d:'Gratuit, même en commercial. Citer la source, clé API et limites de requêtes pour certains services (Suisse).'},
 };
 const licInfo=id=>LIC[id]||(id?{n:id,com:null,att:null,sa:null,nd:null,d:'Licence spécifique : lis les conditions du producteur avant de l’utiliser.',custom:1}:{n:'Licence inconnue',com:null,att:null,sa:null,nd:null,d:'Aucune licence indiquée : considère que tout usage nécessite une autorisation du producteur.',unk:1});
@@ -136,8 +160,8 @@ const DEF_WORKER='https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 if(!LS('wurl'))SS('wurl',DEF_WORKER);
 // Jeton créé automatiquement la première fois (enregistré par le Worker à la première synchro)
 if(!LS('wtok'))SS('wtok',[...crypto.getRandomValues(new Uint8Array(24))].map(b=>b.toString(16).padStart(2,'0')).join(''));
-['wurl','wtok','gzurl','tlkey'].forEach(k=>$(k).value=LS(k));
-$('wsave').onclick=()=>{['wurl','wtok','gzurl','tlkey'].forEach(k=>SS(k,$(k).value.trim()));log('Réglages enregistrés.')};
+['wurl','wtok','gzurl','tlkey','otdkey'].forEach(k=>$(k).value=LS(k));
+$('wsave').onclick=()=>{['wurl','wtok','gzurl','tlkey','otdkey'].forEach(k=>SS(k,$(k).value.trim()));log('Réglages enregistrés.')};
 $('countries').innerHTML=EU.map(c=>`<option value="${cname(c)}">`).join('');
 $('src').value=LS('src')||'transitous';
 
@@ -165,6 +189,7 @@ function lic(l){
   if(/open-government-licence|ogl/.test(L))return 'OGL-UK-3.0';
   if(/iodl/.test(L))return 'IODL-2.0';
   if(/opentransportdata\.swiss/.test(L))return 'opentransportdata.swiss';
+  m=/terms[_-]?(open|by|ask|by_ask)\b/.exec(L); if(m)return m[1]==='by_ask'?'terms_ask':'terms_'+m[1];
   if(/^mit$/.test(L))return 'MIT';
   if(/apache/.test(L))return 'Apache-2.0';
   return l;
@@ -188,6 +213,33 @@ function csv(t){
 }
 
 // ---------- Catalogues ----------
+// Suisse : sources officielles fixes + recherche des jeux GTFS sur opendata.swiss (CKAN)
+async function loadSwiss(){
+  const key=LS('otdkey'), H=key?{Authorization:'Bearer '+key}:null, Y=new Date().getFullYear();
+  const base={cat:'opendata.swiss',country:'CH',license:'opentransportdata.swiss',attribution:'opentransportdata.swiss'};
+  const out=[
+    {...base,id:'ch-otd-gtfs-'+Y,name:'Horaire suisse '+Y+' (tous les transports publics)',url:`https://data.opentransportdata.swiss/dataset/timetable-${Y}-gtfs2020/permalink`,kind:'static',place:'national, très volumineux'},
+    {...base,id:'ch-otd-gtfs-'+(Y+1),name:'Horaire suisse '+(Y+1)+' (tous les transports publics)',url:`https://data.opentransportdata.swiss/dataset/timetable-${Y+1}-gtfs2020/permalink`,kind:'static',place:'national, très volumineux'},
+    {...base,id:'ch-otd-gtfs-rt',name:'Temps réel suisse – retards (GTFS-RT)',url:'https://api.opentransportdata.swiss/la/gtfs-rt',kind:'rt',key:true,headers:H},
+    {...base,id:'ch-otd-gtfs-sa',name:'Temps réel suisse – perturbations (GTFS-RT Service Alerts)',url:'https://api.opentransportdata.swiss/la/gtfs-sa',kind:'rt',key:true,headers:H},
+  ];
+  try{
+    const j=JSON.parse(await getText('https://ckan.opendata.swiss/api/3/action/package_search?q=gtfs&rows=200'));
+    for(const p of j.result?.results||[]){
+      const title=p.title?.fr||p.title?.de||p.title?.en||p.name;
+      const res=(p.resources||[]).filter(r=>/gtfs|zip|protobuf|pb/i.test((r.format||'')+' '+(r.name?.fr||r.name?.de||'')+' '+(r.url||'')));
+      // On garde la ressource la plus récente de chaque jeu
+      const r=res.sort((a,b)=>String(b.modified||b.created||'').localeCompare(String(a.modified||a.created||'')))[0];
+      if(!r||!r.url||out.some(o=>o.url===r.url))continue;
+      if(/timetable-20\d\d-gtfs/.test(p.name)||/fahrplan-20\d\d-gtfs/.test(p.name))continue; // déjà dans les sources fixes
+      out.push({cat:'opendata.swiss',country:'CH',id:safeId('ch-ods-'+p.name),name:title,place:p.organization?.title?.fr||p.organization?.title?.de||'',
+        url:r.url,kind:/realtime|gtfs-rt|protobuf/i.test(r.url+' '+(r.format||''))?'rt':'static',
+        license:lic(r.rights||p.license_id||(p.terms_of_use||'')),attribution:p.organization?.title?.de||title});
+    }
+  }catch(e){log('⚠ Recherche opendata.swiss : '+e.message)}
+  if(!key)log('Astuce : ajoute ta clé opentransportdata.swiss dans les réglages pour le temps réel suisse.');
+  return out;
+}
 async function loadTransitous(){
   const files=JSON.parse(await getText('https://api.github.com/repos/public-transport/transitous/contents/feeds'))
     .filter(f=>f.name.endsWith('.json')&&EU.includes(f.name.split(/[-_.]/)[0].toUpperCase()));
@@ -330,7 +382,7 @@ const count=()=>$('count').textContent=sel.size+' sélectionnée(s) · '+feeds.l
 $('load').onclick=async()=>{
   SS('src',$('src').value);$('log').textContent='';log('Chargement…');
   try{
-    const fn={transitous:loadTransitous,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
+    const fn={ch:loadSwiss,transitous:loadTransitous,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
     const got=await fn();
     // Fusion : on garde les sources des autres catalogues déjà chargées
     const cat=got[0]?.cat, ids=new Set(got.map(f=>f.id));
@@ -353,23 +405,108 @@ $('dl').onclick=()=>{
 $('sync').onclick=async()=>{
   const w=LS('wurl'),t=LS('wtok');
   if(!w||!t)return log('Configure l’URL du Worker et le jeton dans les réglages.');
-  const body=[...sel.values()].map(({id,name,country,url,kind,license,attribution})=>({id,name,country,url,kind,license,attribution}));
+  const body=[...sel.values()].map(({id,name,country,url,kind,license,attribution,headers})=>({id,name,country,url,kind,license,attribution,...(headers?{headers}:{})}));
   const risky=body.map(f=>[f,licInfo(f.license)]).filter(([,i])=>i.com!==1||i.nd||i.sa);
   if(risky.length&&!confirm('Attention, '+risky.length+' source(s) ont des limites :\n'+risky.slice(0,8).map(([f,i])=>'• '+f.name+' — '+i.n+' : '+i.d).join('\n')+(risky.length>8?'\n…':'')+'\n\nContinuer ?'))return;
   const bad=0, keyed=[...sel.values()].filter(f=>f.key).length;
   if(bad&&!confirm(bad+' source(s) ne sont pas en CC BY 4.0. Continuer ?'))return;
   if(keyed)log('⚠ '+keyed+' source(s) demandent une clé API : ajoute-la dans la configuration du Worker (champ headers).');
   try{
-    let r=await fetch(w+'/config',{method:'PUT',headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify(body)});
-    log('Config : '+r.status+' '+await r.text());
-    r=await fetch(w+'/refresh',{method:'POST',headers:{'Authorization':'Bearer '+t}});
-    log('Mise à jour : '+r.status+' '+await r.text());
+    const r=await fetch(w+'/feeds',{method:'POST',headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok)return log('Erreur '+r.status+' : '+(j.error||''));
+    log(j.added+' source(s) ajoutée(s), '+j.count+' installée(s) au total. Téléchargement et indexation en cours…');
+    sel.clear();saveSel();render(true);showTab(true);
   }catch(e){log('Erreur : '+e.message)}
 };
 $('wstat').onclick=async()=>{try{const r=await fetch(LS('wurl')+'/feeds');log(JSON.stringify(await r.json(),null,1))}catch(e){log('Erreur : '+e.message)}};
 
+// ---------- Onglet « Installées » ----------
+let inst=[], iTimer=null;
+const auth=()=>({'Authorization':'Bearer '+LS('wtok')});
+function showTab(i){
+  document.body.classList.toggle('inst',!!i);$('tabInst').classList.toggle('on',!!i);$('tabCat').classList.toggle('on',!i);
+  SS('tab',i?'inst':'cat');if(i)loadInst();else clearTimeout(iTimer);
+}
+$('tabCat').onclick=()=>showTab(false);$('tabInst').onclick=()=>showTab(true);
+const fmtSize=b=>b==null?'':b>1e6?(b/1e6).toFixed(1).replace('.',',')+' Mo':Math.round(b/1e3)+' Ko';
+const fmtDate=d=>d?new Date(d).toLocaleString('fr-CH',{dateStyle:'short',timeStyle:'short'}):'jamais';
+async function loadInst(){
+  clearTimeout(iTimer);
+  const w=LS('wurl'); if(!w){$('iList').innerHTML='<p class="meta">Renseigne l’URL du Worker dans les réglages (onglet Catalogues).</p>';return}
+  try{
+    const r=await fetch(w+'/feeds',{cache:'no-store'});
+    const txt=await r.text(); let j;
+    try{j=JSON.parse(txt)}catch(e){throw new Error(/hello world/i.test(txt)?'le Worker n’est pas encore déployé (il répond « Hello world »)':'réponse inattendue du Worker')}
+    inst=j.feeds||[];
+    const lr=j.lastRun;$('iSum').textContent=inst.length+' source(s) installée(s) · dernière mise à jour générale : '+fmtDate(lr?.at);
+    renderInst();
+    // Rafraîchit tant qu'une source n'a pas fini d'être traitée
+    if(inst.some(f=>f.kind==='static'&&!f.stat))iTimer=setTimeout(loadInst,8000);
+  }catch(e){$('iList').innerHTML='<p class="meta">Impossible de lire le Worker : '+e.message+'</p>'}
+}
+function statusOf(f){
+  if(f.kind==='rt')return ['st-ok','Flux temps réel relayé en direct'];
+  if(!f.stat)return ['st-wait','En attente de téléchargement / indexation…'];
+  if(/^erreur/.test(f.stat.status))return ['st-err',f.stat.status];
+  const n=f.stat.stops!=null?' · '+f.stat.stops+' arrêts, '+f.stat.trips+' courses':'';
+  return ['st-ok',f.stat.status+n];
+}
+function renderInst(){
+  const q=nrm($('iq').value), groups={};
+  inst.filter(f=>!q||nrm(f.name+' '+f.source+' '+f.id).includes(q)).forEach(f=>(groups[f.country||'?']||=[]).push(f));
+  const keys=Object.keys(groups).sort((a,b)=>cname(a).localeCompare(cname(b),'fr')), L=$('iList');
+  L.innerHTML=keys.length?'':'<p class="meta">Aucune source installée. Ajoute-en depuis l’onglet Catalogues.</p>';
+  for(const c of keys){
+    const det=document.createElement('details');det.open=true;
+    det.innerHTML=`<summary><span>${flag(c)}</span><span class="cname"></span><span class="cnt">${groups[c].length}</span></summary><div class="items"></div>`;
+    det.querySelector('.cname').textContent=c==='?'?'Pays inconnu':cname(c);
+    const box=det.querySelector('.items');
+    groups[c].sort((a,b)=>(a.kind>b.kind)-(a.kind<b.kind)||a.name.localeCompare(b.name,'fr')).forEach(f=>{
+      const li=licInfo(f.license),[sc,st]=statusOf(f),d=document.createElement('div');d.className='card';
+      d.innerHTML=`<div style="flex:1;min-width:0"><b></b><div class="meta src"></div>
+        <span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(li).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.headers?'<span class="tag key">clé API</span>':''}
+        <div class="meta"><span class="${sc}"></span>${f.kind==='static'?' · fichier : '+(fmtSize(f.size)||'—')+' · téléchargé : '+fmtDate(f.updated):''}</div>
+        <div class="acts">${f.kind==='static'?'<button class="sm" data-a="up">Mettre à jour</button><button class="sm" data-a="dl">Télécharger</button>':''}<button class="sm" data-a="ed">Modifier</button><button class="sm" data-a="rm">Supprimer</button></div></div>`;
+      d.querySelector('b').textContent=f.name;d.querySelector('.src').textContent=f.source;
+      d.querySelector('.lic').textContent=li.n;d.querySelector('.lic').title=li.d;d.querySelector('.'+sc).textContent=st;
+      d.querySelectorAll('button').forEach(b=>b.onclick=()=>act(b.dataset.a,f));
+      box.appendChild(d)});
+    L.appendChild(det);
+  }
+}
+async function act(a,f){
+  const w=LS('wurl'),enc=encodeURIComponent(f.id);
+  try{
+    if(a==='dl'){window.open(w+'/gtfs/'+enc+'.zip','_blank');return}
+    if(a==='rm'){
+      if(!confirm('Supprimer « '+f.name+' » de Cloudflare ? Le fichier et son index seront effacés.'))return;
+      const r=await fetch(w+'/feeds/'+enc,{method:'DELETE',headers:auth()});log(r.ok?'Supprimé : '+f.name:'Erreur '+r.status+' (jeton ?)');
+    }
+    if(a==='up'){
+      const r=await fetch(w+'/refresh?id='+enc+'&force=1',{method:'POST',headers:auth()});
+      log(r.ok?'Mise à jour forcée lancée : '+f.name:'Erreur '+r.status+' (jeton ?)');
+      inst=inst.map(x=>x.id===f.id?{...x,stat:null}:x);renderInst();setTimeout(loadInst,8000);return;
+    }
+    if(a==='ed'){
+      const name=prompt('Nom affiché :',f.name); if(name==null)return;
+      const key=prompt('En-tête de clé API (laisser vide si aucune). Ex. : Authorization: Bearer xxxx',f.headers?Object.entries(f.headers).map(([k,v])=>k+': '+v).join(''):'');
+      if(key==null)return;
+      const m=/^\s*([^:]+):\s*(.+)$/.exec(key||'');
+      const r=await fetch(w+'/feeds/'+enc,{method:'PATCH',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({name,headers:m?{[m[1].trim()]:m[2].trim()}:null})});
+      log(r.ok?'Modifié : '+name:'Erreur '+r.status+' (jeton ?)');
+    }
+  }catch(e){log('Erreur : '+e.message)}
+  loadInst();
+}
+$('iRefresh').onclick=loadInst;$('iq').oninput=renderInst;
+$('iAll').onclick=async()=>{
+  try{const r=await fetch(LS('wurl')+'/refresh',{method:'POST',headers:auth()});log(r.ok?'Mise à jour générale lancée.':'Erreur '+r.status+' (jeton ?)');setTimeout(loadInst,8000)}catch(e){log('Erreur : '+e.message)}
+};
+
 try{feeds=JSON.parse(LS('cache2')||'[]')}catch(e){}
 render();
+if(LS('tab')==='inst')showTab(true);
 </script>
 </body>
 </html>
