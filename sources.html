@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BusDirect – Sources GTFS</title>
+<style>
+:root{--bg:#0f1115;--card:#181b22;--fg:#e8eaf0;--mut:#8a90a0;--acc:#3b82f6;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444}
+@media (prefers-color-scheme:light){:root{--bg:#f4f5f8;--card:#fff;--fg:#14161c;--mut:#667}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg)}
+header{position:sticky;top:0;z-index:5;background:var(--bg);padding:12px 14px 8px;border-bottom:1px solid #8883}
+h1{font-size:18px;margin:0 0 8px}a{color:var(--acc)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input,select,button{font:inherit;padding:8px 10px;border-radius:10px;border:1px solid #8885;background:var(--card);color:var(--fg)}
+button{cursor:pointer}button.pri{background:var(--acc);color:#fff;border:0}
+main{padding:10px 14px 90px}
+.card{background:var(--card);border-radius:14px;padding:12px;margin:8px 0;display:flex;gap:10px;align-items:flex-start}
+.card input[type=checkbox]{margin-top:4px;width:20px;height:20px}
+.meta{color:var(--mut);font-size:13px}.tag{display:inline-block;font-size:11px;padding:2px 7px;border-radius:99px;background:#8882;margin:2px 4px 0 0}
+.tag.rt{background:#22c55e33}.tag.lic{background:#3b82f633}
+details{background:var(--card);border-radius:14px;padding:10px 12px;margin:8px 0}
+#bar{position:fixed;bottom:0;left:0;right:0;background:var(--card);padding:10px 14px calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;align-items:center;border-top:1px solid #8883}
+#bar span{flex:1;font-size:13px;color:var(--mut)}
+#log{white-space:pre-wrap;font:12px ui-monospace,monospace;color:var(--mut);max-height:160px;overflow:auto}
+</style>
+</head>
+<body>
+<header>
+  <h1>Sources GTFS / GTFS‑RT (Europe)</h1>
+  <div class="row">
+    <select id="src">
+      <option value="transitous">Catalogue Transitous (Europe)</option>
+      <option value="gtfszone">Catalogue gtfs.zone (URL JSON)</option>
+    </select>
+    <select id="lic">
+      <option value="CC-BY-4.0">CC BY 4.0 seulement</option>
+      <option value="open">Toutes licences ouvertes</option>
+      <option value="all">Toutes</option>
+    </select>
+    <input id="q" placeholder="Filtrer (pays, nom…)" style="flex:1;min-width:140px">
+    <button class="pri" id="load">Charger</button>
+  </div>
+</header>
+<main>
+  <details>
+    <summary>Réglages Cloudflare</summary>
+    <p class="meta">URL de ton Worker (voir README) et jeton d'admin. Stockés uniquement dans ce navigateur.</p>
+    <div class="row">
+      <input id="wurl" placeholder="https://busdirect-gtfs.xxx.workers.dev" style="flex:1">
+      <input id="wtok" type="password" placeholder="Jeton ADMIN_TOKEN">
+      <button id="wsave">Enregistrer</button>
+      <button id="wstat">État du Worker</button>
+    </div>
+    <p class="meta">URL JSON gtfs.zone (export du catalogue) :</p>
+    <input id="gzurl" style="width:100%" placeholder="https://…/feeds.json">
+  </details>
+  <div id="log"></div>
+  <div id="list"></div>
+</main>
+<div id="bar">
+  <span id="count">0 sélectionnée(s)</span>
+  <button id="dl">Télécharger</button>
+  <button class="pri" id="sync">Mettre à jour sur Cloudflare</button>
+</div>
+
+<script>
+const EU=['al','ad','at','ba','be','bg','by','ch','cy','cz','de','dk','ee','es','fi','fr','gb','uk','gr','hr','hu','ie','is','it','li','lt','lu','lv','mc','md','me','mk','mt','nl','no','pl','pt','ro','rs','se','si','sk','sm','ua','va','xk','eu'];
+const OPEN=/^(CC-BY|CC0|ODbL|ODC-By|PDDL|etalab|DL-DE|NLOD|OGL|MIT)/i;
+const TR_API='https://api.github.com/repos/public-transport/transitous/contents/feeds';
+const TR_RAW='https://raw.githubusercontent.com/public-transport/transitous/main/feeds/';
+const LS=k=>{try{return localStorage.getItem('bdsrc_'+k)||''}catch(e){return ''}};
+const SS=(k,v)=>{try{localStorage.setItem('bdsrc_'+k,v)}catch(e){}};
+const $=id=>document.getElementById(id);
+let feeds=[], sel=new Set(JSON.parse(LS('sel')||'[]'));
+
+const log=m=>{$('log').textContent+=m+'\n';$('log').scrollTop=1e9};
+['wurl','wtok','gzurl'].forEach(k=>$(k).value=LS(k));
+$('wsave').onclick=()=>{['wurl','wtok','gzurl'].forEach(k=>SS(k,$(k).value.trim()));log('Réglages enregistrés.')};
+
+// Normalise une licence (chaîne, objet SPDX, URL) en identifiant
+function lic(l){
+  if(!l)return '';
+  if(typeof l==='object')l=l['spdx-identifier']||l.spdx_identifier||l.spdx||l.id||l.name||l.url||'';
+  l=String(l);
+  if(/creativecommons\.org\/licenses\/by\/4\.0/i.test(l)||/^cc[- ]?by[- ]?4\.0$/i.test(l))return 'CC-BY-4.0';
+  return l;
+}
+
+// Catalogue Transitous : un fichier JSON par pays
+async function loadTransitous(){
+  const r=await fetch(TR_API,{cache:'no-store'});
+  if(!r.ok)throw new Error('GitHub '+r.status);
+  const files=(await r.json()).filter(f=>f.name.endsWith('.json')&&EU.includes(f.name.split(/[-_.]/)[0]));
+  const out=[];
+  await Promise.all(files.map(async f=>{
+    try{
+      const j=await (await fetch(TR_RAW+f.name)).json();
+      const cc=f.name.split(/[-_.]/)[0].toUpperCase();
+      for(const s of j.sources||[]){
+        if(!s.url||(s.type&&!/^(http|url)$/.test(s.type)))continue; // ignore références atlas/MDB
+        out.push({id:(cc+'-'+(s.name||s.url)).replace(/[^\w-]+/g,'_').slice(0,80),
+          name:s.name||s.url,country:cc,url:s.url,
+          kind:s.spec==='gtfs-rt'?'rt':'static',
+          license:lic(s.license),attribution:s.license?.['attribution-text']||s.name||''});
+      }
+    }catch(e){log('⚠ '+f.name+' : '+e.message)}
+  }));
+  return out;
+}
+
+// Catalogue gtfs.zone : parseur tolérant (tableau, {feeds:[]}, DMFR…)
+async function loadGtfsZone(){
+  const u=$('gzurl').value.trim()||LS('gzurl');
+  if(!u)throw new Error("Renseigne l'URL JSON du catalogue gtfs.zone dans les réglages");
+  const j=await (await fetch(u,{cache:'no-store'})).json();
+  const arr=Array.isArray(j)?j:(j.feeds||j.data||j.items||[]);
+  const out=[];
+  for(const f of arr){
+    const cc=String(f.country||f.country_code||f.location?.country_code||f.locations?.[0]?.country_code||'').toLowerCase();
+    if(cc&&!EU.includes(cc))continue;
+    const L=lic(f.license||f.license_spdx_identifier||f.license?.spdx_identifier);
+    const base={country:cc.toUpperCase(),license:L,attribution:f.attribution||f.license?.attribution_text||f.provider||f.name||''};
+    const st=f.url||f.static_url||f.download_url||f.urls?.static_current||f.source_info?.producer_url;
+    const name=f.name||f.provider||f.id;
+    if(st)out.push({...base,id:String(f.id||name).replace(/[^\w-]+/g,'_'),name,url:st,kind:(f.spec||f.type||'').toString().includes('rt')?'rt':'static'});
+    for(const [k,v] of Object.entries(f.realtime||f.urls||{})){
+      if(/realtime|trip_updates|vehicle|alerts/i.test(k)&&typeof v==='string')
+        out.push({...base,id:String(f.id||name).replace(/[^\w-]+/g,'_')+'_'+k,name:name+' · '+k,url:v,kind:'rt'});
+    }
+  }
+  return out;
+}
+
+function render(){
+  const q=$('q').value.toLowerCase(), m=$('lic').value;
+  const vis=feeds.filter(f=>(m==='all'||(m==='open'?OPEN.test(f.license):f.license==='CC-BY-4.0'))
+    &&(!q||(f.name+' '+f.country+' '+f.url).toLowerCase().includes(q)));
+  $('list').innerHTML=vis.length?'':'<p class="meta">Aucune source. Clique sur « Charger ».</p>';
+  for(const f of vis.slice(0,600)){
+    const d=document.createElement('label');d.className='card';
+    d.innerHTML=`<input type="checkbox" ${sel.has(f.id)?'checked':''}><div><b></b><div class="meta"></div>
+      <span class="tag">${f.country||'?'}</span><span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span></div>`;
+    d.querySelector('b').textContent=f.name;
+    d.querySelector('.meta').textContent=f.url;
+    d.querySelector('.lic').textContent=f.license||'licence ?';
+    d.querySelector('input').onchange=e=>{e.target.checked?sel.add(f.id):sel.delete(f.id);SS('sel',JSON.stringify([...sel]));count()};
+    $('list').appendChild(d);
+  }
+  if(vis.length>600)$('list').insertAdjacentHTML('beforeend','<p class="meta">… affine le filtre ('+vis.length+' résultats)</p>');
+  count();
+}
+const count=()=>$('count').textContent=sel.size+' sélectionnée(s) · '+feeds.length+' sources';
+const chosen=()=>feeds.filter(f=>sel.has(f.id));
+
+$('load').onclick=async()=>{
+  $('log').textContent='';log('Chargement…');
+  try{feeds=await ($('src').value==='transitous'?loadTransitous():loadGtfsZone());
+    SS('cache',JSON.stringify(feeds));log(feeds.length+' sources européennes trouvées.')}
+  catch(e){log('Erreur : '+e.message)}
+  render();
+};
+$('q').oninput=render;$('lic').onchange=render;
+
+// Téléchargement : via le Worker (pas de souci CORS) sinon lien direct
+$('dl').onclick=()=>{
+  const w=LS('wurl');
+  chosen().filter(f=>f.kind==='static').forEach((f,i)=>setTimeout(()=>{
+    const a=document.createElement('a');
+    a.href=w?`${w}/proxy?url=${encodeURIComponent(f.url)}&name=${f.id}`:f.url;
+    a.download=f.id+'.zip';a.target='_blank';a.click();
+  },i*800));
+  const rt=chosen().filter(f=>f.kind==='rt').length;
+  if(rt)log(rt+' flux RT ignorés : ils sont en direct, utilise la synchro Cloudflare.');
+};
+
+// Envoie la sélection au Worker, qui télécharge et met à jour par cron
+$('sync').onclick=async()=>{
+  const w=LS('wurl'),t=LS('wtok');
+  if(!w||!t)return log('Configure l’URL du Worker et le jeton dans les réglages.');
+  const body=chosen().map(({id,name,country,url,kind,license,attribution})=>({id,name,country,url,kind,license,attribution}));
+  const bad=body.filter(f=>f.license!=='CC-BY-4.0');
+  if(bad.length&&!confirm(bad.length+' source(s) ne sont pas en CC BY 4.0. Continuer ?'))return;
+  try{
+    let r=await fetch(w+'/config',{method:'PUT',headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    log('Config : '+r.status+' '+await r.text());
+    r=await fetch(w+'/refresh',{method:'POST',headers:{'Authorization':'Bearer '+t}});
+    log('Mise à jour : '+r.status+' '+await r.text());
+  }catch(e){log('Erreur : '+e.message)}
+};
+$('wstat').onclick=async()=>{
+  try{const r=await fetch(LS('wurl')+'/feeds');log(JSON.stringify(await r.json(),null,1))}catch(e){log('Erreur : '+e.message)}
+};
+
+try{feeds=JSON.parse(LS('cache')||'[]')}catch(e){}
+render();
+</script>
+</body>
+</html>

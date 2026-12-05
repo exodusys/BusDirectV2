@@ -1,0 +1,138 @@
+import { buildIndex } from './gtfs.js';
+import { handleApi } from './api.js';
+
+// Cloudflare Worker : stocke les GTFS sélectionnés dans R2 et les met à jour par cron.
+// Bindings : R2 "BUCKET", KV "CFG", secret "ADMIN_TOKEN".
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET,PUT,POST,OPTIONS',
+  'Access-Control-Allow-Headers': 'Authorization,Content-Type',
+};
+const json = (d, s = 200) =>
+  new Response(JSON.stringify(d), { status: s, headers: { ...CORS, 'Content-Type': 'application/json' } });
+const authed = (req, env) => req.headers.get('Authorization') === 'Bearer ' + env.ADMIN_TOKEN;
+
+async function getConfig(env) {
+  return JSON.parse((await env.CFG.get('feeds')) || '[]');
+}
+
+// Télécharge un GTFS statique seulement s'il a changé (ETag / Last-Modified)
+async function refreshOne(env, f) {
+  const metaKey = 'meta:' + f.id;
+  const meta = JSON.parse((await env.CFG.get(metaKey)) || '{}');
+  const h = { 'User-Agent': 'BusDirect-GTFS-sync' };
+  if (meta.etag) h['If-None-Match'] = meta.etag;
+  if (meta.lastModified) h['If-Modified-Since'] = meta.lastModified;
+  const r = await fetch(f.url, { headers: h, redirect: 'follow' });
+  if (r.status === 304) {
+    const m = await env.BUCKET.get(`idx/${f.id}/meta.json`);
+    if (m && (await m.json()).fmt === 2) return { id: f.id, status: 'inchangé' };
+  }
+  if (r.status === 304) { await buildIndex(env.BUCKET, f); return { id: f.id, status: 'indexé' }; }
+  if (!r.ok) return { id: f.id, status: 'erreur ' + r.status };
+  await env.BUCKET.put('gtfs/' + f.id + '.zip', r.body, {
+    httpMetadata: { contentType: 'application/zip' },
+    customMetadata: { source: f.url, license: f.license || '', attribution: f.attribution || '' },
+  });
+  await env.CFG.put(metaKey, JSON.stringify({
+    etag: r.headers.get('ETag'),
+    lastModified: r.headers.get('Last-Modified'),
+    updated: new Date().toISOString(),
+  }));
+  const stats = await buildIndex(env.BUCKET, f);
+  return { id: f.id, status: 'mis à jour', ...stats };
+}
+
+async function refreshAll(env) {
+  const feeds = (await getConfig(env)).filter((f) => f.kind === 'static');
+  const res = [];
+  for (const f of feeds) {
+    try { res.push(await refreshOne(env, f)); } catch (e) { res.push({ id: f.id, status: 'erreur ' + e.message }); }
+  }
+  await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res }));
+  return res;
+}
+
+export default {
+  async fetch(req, env, ctx) {
+    if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
+    const url = new URL(req.url);
+    const p = url.pathname;
+
+    // Liste publique des sources + attribution (obligatoire en CC BY 4.0)
+    if (p === '/feeds') {
+      const cfg = await getConfig(env);
+      const out = await Promise.all(cfg.map(async (f) => ({
+        id: f.id, name: f.name, country: f.country, kind: f.kind,
+        license: f.license, attribution: f.attribution, source: f.url,
+        url: f.kind === 'static' ? `${url.origin}/gtfs/${f.id}.zip` : `${url.origin}/rt/${f.id}`,
+        updated: JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}').updated || null,
+      })));
+      return json({ feeds: out, lastRun: JSON.parse((await env.CFG.get('lastRun')) || 'null') });
+    }
+
+    // GTFS statique depuis R2
+    if (p.startsWith('/gtfs/')) {
+      const obj = await env.BUCKET.get(p.slice(1));
+      if (!obj) return json({ error: 'introuvable' }, 404);
+      return new Response(obj.body, {
+        headers: { ...CORS, 'Content-Type': 'application/zip', 'Cache-Control': 'public, max-age=3600', ETag: obj.httpEtag },
+      });
+    }
+
+    // GTFS-RT : proxy avec cache court (20 s)
+    if (p.startsWith('/rt/')) {
+      const f = (await getConfig(env)).find((x) => x.id === p.slice(4) && x.kind === 'rt');
+      if (!f) return json({ error: 'introuvable' }, 404);
+      const cache = caches.default;
+      let r = await cache.match(req);
+      if (!r) {
+        const up = await fetch(f.url, { headers: { 'User-Agent': 'BusDirect-GTFS-sync' } });
+        r = new Response(up.body, { status: up.status, headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=20' } });
+        ctx.waitUntil(cache.put(req, r.clone()));
+      }
+      return r;
+    }
+
+    // Proxy de téléchargement (contourne le CORS), limité aux URL configurées ou admin
+    if (p === '/proxy') {
+      const target = url.searchParams.get('url');
+      const known = (await getConfig(env)).some((f) => f.url === target);
+      if (!target || (!known && !authed(req, env) && !/^https:\/\//.test(target))) return json({ error: 'url' }, 400);
+      const up = await fetch(target);
+      const name = (url.searchParams.get('name') || 'gtfs').replace(/[^\w-]/g, '');
+      return new Response(up.body, {
+        status: up.status,
+        headers: { ...CORS, 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${name}.zip"` },
+      });
+    }
+
+    // API horaires / itinéraires calculée depuis les GTFS de R2 (aucun service externe)
+    if (p.startsWith('/api/')) {
+      try { return await handleApi(env, p, url.searchParams); }
+      catch (e) { return json({ error: e.message }, 500); }
+    }
+
+    // Admin
+    if (p === '/config' && req.method === 'PUT') {
+      if (!authed(req, env)) return json({ error: 'non autorisé' }, 401);
+      const feeds = await req.json();
+      if (!Array.isArray(feeds)) return json({ error: 'tableau attendu' }, 400);
+      await env.CFG.put('feeds', JSON.stringify(feeds));
+      return json({ ok: true, count: feeds.length });
+    }
+    if (p === '/refresh' && req.method === 'POST') {
+      if (!authed(req, env)) return json({ error: 'non autorisé' }, 401);
+      ctx.waitUntil(refreshAll(env));
+      return json({ ok: true, message: 'Mise à jour lancée en arrière-plan' });
+    }
+
+    return json({ routes: ['/feeds', '/gtfs/:id.zip', '/rt/:id', 'PUT /config', 'POST /refresh'] });
+  },
+
+  // Cron : mise à jour automatique
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(refreshAll(env));
+  },
+};
