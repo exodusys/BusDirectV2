@@ -42,6 +42,8 @@ body.inst header,body.inst #catHead,body.inst #catMain,body.inst #bar{display:no
 .keybox .row{margin:6px 0 0}.keybox input,.keybox select{padding:6px 8px;font-size:13px}.kmsg{margin-top:4px}
 #modes label{display:flex;align-items:center;gap:4px;font-size:14px;background:var(--card);padding:5px 9px;border-radius:99px}#modes input{width:16px;height:16px}
 .net{font-size:13px;margin-top:2px}
+.inst-toggle{display:flex;align-items:center;gap:6px;font-size:14px}.inst-toggle input{width:16px;height:16px}
+.card.done{opacity:.55}.card.done input{cursor:not-allowed}.tag.inst{background:#22c55e44}
 .ib{flex:none;width:28px;height:28px;padding:0;border-radius:50%;font-weight:700;font-style:italic;font-family:Georgia,serif}
 dialog{border:0;border-radius:16px;background:var(--card);color:var(--fg);max-width:560px;width:calc(100% - 24px);padding:16px;max-height:85vh;overflow:auto}
 dialog::backdrop{background:#0008}dialog h2{font-size:17px;margin:0 0 6px}dialog h3{font-size:14px;margin:14px 0 4px}
@@ -87,6 +89,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <label><input type="checkbox" value="train" checked> 🚆 Train</label>
     <label><input type="checkbox" value="bateau" checked> ⛴️ Bateau</label>
   </div>
+  <div class="row"><label class="inst-toggle"><input type="checkbox" id="showInst"> Afficher les sources déjà installées <span class="meta" id="instCount"></span></label></div>
   </div>
 </header>
 <main>
@@ -522,10 +525,25 @@ async function loadGtfsZone(){
 }
 
 // ---------- Affichage par pays ----------
+let INST_IDS=new Set(), INST_URLS=new Set();
+const normU=u=>String(u||'').toLowerCase().replace(/^https?:\/\//,'').replace(/^www\./,'').replace(/[?#].*$/,'').replace(/\/+$/,'');
+const isInst=f=>INST_IDS.has(f.id)||INST_URLS.has(normU(f.url));
+async function loadInstalledSet(){
+  const w=LS('wurl'); if(!w)return;
+  try{
+    const j=await (await fetch(w+'/feeds',{cache:'no-store'})).json();
+    INST_IDS=new Set((j.feeds||[]).map(f=>f.id)); INST_URLS=new Set((j.feeds||[]).map(f=>normU(f.source)));
+    // une source déjà installée ne peut plus être sélectionnée
+    let changed=false; for(const [id,f] of sel) if(isInst(f)){sel.delete(id);changed=true}
+    if(changed)saveSel();
+    render(true);
+  }catch(e){}
+}
 function visible(){
   const q=nrm($('q').value), m=$('lic').value, cc=countryCodes(), want=[...document.querySelectorAll('#modes input:checked')].map(i=>i.value);
   return feeds.filter(f=>(!f.modes.length||f.modes.some(x=>want.includes(x)))&&(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):m.startsWith('t:')?ltype(f.license)===m.slice(2):(f.license||'?')===m))
-    &&(!cc||cc.includes(f.country))&&(!q||nrm(f.name+' '+f.network+' '+f.city+' '+f.url).includes(q)));
+    &&(!cc||cc.includes(f.country))&&(!q||nrm(f.name+' '+f.network+' '+f.city+' '+f.url).includes(q))
+    &&($('showInst').checked||!isInst(f)));
 }
 function card(f){
   const d=document.createElement('label');d.className='card';
@@ -540,6 +558,8 @@ function card(f){
   d.querySelector('.cat').textContent=f.cat;
   const li=licInfo(f.license);d.querySelector('.lic').textContent=li.n;d.querySelector('.lic').title=li.d;
   const cb=d.querySelector('input');cb.checked=sel.has(f.id);
+  if(isInst(f)){cb.checked=true;cb.disabled=true;d.classList.add('done');d.querySelector('b').insertAdjacentHTML('afterend',' <span class="tag inst">✓ Déjà installée</span>');
+    cb.onclick=e=>e.preventDefault();return d}
   cb.onchange=()=>{cb.checked?sel.set(f.id,f):sel.delete(f.id);saveSel();render(true)};
   return d;
 }
@@ -562,8 +582,8 @@ function render(keepScroll){
     const fill=()=>{const box=det.querySelector('.items');if(box.childElementCount)return;arr.forEach(f=>box.appendChild(card(f)))};
     if(det.open)fill();
     det.ontoggle=()=>{det.open?(open.add(c),fill()):open.delete(c)};
-    det.querySelector('button').onclick=e=>{e.preventDefault();const all=arr.every(f=>sel.has(f.id));
-      arr.forEach(f=>all?sel.delete(f.id):sel.set(f.id,f));saveSel();render(true)};
+    det.querySelector('button').onclick=e=>{e.preventDefault();const av=arr.filter(f=>!isInst(f)),all=av.every(f=>sel.has(f.id));
+      av.forEach(f=>all?sel.delete(f.id):sel.set(f.id,f));saveSel();render(true)};
     L.appendChild(det);
   }
   count();
@@ -588,7 +608,7 @@ function renderLic(){
   if(feeds.length)box.insertAdjacentHTML('beforeend','<p class="meta">Résumé indicatif, pas un avis juridique : vérifie toujours les conditions exactes du producteur (bouton « i »).</p>');
 }
 const saveSel=()=>SS('sel2',JSON.stringify([...sel]));
-const count=()=>$('count').textContent=sel.size+' sélectionnée(s) · '+feeds.length+' chargées';
+const count=()=>{const ni=feeds.filter(isInst).length;$('count').textContent=sel.size+' sélectionnée(s) · '+feeds.length+' chargées';$('instCount').textContent=ni?'('+ni+' déjà installée(s)'+($('showInst').checked?')':', masquées)'):''};
 
 $('load').onclick=async()=>{
   SS('src',$('src').value);$('log').textContent='';log('Chargement…');
@@ -631,7 +651,7 @@ $('sync').onclick=async()=>{
     const j=await r.json().catch(()=>({}));
     if(!r.ok)return log('Erreur '+r.status+' : '+(j.error||''));
     log(j.added+' source(s) ajoutée(s), '+j.count+' installée(s) au total. Téléchargement et indexation en cours…');
-    sel.clear();saveSel();render(true);showTab(true);
+    sel.clear();saveSel();await loadInstalledSet();render(true);showTab(true);
   }catch(e){log('Erreur : '+e.message)}
 };
 $('wstat').onclick=async()=>{try{const r=await fetch(LS('wurl')+'/feeds');log(JSON.stringify(await r.json(),null,1))}catch(e){log('Erreur : '+e.message)}};
@@ -641,7 +661,7 @@ let inst=[], iTimer=null, iOpen=new Set();
 const auth=()=>({'Authorization':'Bearer '+LS('wtok')});
 function showTab(i){
   document.body.classList.toggle('inst',!!i);$('tabInst').classList.toggle('on',!!i);$('tabCat').classList.toggle('on',!i);
-  SS('tab',i?'inst':'cat');if(i)loadInst();else clearTimeout(iTimer);
+  SS('tab',i?'inst':'cat');if(i)loadInst();else{clearTimeout(iTimer);loadInstalledSet()}
 }
 $('tabCat').onclick=()=>showTab(false);$('tabInst').onclick=()=>showTab(true);
 const fmtSize=b=>b==null?'':b>1e6?(b/1e6).toFixed(1).replace('.',',')+' Mo':Math.round(b/1e3)+' Ko';
@@ -795,7 +815,10 @@ $('iAll').onclick=async()=>{
 };
 
 try{feeds=JSON.parse(LS('cache2')||'[]').map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url,f.id].join(' '))&&!/gbfs/i.test(f.id+f.url))}catch(e){}
+$('showInst').checked=LS('showInst')==='1';
+$('showInst').onchange=()=>{SS('showInst',$('showInst').checked?'1':'0');render()};
 render();
+loadInstalledSet();
 if(LS('tab')==='inst')showTab(true);
 </script>
 </body>
