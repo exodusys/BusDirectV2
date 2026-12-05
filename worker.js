@@ -25,6 +25,20 @@ async function authed(req, env) {
 
 // INDEXER = "github" : l'indexation est faite par GitHub Actions (forfait gratuit)
 const viaGithub = (env) => String(env.INDEXER || '').toLowerCase() === 'github';
+// API GitHub (secret GH_TOKEN, variable GH_REPO)
+const gh = (env, path, opt = {}) => fetch(`https://api.github.com/repos/${env.GH_REPO}${path}`, { ...opt,
+  headers: { Authorization: 'Bearer ' + env.GH_TOKEN, Accept: 'application/vnd.github+json', 'User-Agent': 'BusDirect', ...(opt.headers || {}) } });
+async function indexRuns(env) {
+  const out = [];
+  for (const status of ['in_progress', 'queued']) {
+    const r = await gh(env, `/actions/runs?status=${status}&per_page=50`);
+    if (!r.ok) throw new Error('GitHub ' + r.status + (r.status === 403 || r.status === 404 ? ' : ajoute la permission « Actions : Read and write » au token' : ''));
+    for (const x of (await r.json()).workflow_runs || [])
+      if (/busdirect-index/.test(x.path || '') || /indexation GTFS/.test(x.name || '')) out.push({ id: x.id, status: x.status, started: x.run_started_at || x.created_at, url: x.html_url, event: x.event });
+  }
+  return out;
+}
+
 // Lance le traitement : par le Worker, ou en déclenchant le workflow GitHub (secrets GH_TOKEN + variable GH_REPO)
 const kick = (env, ctx) => {
   if (!viaGithub(env)) return ctx.waitUntil(runBatch(env));
@@ -100,6 +114,29 @@ const H = {
       } while (cursor);
       const FREE = 10 * 1e9; // offre gratuite R2 : 10 Go
       return json({ total, count, by, per, free: FREE, available: Math.max(0, FREE - total) }, 200, { 'Cache-Control': 'no-store' });
+    }
+
+    // Workflow GitHub : état en cours
+    if (p === '/github' && req.method === 'GET') {
+      if (!env.GH_TOKEN || !env.GH_REPO) return json({ configured: false, runs: [] });
+      try { return json({ configured: true, runs: await indexRuns(env), stop: +((await env.CFG.get('stop')) || 0) || null }); }
+      catch (e) { return json({ configured: true, runs: [], error: e.message }); }
+    }
+    // Workflow GitHub : arrêt
+    if (p === '/github/stop' && req.method === 'POST') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      await env.CFG.put('stop', String(Date.now())); // le script s'arrête avant la source suivante
+      let cancelled = 0, error = null;
+      if (env.GH_TOKEN && env.GH_REPO) {
+        try { for (const run of await indexRuns(env)) { const r = await gh(env, `/actions/runs/${run.id}/cancel`, { method: 'POST' }); if (r.ok || r.status === 202) cancelled++; else error = 'GitHub ' + r.status; } }
+        catch (e) { error = e.message; }
+      }
+      // Les sources en cours de traitement repassent en attente
+      const st = await getStatus(env), pend = JSON.parse((await env.CFG.get('pending')) || '[]');
+      for (const [id, s] of Object.entries(st)) if (s.running) { delete st[id]; pend.unshift(id); }
+      await env.CFG.put('status', JSON.stringify(st)); await env.CFG.put('pending', JSON.stringify([...new Set(pend)]));
+      await env.CFG.put('lock', '0');
+      return json({ ok: true, cancelled, error });
     }
 
     // Taille d'un fichier distant (HEAD, sinon requête d'un seul octet)

@@ -97,6 +97,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <div class="row">
       <button id="iRefresh">Actualiser</button>
       <button class="pri" id="iAll">Tout mettre à jour</button>
+      <button id="iStop" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter</button>
       <input id="iq" placeholder="Filtrer les sources installées…" style="flex:1;min-width:120px">
     </div>
     <div id="stor" class="card" style="display:block"><b>Stockage Cloudflare R2</b><div class="meta">Calcul…</div></div>
@@ -105,6 +106,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <div class="sbar"><i id="progOk" style="background:#22c55e"></i><i id="progErr" style="background:#ef4444"></i></div>
       <div class="meta" id="progNow"></div>
     </div>
+    <p class="meta" id="ghRun"></p>
     <p class="meta" id="iSum"></p>
     <div id="iList"><p class="meta">Chargement…</p></div>
   </section>
@@ -680,8 +682,20 @@ async function loadStorage(){
       <div class="meta" style="margin-top:4px">${j.total>j.free?'⚠️ Au-delà de 10 Go, Cloudflare facture environ 0,015 $ par Go et par mois.':'R2 n’a pas de limite stricte : au-delà des 10 Go gratuits, le stockage est facturé.'}</div>`;
   }catch(e){el.innerHTML='<b>Stockage Cloudflare R2</b><div class="meta">Indisponible : '+e.message+'</div>'}
 }
+async function loadGithub(){
+  const el=$('ghRun'), w=LS('wurl'); if(!w)return;
+  try{
+    const j=await (await fetch(w+'/github',{cache:'no-store'})).json();
+    if(!j.configured){el.textContent='GitHub Actions : ajoute le secret GH_TOKEN au Worker pour voir et arrêter l’indexation d’ici.';return}
+    if(j.error){el.textContent='GitHub Actions : '+j.error;return}
+    const r=j.runs[0];
+    el.innerHTML=r?`🟡 Indexation GitHub ${r.status==='queued'?'en file':'en cours depuis '+Math.max(1,Math.round((Date.now()-new Date(r.started))/60000))+' min'} · <a target="_blank" rel="noopener">voir le journal</a>`:'⚪ Aucune indexation GitHub en cours.';
+    if(r)el.querySelector('a').href=r.url;
+    $('iStop').disabled=!r&&!inst.some(f=>f.stat?.running);
+  }catch(e){el.textContent=''}
+}
 async function loadInst(){
-  clearTimeout(iTimer);loadStorage();
+  clearTimeout(iTimer);loadStorage();loadGithub();
   const w=LS('wurl'); if(!w){$('iList').innerHTML='<p class="meta">Renseigne l’URL du Worker dans les réglages (onglet Catalogues).</p>';return}
   try{
     let r; try{r=await fetch(w+'/feeds',{cache:'no-store'})}catch(e){throw new Error('le Worker ne répond pas (réseau ou limite Cloudflare dépassée). Réessaie dans un instant.')}
@@ -809,6 +823,14 @@ async function act(a,f){
   }catch(e){log('Erreur : '+e.message)}
   loadInst();
 }
+$('iStop').onclick=async()=>{
+  if(!confirm('Arrêter l’indexation en cours ?\nLes sources non terminées restent dans la file d’attente et seront traitées au prochain lancement.'))return;
+  try{
+    const r=await fetch(LS('wurl')+'/github/stop',{method:'POST',headers:auth()});const j=await r.json().catch(()=>({}));
+    log(r.ok?'⏹ Arrêt demandé'+(j.cancelled?' : '+j.cancelled+' exécution(s) GitHub annulée(s).':'.')+(j.error?' ('+j.error+')':''):'Erreur '+r.status+' : '+(j.error||''));
+  }catch(e){log('Erreur : '+e.message)}
+  setTimeout(loadInst,3000);
+};
 $('iRefresh').onclick=loadInst;$('iq').oninput=renderInst;
 $('iAll').onclick=async()=>{
   try{const r=await fetch(LS('wurl')+'/refresh',{method:'POST',headers:auth()});log(r.ok?'Mise à jour générale lancée.':'Erreur '+r.status+' (jeton ?)');setTimeout(loadInst,8000)}catch(e){log('Erreur : '+e.message)}

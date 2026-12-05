@@ -92,6 +92,7 @@ export async function runBatch(env, opt = {}) {
   const done = [];
   for (const id of lot) {
     if (Date.now() - t0 > MAX_MS) break; // le reste passera à la minute suivante
+    if (+((await env.CFG.get('stop')) || 0) > t0) break; // arrêt demandé depuis sources.html
     res.push(await refreshOne(env, byId.get(id), pending.includes(id))); done.push(id);
   }
   const left = JSON.parse((await env.CFG.get('pending')) || '[]').filter((id) => !done.includes(id));
