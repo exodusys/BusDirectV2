@@ -89,11 +89,12 @@ const hms = (s) => { const p = (s || '').trim().split(':'); return p.length < 3 
 export const tileKey = (lat, lon) => Math.floor(lat * 20) + '_' + Math.floor(lon * 20);
 export const BUCKET_SIZE = 2048;
 
-export async function buildIndex(B, f) {
+export async function buildIndex(B, f, progress = async () => {}) {
   const key = 'gtfs/' + f.id + '.zip';
   const ents = await zipEntries(B, key);
   const read = async (n, cb) => { if (ents[n]) await rows(await fileStream(B, key, ents[n]), cb); };
 
+  await progress(35, 'Lecture des arrêts et lignes');
   let tz = 'Europe/Zurich'; const agencies = {};
   await read('agency.txt', (r, c) => { agencies[r[c.agency_id] || ''] = r[c.agency_name] || ''; if (r[c.agency_timezone]) tz = r[c.agency_timezone]; });
 
@@ -124,6 +125,7 @@ export async function buildIndex(B, f) {
     trips.push([r[c.trip_id], ri, si(r[c.service_id]), hi(r[c.trip_headsign] || ''), []]);
   });
 
+  await progress(50, 'Lecture des horaires (stop_times)');
   await read('stop_times.txt', (r, c) => {
     const t = tIdx[r[c.trip_id]], s = sIdx[r[c.stop_id]];
     if (t == null || s == null) return;
@@ -150,6 +152,7 @@ export async function buildIndex(B, f) {
     }
   });
 
+  await progress(75, 'Écriture de l’index');
   const v = Date.now().toString(36), pre = `idx/${f.id}/${v}/`;
   for (const [k, t] of Object.entries(tiles)) {
     for (const arr of Object.values(t)) arr.sort((x, y) => x[0] - y[0]);

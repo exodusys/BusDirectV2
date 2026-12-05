@@ -36,7 +36,8 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
 body.inst header,body.inst #catHead,body.inst #catMain,body.inst #bar{display:none}body:not(.inst) #instMain{display:none}
 .st-ok{color:#22c55e}.st-err{color:#ef4444}.st-wait{color:#f59e0b}
 .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.sbar{height:12px;border-radius:99px;background:#8883;overflow:hidden;display:flex;margin:8px 0 4px}.sbar i{display:block;height:100%}
+.sbar i{transition:width .4s}.sbar{height:12px;border-radius:99px;background:#8883;overflow:hidden;display:flex;margin:8px 0 4px}.sbar i{display:block;height:100%}
+.pbar{height:6px;border-radius:99px;background:#8883;overflow:hidden;margin-top:6px}.pbar i{display:block;height:100%;background:var(--acc);transition:width .4s}
 .keybox{margin-top:8px;padding:8px;border-radius:10px;background:#f59e0b1f;font-size:13px}.keybox.ok{background:#22c55e1f}
 .keybox .row{margin:6px 0 0}.keybox input,.keybox select{padding:6px 8px;font-size:13px}.kmsg{margin-top:4px}
 #modes label{display:flex;align-items:center;gap:4px;font-size:14px;background:var(--card);padding:5px 9px;border-radius:99px}#modes input{width:16px;height:16px}
@@ -96,6 +97,11 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <input id="iq" placeholder="Filtrer les sources installées…" style="flex:1;min-width:120px">
     </div>
     <div id="stor" class="card" style="display:block"><b>Stockage Cloudflare R2</b><div class="meta">Calcul…</div></div>
+    <div id="prog" class="card" style="display:none;flex-direction:column;align-items:stretch">
+      <div><b>Installation</b> <span class="meta" id="progTxt"></span></div>
+      <div class="sbar"><i id="progOk" style="background:#22c55e"></i><i id="progErr" style="background:#ef4444"></i></div>
+      <div class="meta" id="progNow"></div>
+    </div>
     <p class="meta" id="iSum"></p>
     <div id="iList"><p class="meta">Chargement…</p></div>
   </section>
@@ -663,15 +669,26 @@ async function loadInst(){
     try{j=JSON.parse(txt);if(j.error&&!j.feeds)throw new Error(j.error)}catch(e){if(j?.error)throw e;throw new Error(/hello world/i.test(txt)?'le Worker n’est pas encore déployé (il répond « Hello world »)':'réponse inattendue du Worker')}
     inst=j.feeds||[];
     const lr=j.lastRun, wait=inst.filter(f=>f.kind==='static'&&(f.queued||!f.stat)).length, err=inst.filter(f=>/^erreur/.test(f.stat?.status||'')).length;
-    $('iSum').textContent=inst.length+' source(s) installée(s) · '+(wait?wait+' en attente (≈ '+Math.ceil(wait/3)*10+' min) · ':'')+(err?err+' en erreur · ':'')+'dernier traitement : '+fmtDate(lr?.at);
+    $('iSum').textContent=inst.length+' source(s) installée(s) · '+(wait?wait+' en attente (≈ '+Math.max(1,Math.ceil(wait/10))+' min) · ':'')+(err?err+' en erreur · ':'')+'dernier traitement : '+fmtDate(lr?.at);
     renderInst();
+    const sts=inst.filter(f=>f.kind==='static'), tot=sts.length, ok=sts.filter(f=>f.stat&&!f.stat.running&&!/^erreur/.test(f.stat.status||'')&&!f.queued).length,
+      er=sts.filter(f=>/^erreur/.test(f.stat?.status||'')&&!f.queued).length, run=sts.filter(f=>f.stat?.running&&Date.now()-new Date(f.stat.startedAt)<5*60e3);
+    $('prog').style.display=tot?'flex':'none';
+    if(tot){
+      $('progOk').style.width=(ok/tot*100)+'%';$('progErr').style.width=(er/tot*100)+'%';
+      const left=tot-ok-er;
+      $('progTxt').textContent=Math.round((ok+er)/tot*100)+' % · '+ok+' indexée(s)'+(er?' · '+er+' en erreur':'')+' sur '+tot+(left?' · encore '+left+' (≈ '+Math.max(1,Math.ceil(left/10))+' min)':' · terminé ✅');
+      $('progNow').textContent=run.length?'En cours : '+run.map(f=>f.name+' — '+(f.stat.step||'')+' '+(f.stat.pct||0)+' %').join(' · '):(left?'En attente du prochain passage du Worker (chaque minute)…':'');
+    }
     // Rafraîchit tant qu'une source n'a pas fini d'être traitée
-    if(wait)iTimer=setTimeout(loadInst,60000);
+    if(wait||inst.some(f=>f.stat?.running))iTimer=setTimeout(loadInst,15000);
   }catch(e){const p='<p class="meta">⚠️ Impossible de lire le Worker : '+e.message+' <button class="sm" onclick="loadInst()">Réessayer</button></p>';if(inst.length){$('iList').insertAdjacentHTML('afterbegin',p)}else $('iList').innerHTML=p}
 }
 function statusOf(f){
   if(f.kind==='rt')return ['st-ok','Flux temps réel relayé en direct'];
-  if(f.queued||!f.stat)return ['st-wait','En file d’attente (3 sources traitées toutes les 10 min)…'];
+  if(f.stat?.running&&Date.now()-new Date(f.stat.startedAt)>5*60e3)return ['st-err','Interrompue pendant « '+(f.stat.step||'')+' » (limite Cloudflare probable) — nouvel essai automatique'];
+  if(f.stat?.running)return ['st-wait','⏳ '+(f.stat.step||'En cours')+' ('+(f.stat.pct||0)+' %)'];
+  if(f.queued||!f.stat)return ['st-wait','En file d’attente (environ 10 sources traitées par minute)…'];
   if(/^erreur/.test(f.stat.status))return ['st-err',f.stat.status];
   const n=f.stat.stops!=null?' · '+f.stat.stops+' arrêts, '+f.stat.trips+' courses':'';
   return ['st-ok',f.stat.status+n];
@@ -693,6 +710,7 @@ function renderInst(){
       d.innerHTML=`<div style="flex:1;min-width:0"><b></b><div class="meta src"></div>
         <span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(li).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.headers?'<span class="tag key">clé API</span>':''}
         <div class="net"></div>
+        ${f.stat?.running?`<div class="pbar"><i style="width:${f.stat.pct||0}%"></i></div>`:''}
         <div class="meta"><span class="${sc}"></span>${f.kind==='static'?' · fichier : '+(fmtSize(f.size)||'—')+' · téléchargé : '+fmtDate(f.updated):''}</div>
         <div class="acts">${f.kind==='static'?'<button class="sm" data-a="up">Mettre à jour</button><button class="sm" data-a="dl">Télécharger</button>':''}<button class="sm" data-a="ed">Modifier</button><button class="sm" data-a="rm">Supprimer</button></div></div>`;
       d.querySelector('b').textContent=f.name;d.querySelector('.src').textContent=f.source;

@@ -45,10 +45,18 @@ async function setStatus(env, id, val) {
 async function refreshOne(env, f, force = false) {
   const res = await refreshInner(env, f, force).catch((e) => ({ id: f.id, status: 'erreur ' + e.message }));
   const m = JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}');
-  await setStatus(env, f.id, { ...res, at: new Date().toISOString(), updated: m.updated || null });
+  await setStatus(env, f.id, { ...res, at: new Date().toISOString(), updated: m.updated || null, running: false, pct: 100 });
   return res;
 }
+// Progression visible dans « Installées » pendant le traitement
+const progressOf = (env, f) => async (pct, step) => {
+  const st = await getStatus(env), cur = st[f.id] || {};
+  st[f.id] = { ...cur, running: true, pct, step, at: cur.at || new Date().toISOString(), startedAt: pct <= 5 || !cur.running ? new Date().toISOString() : cur.startedAt };
+  await env.CFG.put('status', JSON.stringify(st));
+};
 async function refreshInner(env, f, force) {
+  const prog = progressOf(env, f);
+  await prog(5, 'Téléchargement du fichier');
   if (/gbfs|gbfs\.json|free_bike|station_information/i.test(f.id + ' ' + f.url)) return { id: f.id, status: 'ignorée : ce n’est pas un GTFS (vélos / GBFS)' };
   const metaKey = 'meta:' + f.id;
   const meta = force ? {} : JSON.parse((await env.CFG.get(metaKey)) || '{}');
@@ -62,7 +70,7 @@ async function refreshInner(env, f, force) {
     const m = await env.BUCKET.get(`idx/${f.id}/meta.json`);
     if (m && (await m.json()).fmt === 2) return { id: f.id, status: 'inchangé' };
   }
-  if (r.status === 304) { await buildIndex(env.BUCKET, f); return { id: f.id, status: 'indexé' }; }
+  if (r.status === 304) { await buildIndex(env.BUCKET, f, prog); return { id: f.id, status: 'indexé' }; }
   if (!r.ok) return { id: f.id, status: 'erreur ' + r.status };
   // R2 exige une longueur connue : flux de longueur fixe si le serveur la donne, sinon lecture complète
   const len = +r.headers.get('Content-Length') || 0, enc = r.headers.get('Content-Encoding');
@@ -79,26 +87,39 @@ async function refreshInner(env, f, force) {
     lastModified: r.headers.get('Last-Modified'),
     updated: new Date().toISOString(),
   }));
-  const stats = await buildIndex(env.BUCKET, f);
+  await prog(30, 'Fichier enregistré, indexation…');
+  const stats = await buildIndex(env.BUCKET, f, prog);
   return { id: f.id, status: 'mis à jour', ...stats };
 }
 
 // Traitement par petits lots : quelques sources par exécution (limites de Cloudflare).
-// Le cron relance un lot toutes les 10 minutes jusqu'à ce que tout soit à jour.
-const BATCH = 3, MAX_AGE = 20 * 3600e3;
+// Le cron relance un lot chaque minute jusqu'à ce que tout soit à jour.
+// Taille du lot réglable avec la variable BATCH (wrangler.toml), 10 par défaut.
+const MAX_AGE = 20 * 3600e3, MAX_RUN_MS = 50e3;
 async function runBatch(env) {
+  const BATCH = +env.BATCH || 10, t0 = Date.now();
+  // Verrou : évite que deux exécutions traitent les mêmes sources en même temps
+  const lock = +((await env.CFG.get('lock')) || 0);
+  if (Date.now() - lock < 3 * 60e3) return [];
+  await env.CFG.put('lock', String(Date.now()));
   const feeds = (await getConfig(env)).filter((f) => f.kind === 'static');
   const st = await getStatus(env), pending = JSON.parse((await env.CFG.get('pending')) || '[]');
   const now = Date.now(), byId = new Map(feeds.map((f) => [f.id, f]));
   const todo = [...new Set([...pending.filter((id) => byId.has(id)),
     ...feeds.filter((f) => !st[f.id]).map((f) => f.id),
+    ...feeds.filter((f) => st[f.id]?.running && now - +new Date(st[f.id].startedAt) > 5 * 60e3).map((f) => f.id), // interrompues
     ...feeds.filter((f) => st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
   const lot = todo.slice(0, BATCH), res = [];
-  for (const id of lot) res.push(await refreshOne(env, byId.get(id), pending.includes(id)));
-  const left = JSON.parse((await env.CFG.get('pending')) || '[]').filter((id) => !lot.includes(id));
+  const done = [];
+  for (const id of lot) {
+    if (Date.now() - t0 > MAX_RUN_MS) break; // le reste passera à la minute suivante
+    res.push(await refreshOne(env, byId.get(id), pending.includes(id))); done.push(id);
+  }
+  const left = JSON.parse((await env.CFG.get('pending')) || '[]').filter((id) => !done.includes(id));
+  await env.CFG.put('lock', '0');
   await env.CFG.put('pending', JSON.stringify(left));
   const prev = JSON.parse((await env.CFG.get('lastRun')) || 'null');
-  await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res, remaining: Math.max(0, todo.length - lot.length), prev: prev?.at || null }));
+  await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res, remaining: Math.max(0, todo.length - done.length), batch: BATCH, prev: prev?.at || null }));
   return res;
 }
 // Efface peu à peu les index des sources supprimées (limites de Cloudflare)
@@ -329,7 +350,7 @@ const H = {
       }
       await queue(env, (await getConfig(env)).filter((f) => f.kind === 'static').map((f) => f.id));
       ctx.waitUntil(runBatch(env));
-      return json({ ok: true, message: 'Mise à jour lancée : ' + BATCH + ' sources toutes les 10 minutes' });
+      return json({ ok: true, message: 'Mise à jour lancée : ' + (+env.BATCH || 10) + ' sources par minute' });
     }
 
     return json({ routes: ['/feeds', 'POST /feeds', 'PATCH|DELETE /feeds/:id', '/gtfs/:id.zip', '/rt/:id', 'PUT /config', 'POST /refresh?id=&force=1', '/api/v5/…'] });
