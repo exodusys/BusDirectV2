@@ -4,7 +4,7 @@ Worker : https://busdirectv2.zdhmch4gnb-2ab.workers.dev
 
 ## Mise en place
 
-1. Remplace dans ton dépôt GitHub les fichiers `worker.js`, `api.js`, `auth.js`, `gtfs.js`, `rt.js` et `wrangler.toml`, puis fais un commit. Cloudflare redéploie tout seul.
+1. Remplace dans ton dépôt GitHub les fichiers `worker.js`, `refresh.js`, `api.js`, `auth.js`, `gtfs.js`, `rt.js`, `wrangler.toml`, ainsi que les dossiers `indexer/` et `.github/workflows/`, puis fais un commit. Cloudflare redéploie tout seul.
 2. Mets `index.html` et `sources.html` sur ton hébergement (GitHub Pages, par exemple).
 3. Ouvre `sources.html`, charge un catalogue, coche des sources et clique sur « Mettre à jour sur Cloudflare ».
 
@@ -23,3 +23,14 @@ Rien d'autre à configurer :
 ## Licence CC BY 4.0
 
 Elle impose d'afficher la source et la licence. Chaque trajet porte le champ `source`, et `/feeds` renvoie `attribution`.
+
+## Indexation par GitHub Actions (forfait Workers gratuit)
+
+Le forfait gratuit de Cloudflare ne laisse pas assez de calcul au Worker pour indexer les GTFS. C'est donc GitHub Actions qui télécharge et indexe les sources, puis range le résultat dans R2. Le Worker se contente de répondre à l'app.
+
+1. **Clé d'accès R2** : dans Cloudflare, ouvre **R2 → Manage API tokens → Create API token**, avec la permission *Object Read & Write* sur le bucket `busdirect-gtfs`. Note l'*Access Key ID*, le *Secret Access Key* et ton *Account ID* (affiché sur la page R2).
+2. **Secrets GitHub** : dans ton dépôt, ouvre **Settings → Secrets and variables → Actions → New repository secret** et ajoute `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` et `R2_SECRET_ACCESS_KEY`.
+3. **Lancement** : le workflow « BusDirect – indexation GTFS » tourne chaque heure. Pour démarrer tout de suite : **Actions → BusDirect – indexation GTFS → Run workflow**.
+4. **Facultatif, démarrage immédiat** : crée un *fine-grained token* GitHub avec la permission *Contents: Read and write* sur ton dépôt, et ajoute-le comme secret `GH_TOKEN` du Worker dans Cloudflare. Le Worker lancera alors le workflow dès que tu installes une source.
+
+Avec le forfait Workers Paid, mets `INDEXER = "worker"` dans `wrangler.toml` pour indexer directement dans le Worker.

@@ -1,0 +1,119 @@
+// Logique de téléchargement / indexation, partagée par le Worker et par GitHub Actions.
+import { buildIndex } from './gtfs.js';
+import { withAuth } from './auth.js';
+
+// Configuration rangée dans R2 (aucun espace KV à créer)
+export const r2kv = (B) => ({
+  get: async (k) => { const o = await B.get('cfg/' + k); return o ? o.text() : null; },
+  put: (k, v) => B.put('cfg/' + k, v),
+});
+export const withCfg = (env) => (env.CFG ? env : { ...env, CFG: r2kv(env.BUCKET) });
+
+export async function getConfig(env) {
+  return JSON.parse((await env.CFG.get('feeds')) || '[]');
+}
+
+// Télécharge un GTFS statique seulement s'il a changé (ETag / Last-Modified)
+// État de toutes les sources dans un seul fichier (lecture rapide de /feeds)
+export async function getStatus(env) { return JSON.parse((await env.CFG.get('status')) || '{}'); }
+export async function setStatus(env, id, val) {
+  const st = await getStatus(env);
+  if (val === null) delete st[id]; else st[id] = val;
+  await env.CFG.put('status', JSON.stringify(st));
+}
+export async function refreshOne(env, f, force = false) {
+  const res = await refreshInner(env, f, force).catch((e) => ({ id: f.id, status: 'erreur ' + e.message }));
+  const m = JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}');
+  await setStatus(env, f.id, { ...res, at: new Date().toISOString(), updated: m.updated || null, running: false, pct: 100 });
+  return res;
+}
+// Progression visible dans « Installées » pendant le traitement
+const progressOf = (env, f) => async (pct, step) => {
+  const st = await getStatus(env), cur = st[f.id] || {};
+  st[f.id] = { ...cur, running: true, pct, step, at: cur.at || new Date().toISOString(), startedAt: pct <= 5 || !cur.running ? new Date().toISOString() : cur.startedAt };
+  await env.CFG.put('status', JSON.stringify(st));
+};
+async function refreshInner(env, f, force) {
+  const prog = progressOf(env, f);
+  await prog(5, 'Téléchargement du fichier');
+  if (/gbfs|gbfs\.json|free_bike|station_information/i.test(f.id + ' ' + f.url)) return { id: f.id, status: 'ignorée : ce n’est pas un GTFS (vélos / GBFS)' };
+  const metaKey = 'meta:' + f.id;
+  const meta = force ? {} : JSON.parse((await env.CFG.get(metaKey)) || '{}');
+  const h = { 'User-Agent': 'BusDirect-GTFS-sync' };
+  if (meta.etag) h['If-None-Match'] = meta.etag;
+  if (meta.lastModified) h['If-Modified-Since'] = meta.lastModified;
+  const [fu, fh] = withAuth(f, f.url, h);
+  const r = await fetch(fu, { headers: fh, redirect: 'follow' });
+  if (r.status === 401 || r.status === 403) return { id: f.id, status: 'erreur ' + r.status + ' : clé API manquante ou refusée' };
+  if (r.status === 304) {
+    const m = await env.BUCKET.get(`idx/${f.id}/meta.json`);
+    if (m && (await m.json()).fmt === 2) return { id: f.id, status: 'inchangé' };
+  }
+  if (r.status === 304) { await buildIndex(env.BUCKET, f, prog); return { id: f.id, status: 'indexé' }; }
+  if (!r.ok) return { id: f.id, status: 'erreur ' + r.status };
+  // R2 exige une longueur connue : flux de longueur fixe si le serveur la donne, sinon lecture complète
+  const len = +r.headers.get('Content-Length') || 0, enc = r.headers.get('Content-Encoding');
+  let body;
+  if (len && !enc && typeof FixedLengthStream !== 'undefined') { const fl = new FixedLengthStream(len); r.body.pipeTo(fl.writable); body = fl.readable; }
+  else body = await r.arrayBuffer();
+  if (!(len || body.byteLength)) return { id: f.id, status: 'erreur fichier vide' };
+  await env.BUCKET.put('gtfs/' + f.id + '.zip', body, {
+    httpMetadata: { contentType: 'application/zip' },
+    customMetadata: { source: f.url, license: f.license || '', attribution: f.attribution || '' },
+  });
+  await env.CFG.put(metaKey, JSON.stringify({
+    etag: r.headers.get('ETag'),
+    lastModified: r.headers.get('Last-Modified'),
+    updated: new Date().toISOString(),
+  }));
+  await prog(30, 'Fichier enregistré, indexation…');
+  const stats = await buildIndex(env.BUCKET, f, prog);
+  return { id: f.id, status: 'mis à jour', ...stats };
+}
+
+// Traitement par petits lots : quelques sources par exécution (limites de Cloudflare).
+// Le cron relance un lot chaque minute jusqu'à ce que tout soit à jour.
+// Taille du lot réglable avec la variable BATCH (wrangler.toml), 10 par défaut.
+const MAX_AGE = 20 * 3600e3, MAX_RUN_MS = 50e3;
+export async function runBatch(env, opt = {}) {
+  const BATCH = opt.batch || +env.BATCH || 10, t0 = Date.now(), MAX_MS = opt.maxMs || MAX_RUN_MS;
+  // Verrou : évite que deux exécutions traitent les mêmes sources en même temps
+  const lock = +((await env.CFG.get('lock')) || 0);
+  if (Date.now() - lock < 3 * 60e3) return [];
+  await env.CFG.put('lock', String(Date.now()));
+  const feeds = (await getConfig(env)).filter((f) => f.kind === 'static');
+  const st = await getStatus(env), pending = JSON.parse((await env.CFG.get('pending')) || '[]');
+  const now = Date.now(), byId = new Map(feeds.map((f) => [f.id, f]));
+  const todo = [...new Set([...pending.filter((id) => byId.has(id)),
+    ...feeds.filter((f) => !st[f.id]).map((f) => f.id),
+    ...feeds.filter((f) => st[f.id]?.running && now - +new Date(st[f.id].startedAt) > 5 * 60e3).map((f) => f.id), // interrompues
+    ...feeds.filter((f) => st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
+  const lot = todo.slice(0, BATCH), res = [];
+  const done = [];
+  for (const id of lot) {
+    if (Date.now() - t0 > MAX_MS) break; // le reste passera à la minute suivante
+    res.push(await refreshOne(env, byId.get(id), pending.includes(id))); done.push(id);
+  }
+  const left = JSON.parse((await env.CFG.get('pending')) || '[]').filter((id) => !done.includes(id));
+  await env.CFG.put('lock', '0');
+  await env.CFG.put('pending', JSON.stringify(left));
+  const prev = JSON.parse((await env.CFG.get('lastRun')) || 'null');
+  await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res, remaining: Math.max(0, todo.length - done.length), batch: BATCH, by: opt.by || 'worker', prev: prev?.at || null }));
+  return res;
+}
+// Efface peu à peu les index des sources supprimées (limites de Cloudflare)
+export async function emptyTrash(env, max = 400) {
+  const trash = JSON.parse((await env.CFG.get('trash')) || '[]');
+  let ops = 0;
+  while (trash.length && ops < max) {
+    const l = await env.BUCKET.list({ prefix: `idx/${trash[0]}/`, limit: 1000 }); ops++;
+    if (!l.objects.length) { trash.shift(); continue; }
+    await env.BUCKET.delete(l.objects.map((o) => o.key)); ops++;
+  }
+  await env.CFG.put('trash', JSON.stringify(trash));
+}
+export async function queue(env, ids) {
+  const p = JSON.parse((await env.CFG.get('pending')) || '[]');
+  await env.CFG.put('pending', JSON.stringify([...new Set([...ids, ...p])]));
+}
+

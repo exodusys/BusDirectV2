@@ -2,12 +2,15 @@ name = "busdirectv2"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 
-# Chaque minute : traite un lot de sources (chaque source est revérifiée toutes les 20 h)
+# Toutes les 10 min : nettoyage (l’indexation est faite par GitHub Actions)
 [triggers]
-crons = ["* * * * *"]
+crons = ["*/10 * * * *"]
 
-# Nombre de sources traitées par minute (baisse à 3 si des erreurs de limite apparaissent)
 [vars]
+# "github" : indexation par GitHub Actions (forfait Workers gratuit). Mettre "worker" avec le forfait Workers Paid.
+INDEXER = "github"
+# Dépôt où tourne le workflow (pour le lancer dès qu'une source est installée, avec le secret GH_TOKEN)
+GH_REPO = "exodusys/BusDirect"
 BATCH = "10"
 
 # Fichiers GTFS, index et configuration

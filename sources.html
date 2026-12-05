@@ -667,7 +667,7 @@ async function loadInst(){
     let r; try{r=await fetch(w+'/feeds',{cache:'no-store'})}catch(e){throw new Error('le Worker ne répond pas (réseau ou limite Cloudflare dépassée). Réessaie dans un instant.')}
     const txt=await r.text(); let j;
     try{j=JSON.parse(txt);if(j.error&&!j.feeds)throw new Error(j.error)}catch(e){if(j?.error)throw e;throw new Error(/hello world/i.test(txt)?'le Worker n’est pas encore déployé (il répond « Hello world »)':'réponse inattendue du Worker')}
-    inst=j.feeds||[];
+    inst=j.feeds||[]; window.INDEXER=j.indexer||'worker';
     const lr=j.lastRun, wait=inst.filter(f=>f.kind==='static'&&(f.queued||!f.stat)).length, err=inst.filter(f=>/^erreur/.test(f.stat?.status||'')).length;
     $('iSum').textContent=inst.length+' source(s) installée(s) · '+(wait?wait+' en attente (≈ '+Math.max(1,Math.ceil(wait/10))+' min) · ':'')+(err?err+' en erreur · ':'')+'dernier traitement : '+fmtDate(lr?.at);
     renderInst();
@@ -677,8 +677,8 @@ async function loadInst(){
     if(tot){
       $('progOk').style.width=(ok/tot*100)+'%';$('progErr').style.width=(er/tot*100)+'%';
       const left=tot-ok-er;
-      $('progTxt').textContent=Math.round((ok+er)/tot*100)+' % · '+ok+' indexée(s)'+(er?' · '+er+' en erreur':'')+' sur '+tot+(left?' · encore '+left+' (≈ '+Math.max(1,Math.ceil(left/10))+' min)':' · terminé ✅');
-      $('progNow').textContent=run.length?'En cours : '+run.map(f=>f.name+' — '+(f.stat.step||'')+' '+(f.stat.pct||0)+' %').join(' · '):(left?'En attente du prochain passage du Worker (chaque minute)…':'');
+      $('progTxt').textContent=Math.round((ok+er)/tot*100)+' % · '+ok+' indexée(s)'+(er?' · '+er+' en erreur':'')+' sur '+tot+(left?' · encore '+left+(window.INDEXER==='github'?' (GitHub Actions, au plus tard dans l’heure)':' (≈ '+Math.max(1,Math.ceil(left/10))+' min)'):' · terminé ✅');
+      $('progNow').textContent=run.length?'En cours : '+run.map(f=>f.name+' — '+(f.stat.step||'')+' '+(f.stat.pct||0)+' %').join(' · '):(left?(window.INDEXER==='github'?'En attente de GitHub Actions : lance le workflow « BusDirect – indexation GTFS » pour démarrer tout de suite.':'En attente du prochain passage du Worker (chaque minute)…'):'');
     }
     // Rafraîchit tant qu'une source n'a pas fini d'être traitée
     if(wait||inst.some(f=>f.stat?.running))iTimer=setTimeout(loadInst,15000);
@@ -688,7 +688,7 @@ function statusOf(f){
   if(f.kind==='rt')return ['st-ok','Flux temps réel relayé en direct'];
   if(f.stat?.running&&Date.now()-new Date(f.stat.startedAt)>5*60e3)return ['st-err','Interrompue pendant « '+(f.stat.step||'')+' » (limite Cloudflare probable) — nouvel essai automatique'];
   if(f.stat?.running)return ['st-wait','⏳ '+(f.stat.step||'En cours')+' ('+(f.stat.pct||0)+' %)'];
-  if(f.queued||!f.stat)return ['st-wait','En file d’attente (environ 10 sources traitées par minute)…'];
+  if(f.queued||!f.stat)return ['st-wait',window.INDEXER==='github'?'En file d’attente (indexation par GitHub Actions)…':'En file d’attente (environ 10 sources traitées par minute)…'];
   if(/^erreur/.test(f.stat.status))return ['st-err',f.stat.status];
   const n=f.stat.stops!=null?' · '+f.stat.stops+' arrêts, '+f.stat.trips+' courses':'';
   return ['st-ok',f.stat.status+n];
