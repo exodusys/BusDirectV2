@@ -1,0 +1,78 @@
+// Tracés des lignes qui suivent la route (bus) ou les voies (trains, trams) quand le GTFS n'a pas de shapes.txt.
+// Serveurs OSRM locaux dans GitHub Actions, construits à partir d'OpenStreetMap (© contributeurs OpenStreetMap, ODbL).
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { GEOFABRIK } from './geo.mjs';
+
+const up = new Map(); let nextPort = 5100;
+export function routerFor(cc, pbf) {
+  if (up.has(cc)) return up.get(cc);
+  const p = (async () => {
+    if (!GEOFABRIK[cc]) return null;
+    const pc = nextPort++, pr = nextPort++;
+    const ok = await new Promise((res) => {
+      const ch = spawn('bash', [fileURLToPath(new URL('./osrm.sh', import.meta.url)), cc, GEOFABRIK[cc], String(pc), String(pr), pbf || ''], { stdio: 'inherit' });
+      ch.on('exit', (c) => res(c === 0)); ch.on('error', () => res(false));
+    });
+    if (!ok) { console.error(`OSRM ${cc} : préparation impossible, tracés en ligne droite`); return null; }
+    return { car: `http://127.0.0.1:${pc}`, rail: `http://127.0.0.1:${pr}` };
+  })();
+  up.set(cc, p); return p;
+}
+// pts : [[lon, lat], ...] → { coords: [[lon, lat], ...], dist (m) } ou null
+export async function routeLine(base, pts) {
+  const url = `${base}/route/v1/driving/${pts.map((p) => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(';')}?overview=full&geometries=geojson&continue_straight=false`;
+  const r = await fetch(url).catch(() => null); if (!r || !r.ok) return null;
+  const j = await r.json().catch(() => null); if (!j || j.code !== 'Ok' || !j.routes?.[0]) return null;
+  return { coords: j.routes[0].geometry.coordinates, dist: j.routes[0].distance };
+}
+
+// Clé d'un tronçon (identique dans l'app, api.js) : type + coordonnées des deux arrêts à 5 décimales
+export const segKey = (kind, a, b) => kind + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5);
+export const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
+const isBus = (t) => t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900);
+const isRail = (t) => t === 0 || t === 1 || t === 2 || t === 5 || t === 7 || t === 12 || (t >= 100 && t < 200) || (t >= 400 && t < 500) || (t >= 900 && t < 1000) || t === 1400;
+export const kindOf = (t) => (isBus(t) ? 'c' : isRail(t) ? 'r' : null);
+function enc5(coords) { let out = '', pl = 0, pn = 0;
+  const e = (v) => { v = v < 0 ? ~(v << 1) : v << 1; let s = ''; while (v >= 0x20) { s += String.fromCharCode((0x20 | (v & 0x1f)) + 63); v >>= 5; } return s + String.fromCharCode(v + 63); };
+  for (const [lo, la] of coords) { const a = Math.round(la * 1e5), b = Math.round(lo * 1e5); out += e(a - pl) + e(b - pn); pl = a; pn = b; } return out; }
+function simplify(p, tol) { if (p.length < 3) return p; const keep = new Uint8Array(p.length); keep[0] = keep[p.length - 1] = 1; const st = [[0, p.length - 1]];
+  while (st.length) { const [a, b] = st.pop(); let md = 0, mi = -1; const [ax, ay] = p[a], [bx, by] = p[b], dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+    for (let i = a + 1; i < b; i++) { const [x, y] = p[i]; let t = L ? ((x - ax) * dx + (y - ay) * dy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t; const ex = ax + t * dx - x, ey = ay + t * dy - y, d = ex * ex + ey * ey; if (d > md) { md = d; mi = i; } }
+    if (mi > 0 && md > tol * tol) { keep[mi] = 1; st.push([a, mi], [mi, b]); } }
+  return p.filter((_, i) => keep[i]); }
+const hav = (a, b) => { const r = Math.PI / 180, x = (b[0] - a[0]) * r * Math.cos(((a[1] + b[1]) / 2) * r), y = (b[1] - a[1]) * r; return Math.sqrt(x * x + y * y) * 6371e3; };
+
+// Tracés de toutes les sources GTFS installées du pays → geo/<CC>/sh/<xx>.json (256 paquets, compartiment public)
+export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
+  const segs = new Map(); // clé → [kind, a, b]
+  for (const f of feeds) {
+    const mo = await B.get(`idx/${f.id}/meta.json`); if (!mo) continue;
+    const meta = await mo.json(), hb = meta.h?.b || {};
+    const names = Object.keys(hb); let n = 0;
+    for (const name of names) {
+      const o = await B.get(`idx/${f.id}/o/${hb[name]}.json`); if (!o) continue;
+      const pk = await o.json();
+      for (const t of pk.t) { if (t[5] >= 0 && meta.shapes) continue; // la source a déjà un vrai tracé
+        const k = kindOf((pk.r[t[1]] || [])[2]); if (!k) continue;
+        const st = t[4];
+        for (let j = 0; j + 1 < st.length; j++) { const A = pk.s[st[j][0]], Z = pk.s[st[j + 1][0]]; if (!A || !Z) continue;
+          const a = [A[3], A[2]], b = [Z[3], Z[2]], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b]); } }
+      if (++n % 20 === 0) prog(5 + (n / names.length) * 20, `tracés : lecture des courses ${f.name || f.id} (${n}/${names.length})`);
+    }
+  }
+  if (!segs.size) return { segs: 0 };
+  prog(25, `tracés : préparation des cartes routières et ferroviaires`);
+  const srv = await routerFor(cc, pbf); if (!srv) throw new Error('OSRM indisponible');
+  const packs = Array.from({ length: 256 }, () => ({})), list = [...segs.entries()]; let i = 0, done = 0, ok = 0, lastP = 0;
+  const work = async () => { while (i < list.length) { const [key, [k, a, b]] = list[i++];
+    const r = await routeLine(k === 'c' ? srv.car : srv.rail, [a, b]).catch(() => null);
+    if (r && r.coords.length > 1 && r.dist < hav(a, b) * 2.5 + 800) { const h = fnv(key); packs[h & 255][h.toString(36)] = enc5(simplify(r.coords, 0.00003)); ok++; }
+    if (++done - lastP >= 2000) { lastP = done; prog(30 + (done / list.length) * 60, `tracés : ${done.toLocaleString('fr-CH')}/${list.length.toLocaleString('fr-CH')} tronçons`); } } };
+  await Promise.all(Array.from({ length: 24 }, work));
+  let bytes = 0;
+  for (let x = 0; x < 256; x++) { const body = JSON.stringify(packs[x]); bytes += body.length;
+    await B.put(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`, body, { httpMetadata: { contentType: 'application/json', cacheControl: 'public, max-age=86400' } }); }
+  console.log(`${cc} : ${ok}/${list.length} tronçons tracés (OSRM)`);
+  return { segs: ok, bytes };
+}

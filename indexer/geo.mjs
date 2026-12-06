@@ -46,7 +46,7 @@ async function download(url, file) {
 const lines = (cmd, args) => { const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'inherit'] }); return createInterface({ input: p.stdout, crlfDelay: Infinity }); };
 
 // ---------- Collecte ----------
-export const GEO_TYPES = ['places', 'addr', 'poi', 'stops', 'colors'], GEO_DEFAULT = ['places', 'addr', 'poi', 'colors'];
+export const GEO_TYPES = ['places', 'addr', 'poi', 'stops', 'colors', 'shapes'], GEO_DEFAULT = ['places', 'addr', 'poi', 'colors'];
 let TYPES = new Set(GEO_DEFAULT); // données choisies pour le pays en cours
 const streets = new Map(); // « rue|localité » → { n, z, c, h: [[numéro, lat, lon]] }
 const places = new Map();  // « nom|lat≈|lon≈ » → [nom, détail, lat, lon, poids]
@@ -213,9 +213,17 @@ export async function main(B) {
       else await osm(cc, true);
       let colors = 0;
       if (TYPES.has('colors')) colors = await osmColors(cc); else await B.delete([`geo/${cc}/colors.json`]).catch(() => {});
+      let shapes = null;
+      if (TYPES.has('shapes')) { // tracés des lignes qui suivent la route / les voies (OSRM)
+        await status(`${cc} : tracés des lignes`, cc);
+        const { buildShapes } = await import('./osrm.mjs');
+        const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
+        try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); }
+        catch (e) { console.error(`${cc} tracés : ${e.message}`); st.errors[cc] = 'tracés : ' + e.message; }
+      } else { const ks = []; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); }
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
       PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
-      index.countries[cc] = { ...(await writeCountry(B, cc)), colors, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
+      index.countries[cc] = { ...(await writeCountry(B, cc)), colors, shapes: shapes?.segs || 0, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
       await B.put('geo/index.json', JSON.stringify(index));
       st.done.push(cc); st.cpct = 100;
     } catch (e) { console.error(`${cc} : ${e.message}`); st.errors[cc] = e.message; streets.clear(); places.clear(); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); }
