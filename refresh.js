@@ -120,7 +120,9 @@ async function refreshInner(env, f, force) {
 // Traitement par petits lots : quelques sources par exécution (limites de Cloudflare).
 // Le cron relance un lot chaque minute jusqu'à ce que tout soit à jour.
 // Taille du lot réglable avec la variable BATCH (wrangler.toml), 10 par défaut.
-const MAX_AGE = 20 * 3600e3, MAX_RUN_MS = 50e3;
+const MAX_RUN_MS = 50e3;
+// Fréquence de mise à jour automatique choisie dans sources.html (heures ; 0 = jamais). Défaut : chaque jour.
+export async function getSettings(env) { return { updateHours: 24, ...JSON.parse((await env.CFG.get('settings')) || '{}') }; }
 export async function runBatch(env, opt = {}) {
   const BATCH = opt.batch || +env.BATCH || 10, t0 = Date.now(), MAX_MS = opt.maxMs || MAX_RUN_MS;
   // Verrou : évite que deux exécutions traitent les mêmes sources en même temps
@@ -130,11 +132,12 @@ export async function runBatch(env, opt = {}) {
   const feeds = (await getConfig(env)).filter((f) => f.kind === 'static');
   const st = await getStatus(env), pending = JSON.parse((await env.CFG.get('pending')) || '[]');
   const now = Date.now(), byId = new Map(feeds.map((f) => [f.id, f]));
+  const hrs = +(await getSettings(env)).updateHours || 0, MAX_AGE = hrs > 0 ? (hrs - 0.5) * 3600e3 : 0; // ½ h de marge (passage horaire)
   const todo = [...new Set([...pending.filter((id) => byId.has(id)),
     ...feeds.filter((f) => !st[f.id]).map((f) => f.id),
     ...feeds.filter((f) => st[f.id] && !st[f.id].running && st[f.id].fmt !== INDEX_FMT && !/^erreur/.test(st[f.id].status || '')).map((f) => f.id), // ancien format d'index
     ...feeds.filter((f) => st[f.id]?.running && (st[f.id].beat ? now - +new Date(st[f.id].beat) > 10 * 60e3 : now - +new Date(st[f.id].startedAt) > 60 * 60e3)).map((f) => f.id), // interrompues (plus de nouvelles depuis 10 min)
-    ...feeds.filter((f) => st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
+    ...feeds.filter((f) => MAX_AGE > 0 && st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
   const lot = todo.slice(0, BATCH), res = [];
   const done = [], PAR = opt.parallel || 1; let next = 0; // plusieurs sources à la fois sur GitHub
   const lane = async () => {

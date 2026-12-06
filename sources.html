@@ -103,6 +103,8 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <button class="pri" id="iAll">Tout mettre à jour</button>
       <button id="iStop" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter</button>
       <button id="iPurge" title="Supprimer tous les fichiers .json de R2" style="border-color:#ef4444;color:#ef4444">🗑️ .json</button>
+      <label class="meta" style="display:flex;align-items:center;gap:6px">🔄 Mise à jour auto
+        <select id="iFreq"><option value="1">toutes les heures</option><option value="3">toutes les 3 h</option><option value="6">toutes les 6 h</option><option value="12">toutes les 12 h</option><option value="24">chaque jour</option><option value="72">tous les 3 jours</option><option value="168">chaque semaine</option><option value="720">chaque mois</option><option value="0">jamais (manuel)</option></select></label>
       <input id="iq" placeholder="Filtrer les sources installées…" style="flex:1;min-width:120px">
     </div>
     <div id="stor" class="card" style="display:block"><b>Stockage Cloudflare R2</b><div class="meta">Calcul…</div></div>
@@ -897,7 +899,7 @@ async function loadGithub(){
   }catch(e){el.textContent=''}
 }
 async function loadInst(){
-  clearTimeout(iTimer);loadStorage();loadGithub();
+  clearTimeout(iTimer);loadStorage();loadGithub();loadFreq();
   const w=LS('wurl'); if(!w){$('iList').innerHTML='<p class="meta">Renseigne l’URL du Worker dans les réglages (onglet Catalogues).</p>';return}
   try{
     let r; try{r=await fetch(w+'/feeds',{cache:'no-store'})}catch(e){throw new Error('le Worker ne répond pas (réseau ou limite Cloudflare dépassée). Réessaie dans un instant.')}
@@ -1055,6 +1057,12 @@ $('iPurge').onclick=async()=>{
     }
   }catch(e){log('Erreur : '+e.message)}
   loadInst();
+};
+async function loadFreq(){try{const j=await (await fetch(LS('wurl')+'/settings',{cache:'no-store'})).json();if(j.updateHours!=null)$('iFreq').value=String(j.updateHours)}catch(e){}}
+$('iFreq').onchange=async()=>{
+  const h=+$('iFreq').value;
+  try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({updateHours:h})});const j=await r.json().catch(()=>({}));
+    log(r.ok?'🔄 Mise à jour automatique : '+$('iFreq').selectedOptions[0].text+(h?'. Une source n’est retéléchargée que si son fichier a changé.':'. Utilise « Tout mettre à jour » ou « Mettre à jour » sur une source.'):'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)}
 };
 $('iRefresh').onclick=loadInst;$('iq').oninput=renderInst;
 $('iAll').onclick=async()=>{

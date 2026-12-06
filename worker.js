@@ -1,6 +1,6 @@
 import { handleApi } from './api.js';
 import { withAuth } from './auth.js';
-import { purgeJson, withCfg, getConfig, getStatus, setStatus, refreshOne, runBatch, emptyTrash, queue, deleteFeeds } from './refresh.js';
+import { getSettings, purgeJson, withCfg, getConfig, getStatus, setStatus, refreshOne, runBatch, emptyTrash, queue, deleteFeeds } from './refresh.js';
 
 // Cloudflare Worker : stocke les GTFS sélectionnés dans R2 et les met à jour par cron.
 // Binding : R2 "BUCKET" (config, GTFS, index). Secret ADMIN_TOKEN facultatif.
@@ -143,6 +143,18 @@ const H = {
     }
 
     // Suppression de tous les fichiers .json de R2 (index), par paquets pour rester dans les limites
+    // Réglages (fréquence de mise à jour automatique)
+    if (p === '/settings') {
+      if (req.method === 'GET') return json(await getSettings(env), 200, { 'Cache-Control': 'no-store' });
+      if (req.method === 'PUT') {
+        if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+        const b = await req.json().catch(() => ({})), h = +b.updateHours;
+        if (!(h >= 0 && h <= 24 * 90)) return json({ error: 'fréquence invalide' }, 400);
+        const cur = await getSettings(env); cur.updateHours = h;
+        await env.CFG.put('settings', JSON.stringify(cur));
+        return json({ ok: true, ...cur });
+      }
+    }
     if (p === '/storage/purge-json' && req.method === 'POST') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       if (viaGithub(env)) {
