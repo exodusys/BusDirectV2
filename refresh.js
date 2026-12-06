@@ -1,6 +1,6 @@
 export const INDEX_FMT = 3; // format de l'index (changer ce nombre provoque une réindexation)
 // Logique de téléchargement / indexation, partagée par le Worker et par GitHub Actions.
-import { buildIndex } from './gtfs.js';
+import { buildSearch, buildIndex } from './gtfs.js';
 import { withAuth } from './auth.js';
 
 // Configuration rangée dans R2 (aucun espace KV à créer)
@@ -55,8 +55,13 @@ export async function refreshOne(env, f, force = false) {
   }
   // Index purgé (🗑️ .json) pendant le traitement : à refaire
   if (+((await env.CFG.get('purged_at')) || 0) > t0) { await setStatus(env, f.id, null); await queue(env, [f.id]); return { id: f.id, status: 'à refaire (index purgé pendant le traitement)' }; }
+  // Fichier de recherche des arrêts (manquant sur les index faits avant cette version)
+  let search = st0?.search;
+  if (!/^erreur/.test(res.status || '') && (res.stops != null || !search || !(await env.BUCKET.head('idx/' + f.id + '/search.json')))) {
+    try { search = await buildSearch(env.BUCKET, f); } catch (e) { console.log('Recherche ' + f.id + ' : ' + e.message); }
+  }
   const m = JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}');
-  await setStatus(env, f.id, { ...res, at: new Date().toISOString(), updated: m.updated || null, running: false, pct: 100, fmt: res.stops != null ? INDEX_FMT : st0?.fmt });
+  await setStatus(env, f.id, { ...res, search, at: new Date().toISOString(), updated: m.updated || null, running: false, pct: 100, fmt: res.stops != null ? INDEX_FMT : st0?.fmt });
   return res;
 }
 // Progression visible dans « Installées » pendant le traitement
@@ -136,6 +141,7 @@ export async function runBatch(env, opt = {}) {
   const todo = [...new Set([...pending.filter((id) => byId.has(id)),
     ...feeds.filter((f) => !st[f.id]).map((f) => f.id),
     ...feeds.filter((f) => st[f.id] && !st[f.id].running && st[f.id].fmt !== INDEX_FMT && !/^erreur/.test(st[f.id].status || '')).map((f) => f.id), // ancien format d'index
+    ...feeds.filter((f) => st[f.id] && !st[f.id].running && st[f.id].fmt === INDEX_FMT && st[f.id].search == null && !/^erreur/.test(st[f.id].status || '')).map((f) => f.id), // fichier de recherche des arrêts à créer
     ...feeds.filter((f) => st[f.id]?.running && (st[f.id].beat ? now - +new Date(st[f.id].beat) > 10 * 60e3 : now - +new Date(st[f.id].startedAt) > 60 * 60e3)).map((f) => f.id), // interrompues (plus de nouvelles depuis 10 min)
     ...feeds.filter((f) => MAX_AGE > 0 && st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
   const lot = todo.slice(0, BATCH), res = [];

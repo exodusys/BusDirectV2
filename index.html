@@ -345,7 +345,44 @@ async function geocodeOSM(text){
       category:x.type, areas:[{name:a.city||a.town||a.village||a.municipality||a.suburb||'',default:true}]};
   });
 }
-async function geocode(text){ return geocodeOSM(text) }
+/* Recherche des arrêts dans les fichiers GTFS installés : fichiers légers préparés par GitHub Actions,
+   téléchargés une fois puis gardés par le navigateur ; la recherche se fait dans le téléphone. */
+const snrm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
+let gtfsIdx=null, gtfsIdxP=null;
+function loadStopIdx(){
+  if(gtfsIdx) return Promise.resolve(gtfsIdx);
+  return gtfsIdxP||=(async()=>{
+    const list=await (await fetch(CF_WORKER+'/search')).json();
+    const files=await Promise.all(list.map(x=>fetch(CF_WORKER+'/search/'+encodeURIComponent(x.id)+'.json').then(r=>r.ok?r.json():null).catch(()=>null)));
+    const out=[];
+    for(const F of files) if(F) for(const [name,lat,lon,g,k] of F.s) out.push({name,lat,lon,id:F.f+'|'+g+'|'+k,key:snrm(name),c:F.c});
+    gtfsIdx=out; return out;
+  })().catch(e=>{gtfsIdxP=null;throw e});
+}
+loadStopIdx().catch(()=>{}); // préchargement en arrière-plan
+async function geocodeGTFS(text){
+  const idx=await loadStopIdx(), q=snrm(text); if(!q) return [];
+  const toks=q.split(' '), res=[];
+  for(const x of idx){
+    const words=' '+x.key;
+    if(!toks.every(t=>words.includes(' '+t))) continue; // chaque mot tapé doit commencer un mot du nom
+    let sc=x.key===q?0:x.key.startsWith(q)?1:2;
+    if(pos) sc+=Math.min(3,Math.hypot(x.lat-pos.lat,(x.lon-pos.lon)*0.7)*2); // les arrêts proches d'abord
+    res.push([sc+x.key.length/200,x]);
+  }
+  res.sort((a,b)=>a[0]-b[0]);
+  // Un même arrêt présent dans plusieurs fichiers GTFS : une seule ligne
+  const seen=[], out=[];
+  for(const [,x] of res){ if(seen.some(y=>y.key===x.key&&Math.abs(y.lat-x.lat)<0.004&&Math.abs(y.lon-x.lon)<0.006)) continue; seen.push(x);
+    out.push({type:'STOP',id:x.id,name:x.name,lat:x.lat,lon:x.lon,zip:'',category:'stop',areas:[{name:'',default:true}]}); if(out.length>=12) break; }
+  return out;
+}
+async function geocode(text){
+  let stops=[]; try{ stops=await geocodeGTFS(text) }catch(e){}
+  // Adresses et lieux : OpenStreetMap, seulement si les arrêts ne suffisent pas (moins d'appels à Nominatim)
+  let osm=[]; if(stops.length<5){ try{ osm=(await geocodeOSM(text)).filter(x=>x.type!=='STOP'||!stops.length) }catch(e){ if(!stops.length) throw e } }
+  return [...stops,...osm];
+}
 let planVersion=(()=>{try{return localStorage.getItem('bd_planv')}catch{return null}})();
 const placeOf=p=>p.type==='STOP'&&p.id?p.id:`${p.lat},${p.lon}`;
 /* Départ depuis une dalle : comme « Ma position », on part des coordonnées de la dalle pour que le trajet inclue la marche jusqu'à l'arrêt de départ. */

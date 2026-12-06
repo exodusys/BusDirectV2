@@ -85,6 +85,19 @@ const H = {
       return json({ indexer: viaGithub(env) ? 'github' : 'worker', rtPoll: rtState._ || null, feeds: out, lastRun: JSON.parse((await env.CFG.get('lastRun')) || 'null') });
     }
 
+    // Recherche des arrêts : liste des fichiers, puis chaque fichier lu tel quel depuis R2 (aucun calcul)
+    if (p === '/search') {
+      const [cfg, st] = await Promise.all([getConfig(env), getStatus(env)]);
+      const list = cfg.filter((f) => f.kind === 'static' && st[f.id]?.search).map((f) => ({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at }));
+      return json(list, 200, { 'Cache-Control': 'public, max-age=300' });
+    }
+    if (p.startsWith('/search/')) {
+      const id = decodeURIComponent(p.slice(8)).replace(/\.json$/, '');
+      const obj = await env.BUCKET.get('idx/' + id + '/search.json');
+      if (!obj) return json({ error: 'introuvable' }, 404);
+      return new Response(obj.body, { headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600', ETag: obj.httpEtag } });
+    }
+
     // GTFS statique depuis R2
     if (p.startsWith('/gtfs/')) {
       const obj = await env.BUCKET.get(p.slice(1));

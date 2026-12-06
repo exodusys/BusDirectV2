@@ -282,3 +282,24 @@ async function buildIndexInner(B, f, progress) {
   const modes = [...new Set(routes.map((r) => M(r[2])))];
   return { stops: stops.length, trips: trips.length, stopTimes: N, tiles: Object.keys(tiles).length, modes, agencies: Object.values(agencies).filter(Boolean).slice(0, 10) };
 }
+
+// Fichier de recherche des arrêts (lu directement par l'app, sans calcul dans le Worker) :
+// un arrêt par nom (quais regroupés à moins de ~400 m), avec l'identifiant utilisé par l'API (feed|g|tuile).
+export async function buildSearch(B, f) {
+  const key = 'gtfs/' + f.id + '.zip';
+  const ents = await zipEntries(B, key);
+  if (!ents['stops.txt']) return 0;
+  const groups = new Map(); let g = 0;
+  await rows(await fileStream(B, key, ents['stops.txt']), (r, c) => {
+    const lt = +r[c.stop_lat], ln = +r[c.stop_lon];
+    if ((!lt && !ln) || (r[c.location_type] && r[c.location_type] !== '0')) return; // même filtre que l'index
+    const i = g++, name = (r[c.stop_name] || '').trim(); if (!name) return;
+    const list = groups.get(name) || groups.set(name, []).get(name);
+    const near = list.find((x) => Math.abs(x[1] - lt) < 0.004 && Math.abs(x[2] - ln) < 0.006);
+    if (near) { near[5] = (near[5] || 1) + 1; return; } // quai supplémentaire du même arrêt
+    list.push([name, +lt.toFixed(5), +ln.toFixed(5), i, tileKey(lt, ln, GRID)]);
+  });
+  const s = [...groups.values()].flat().map((x) => x.slice(0, 5));
+  await B.put('idx/' + f.id + '/search.json', JSON.stringify({ f: f.id, c: f.country || '', n: f.name || '', at: new Date().toISOString(), s }), { httpMetadata: { contentType: 'application/json' } });
+  return s.length;
+}
