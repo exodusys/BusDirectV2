@@ -53,7 +53,7 @@ export async function refreshOne(env, f, force = false) {
 const progressOf = (env, f) => async (pct, step) => {
   if (!(await stillInstalled(env, f.id))) throw new Cancelled('source supprimée'); // arrêt immédiat
   const st = await getStatus(env), cur = st[f.id] || {};
-  st[f.id] = { ...cur, running: true, pct, step, at: cur.at || new Date().toISOString(), startedAt: pct <= 5 || !cur.running ? new Date().toISOString() : cur.startedAt };
+  st[f.id] = { ...cur, running: true, pct, step, at: cur.at || new Date().toISOString(), startedAt: pct <= 5 || !cur.running ? new Date().toISOString() : cur.startedAt, beat: new Date().toISOString(), by: env.INDEXER_RUN || 'worker' };
   await env.CFG.put('status', JSON.stringify(st));
 };
 async function refreshInner(env, f, force) {
@@ -119,7 +119,7 @@ export async function runBatch(env, opt = {}) {
   const now = Date.now(), byId = new Map(feeds.map((f) => [f.id, f]));
   const todo = [...new Set([...pending.filter((id) => byId.has(id)),
     ...feeds.filter((f) => !st[f.id]).map((f) => f.id),
-    ...feeds.filter((f) => st[f.id]?.running && now - +new Date(st[f.id].startedAt) > 5 * 60e3).map((f) => f.id), // interrompues
+    ...feeds.filter((f) => st[f.id]?.running && now - +new Date(st[f.id].beat || st[f.id].startedAt) > 10 * 60e3).map((f) => f.id), // interrompues (plus de nouvelles depuis 10 min)
     ...feeds.filter((f) => st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
   const lot = todo.slice(0, BATCH), res = [];
   const done = [];

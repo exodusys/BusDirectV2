@@ -154,15 +154,25 @@ export async function buildIndex(B, f, progress = async () => {}) {
 
   await progress(75, 'Écriture de l’index');
   const v = Date.now().toString(36), pre = `idx/${f.id}/${v}/`;
-  let n = 0; const total = Object.keys(tiles).length + Math.ceil(trips.length / BUCKET_SIZE);
-  const tick = async () => { if (++n % 50 === 0) await progress(75 + Math.round((n / total) * 24), 'Écriture de l’index (' + n + '/' + total + ')'); };
-  for (const [k, t] of Object.entries(tiles)) {
-    for (const arr of Object.values(t)) arr.sort((x, y) => x[0] - y[0]);
-    await B.put(pre + 't/' + k + '.json', JSON.stringify(t)); await tick();
-  }
-  for (let b = 0; b * BUCKET_SIZE < trips.length; b++) {
-    await B.put(pre + 'b/' + b + '.json', JSON.stringify(trips.slice(b * BUCKET_SIZE, (b + 1) * BUCKET_SIZE))); await tick();
-  }
+  const jobs = [];
+  for (const [k, t] of Object.entries(tiles)) jobs.push(() => { for (const arr of Object.values(t)) arr.sort((x, y) => x[0] - y[0]); return B.put(pre + 't/' + k + '.json', JSON.stringify(t)); });
+  for (let b = 0; b * BUCKET_SIZE < trips.length; b++) jobs.push(() => B.put(pre + 'b/' + b + '.json', JSON.stringify(trips.slice(b * BUCKET_SIZE, (b + 1) * BUCKET_SIZE))));
+  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? 16 : 4; // 16 envois simultanés sur GitHub
+  let n = 0, next = 0, stop = false, reporting = false, lastAt = Date.now();
+  // Progression signalée par les envois eux-mêmes (toutes les 3 s au plus) ; une erreur ou une annulation arrête tout
+  const worker = async () => {
+    while (next < total && !stop) {
+      await jobs[next++](); n++;
+      if (!reporting && Date.now() - lastAt > 3000) {
+        reporting = true; lastAt = Date.now();
+        try { await progress(75 + Math.round((n / total) * 24), 'Écriture de l’index (' + n + '/' + total + ')'); }
+        catch (e) { stop = true; throw e; } finally { reporting = false; }
+      }
+    }
+  };
+  const results = await Promise.allSettled([...Array(Math.min(PAR, total || 1))].map(worker));
+  const failed = results.find((x) => x.status === 'rejected');
+  if (failed) throw failed.reason;
   const meta = { fmt: 2, v, tz, country: f.country, agencies, routes, routeIds, cal, cd, svcs, heads, stops, tiles: Object.keys(tiles), trips: trips.length,
     name: f.name, license: f.license, attribution: f.attribution, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
