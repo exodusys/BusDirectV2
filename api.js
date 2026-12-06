@@ -490,12 +490,15 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
   }
   for (let round = 0; round <= maxTransfers && marked.length; round++) {
     // les arrêts les plus prometteurs d'abord (heure d'arrivée + distance restante)
-    marked = [...new Set(marked)].filter((k) => lb(lab.get(k).s, lab.get(k).t) < bestT).sort((a, b) => lb(lab.get(a).s, lab.get(a).t) - lb(lab.get(b).s, lab.get(b).t)).slice(0, 120);
+    marked = [...new Set(marked)].filter((k) => lb(lab.get(k).s, lab.get(k).t) < bestT).sort((a, b) => lb(lab.get(a).s, lab.get(a).t) - lb(lab.get(b).s, lab.get(b).t)).slice(0, 600);
     const trips = new Map(), next = [];
     const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + 60 * 60e3); });
     for (const [mi, key] of marked.entries()) {
       const L = lab.get(key), deps = depLists[mi];
-      for (const x of deps.slice(0, 40)) {
+      // Comme RAPTOR : à chaque arrêt, seule la première course de chaque ligne et direction compte
+      const perRoute = new Set();
+      for (const x of deps) {
+        const rk = L.I.id + '|' + x.e[4] + '|' + x.e[5]; if (perRoute.has(rk)) continue; perRoute.add(rk);
         const tk = L.I.id + '|' + x.e[1] + '|' + x.ymd, cur = trips.get(tk);
         if (!cur || x.e[2] < cur.bp) trips.set(tk, { I: L.I, ti: x.e[1], ymd: x.ymd, bp: x.e[2], from: key });
       }
@@ -515,13 +518,17 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
       }
     }
     // Correspondances à pied (moins de 250 m, même dalle)
-    const nx = [...new Set(next)], nTiles = await pmap(nx, (key) => { const L = lab.get(key); return tile(env, L.I, L.k); });
+    // Correspondances à pied (moins de 250 m, y compris dans la dalle voisine)
+    const nx = [...new Set(next)];
+    const nTiles = await pmap(nx, async (key) => { const L = lab.get(key); return Promise.all(tilesAround(L.I, { lat: L.s[2], lon: L.s[3] }, 250).map(async (k) => [k, await tile(env, L.I, k)])); });
     for (const [ni, key] of nx.entries()) {
-      const L = lab.get(key), T = nTiles[ni]; if (!T) continue;
-      for (const [g2, s2] of Object.entries(T.s)) {
-        const d = km({ lat: L.s[2], lon: L.s[3] }, { lat: s2[2], lon: s2[3] }) * 1000; if (d > 250 || +g2 === L.g) continue;
-        const k2 = L.I.id + '|' + g2, at = L.t + walkSec(d) * 1000, cur = lab.get(k2);
-        if (!cur || at < cur.t) { lab.set(k2, { t: at, I: L.I, g: +g2, k: L.k, s: s2, par: { kind: 'walk', from: key, d } }); next.push(k2); tryDest(k2, at); }
+      const L = lab.get(key);
+      for (const [k, T] of nTiles[ni]) { if (!T) continue;
+        for (const [g2, s2] of Object.entries(T.s)) {
+          const d = km({ lat: L.s[2], lon: L.s[3] }, { lat: s2[2], lon: s2[3] }) * 1000; if (d > 250 || +g2 === L.g) continue;
+          const k2 = L.I.id + '|' + g2, at = L.t + walkSec(d) * 1000, cur = lab.get(k2);
+          if (!cur || at < cur.t) { lab.set(k2, { t: at, I: L.I, g: +g2, k, s: s2, par: { kind: 'walk', from: key, d } }); next.push(k2); tryDest(k2, at); }
+        }
       }
     }
     marked = next;
