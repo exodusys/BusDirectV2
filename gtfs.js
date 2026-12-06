@@ -91,7 +91,18 @@ export const GRID = 10;
 export const tileKey = (lat, lon, grid = 20) => Math.floor(lat * grid) + '_' + Math.floor(lon * grid);
 export const BUCKET_SIZE = 2048;
 
+// Les gros fichiers (> 30 Mo compressés) sont indexés un par un, même si plusieurs sources tournent en parallèle
+let heavyChain = Promise.resolve();
 export async function buildIndex(B, f, progress = async () => {}) {
+  const size = (await B.head('gtfs/' + f.id + '.zip'))?.size || 0;
+  if (size <= 30e6) return buildIndexInner(B, f, progress);
+  const prev = heavyChain; let release; heavyChain = new Promise((ok) => (release = ok));
+  try {
+    await prev; // attend la fin du gros fichier précédent
+    return await buildIndexInner(B, f, progress);
+  } finally { release(); }
+}
+async function buildIndexInner(B, f, progress) {
   const key = 'gtfs/' + f.id + '.zip';
   const ents = await zipEntries(B, key);
   const read = async (n, cb) => { if (ents[n]) await rows(await fileStream(B, key, ents[n]), cb); };
@@ -119,47 +130,92 @@ export async function buildIndex(B, f, progress = async () => {}) {
     stops.push([r[c.stop_id], r[c.stop_name] || '', +lt.toFixed(6), +ln.toFixed(6), r[c.platform_code] || '']);
   });
 
-  const svcs = [], svIdx = {}, heads = [], hIdx = {}, trips = [], tIdx = {};
+  const svcs = [], svIdx = {}, heads = [], hIdx = {}, trips = [], tIdx = new Map();
   const si = (s) => (svIdx[s] ??= svcs.push(s) - 1), hi = (h) => (hIdx[h] ??= heads.push(h) - 1);
   await read('trips.txt', (r, c) => {
     const ri = rIdx[r[c.route_id]]; if (ri == null) return;
-    tIdx[r[c.trip_id]] = trips.length;
-    trips.push([r[c.trip_id], ri, si(r[c.service_id]), hi(r[c.trip_headsign] || ''), []]);
+    tIdx.set(r[c.trip_id], trips.length);
+    trips.push([r[c.trip_id], ri, si(r[c.service_id]), hi(r[c.trip_headsign] || '')]);
   });
 
+  // Horaires d'arrêt rangés dans des tableaux typés (≈ 20 octets par ligne au lieu de ≈ 150) :
+  // indispensable pour les gros flux nationaux (dizaines de millions de lignes)
   await progress(50, 'Lecture des horaires (stop_times)');
+  let cap = 1 << 20, N = 0;
+  let cT = new Int32Array(cap), cS = new Int32Array(cap), cA = new Int32Array(cap), cD = new Int32Array(cap), cQ = new Int32Array(cap);
+  const grow = () => {
+    cap *= 2;
+    const g2 = (x) => { const y = new Int32Array(cap); y.set(x); return y; };
+    cT = g2(cT); cS = g2(cS); cA = g2(cA); cD = g2(cD); cQ = g2(cQ);
+  };
+  let tick = 0;
   await read('stop_times.txt', (r, c) => {
-    const t = tIdx[r[c.trip_id]], s = sIdx[r[c.stop_id]];
+    const t = tIdx.get(r[c.trip_id]), s = sIdx[r[c.stop_id]];
     if (t == null || s == null) return;
+    if (N === cap) grow();
     const a = hms(r[c.arrival_time]), d = hms(r[c.departure_time]);
-    trips[t][4].push([s, a < 0 ? d : a, d < 0 ? a : d, +r[c.stop_sequence]]);
+    cT[N] = t; cS[N] = s; cA[N] = a < 0 ? d : a; cD[N] = d < 0 ? a : d; cQ[N] = +r[c.stop_sequence] || 0; N++;
+    if (++tick % 2000000 === 0) progress(50 + Math.min(20, Math.round(tick / 1e6)), 'Lecture des horaires (' + Math.round(tick / 1e6) + ' M lignes)').catch(() => {});
   });
+  tIdx.clear();
 
-  // Tri, interpolation des heures manquantes, index des départs par dalle géographique
-  const tiles = {};
-  trips.forEach((t, ti) => {
-    const st = t[4].sort((x, y) => x[3] - y[3]);
-    for (let i = 0; i < st.length; i++) if (st[i][2] < 0) {
-      let j = i; while (j < st.length && st[j][2] < 0) j++;
-      const a = st[i - 1], b = st[j];
-      for (let k = i; k < j; k++) {
-        const v = a && b ? Math.round(a[2] + ((b[1] - a[2]) * (k - i + 1)) / (j - i + 1)) : (a ? a[2] : b ? b[1] : 0);
-        st[k][1] = st[k][2] = v;
+  // Regroupement par course (tri par comptage) puis tri par stop_sequence à l'intérieur de chaque course
+  await progress(70, 'Tri des horaires');
+  const nT = trips.length, start = new Int32Array(nT + 1);
+  for (let i = 0; i < N; i++) start[cT[i] + 1]++;
+  for (let t = 0; t < nT; t++) start[t + 1] += start[t];
+  const ord = new Int32Array(N), fill = start.slice(0, nT);
+  for (let i = 0; i < N; i++) ord[fill[cT[i]]++] = i;
+  for (let t = 0; t < nT; t++) {
+    const s0 = start[t], s1 = start[t + 1];
+    if (s1 - s0 > 1) ord.subarray(s0, s1).sort((x, y) => cQ[x] - cQ[y]);
+    // Interpolation des heures manquantes (arrêts sans heure)
+    for (let k = s0; k < s1; k++) if (cD[ord[k]] < 0) {
+      let j = k; while (j < s1 && cD[ord[j]] < 0) j++;
+      const pa = k > s0 ? ord[k - 1] : -1, pb = j < s1 ? ord[j] : -1;
+      for (let m = k; m < j; m++) {
+        const v = pa >= 0 && pb >= 0 ? Math.round(cD[pa] + ((cA[pb] - cD[pa]) * (m - k + 1)) / (j - k + 1)) : pa >= 0 ? cD[pa] : pb >= 0 ? cA[pb] : 0;
+        cA[ord[m]] = cD[ord[m]] = v;
       }
-      i = j;
+      k = j;
     }
-    for (let p = 0; p < st.length; p++) { // dernier arrêt inclus (marqué), utile pour les arrivées
-      const s = stops[st[p][0]], k = tileKey(s[2], s[3], GRID), last = p === st.length - 1;
-      ((tiles[k] ||= {})[st[p][0]] ||= []).push([last ? st[p][1] : st[p][2], ti, p, t[2], t[1], t[3], last ? 1 : 0]);
-    }
-  });
+  }
+
+  // Dalles géographiques : chaque horaire d'arrêt va dans la dalle de son arrêt
+  const tileIds = {}, tileKeys = [], stopTile = new Int32Array(stops.length);
+  stops.forEach((s, i) => { const k = tileKey(s[2], s[3], GRID); stopTile[i] = tileIds[k] ??= tileKeys.push(k) - 1; });
+  const nTiles = tileKeys.length, tStart = new Int32Array(nTiles + 1);
+  for (let k = 0; k < N; k++) tStart[stopTile[cS[ord[k]]] + 1]++;
+  for (let x = 0; x < nTiles; x++) tStart[x + 1] += tStart[x];
+  const tItems = new Int32Array(N), tFill = tStart.slice(0, nTiles); // positions dans « ord »
+  for (let k = 0; k < N; k++) tItems[tFill[stopTile[cS[ord[k]]]]++] = k;
+  const tripOf = new Int32Array(N); // course de chaque position de « ord »
+  for (let t = 0; t < nT; t++) tripOf.fill(t, start[t], start[t + 1]);
 
   await progress(75, 'Écriture de l’index');
   const v = Date.now().toString(36), pre = `idx/${f.id}/${v}/`;
+  // Les fichiers sont construits au moment de l'envoi : la mémoire reste faible
   const jobs = [];
-  for (const [k, t] of Object.entries(tiles)) jobs.push(() => { for (const arr of Object.values(t)) arr.sort((x, y) => x[0] - y[0]); return B.put(pre + 't/' + k + '.json', JSON.stringify(t)); });
-  for (let b = 0; b * BUCKET_SIZE < trips.length; b++) jobs.push(() => B.put(pre + 'b/' + b + '.json', JSON.stringify(trips.slice(b * BUCKET_SIZE, (b + 1) * BUCKET_SIZE))));
-  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? 32 : 4; // 32 envois simultanés sur GitHub
+  for (let x = 0; x < nTiles; x++) jobs.push(() => {
+    const t = {};
+    for (let q = tStart[x]; q < tStart[x + 1]; q++) {
+      const k = tItems[q], i = ord[k], ti = tripOf[k], p = k - start[ti], last = k === start[ti + 1] - 1, tr = trips[ti];
+      (t[cS[i]] ||= []).push([last ? cA[i] : cD[i], ti, p, tr[2], tr[1], tr[3], last ? 1 : 0]);
+    }
+    for (const arr of Object.values(t)) arr.sort((y, z) => y[0] - z[0]);
+    return B.put(pre + 't/' + tileKeys[x] + '.json', JSON.stringify(t));
+  });
+  for (let b = 0; b * BUCKET_SIZE < nT; b++) jobs.push(() => {
+    const out = [];
+    for (let t = b * BUCKET_SIZE; t < Math.min(nT, (b + 1) * BUCKET_SIZE); t++) {
+      const st = [];
+      for (let k = start[t]; k < start[t + 1]; k++) { const i = ord[k]; st.push([cS[i], cA[i], cD[i], cQ[i]]); }
+      out.push([...trips[t], st]);
+    }
+    return B.put(pre + 'b/' + b + '.json', JSON.stringify(out));
+  });
+  const tiles = Object.fromEntries(tileKeys.map((k, x) => [k, tStart[x + 1] > tStart[x]]).filter((e) => e[1]));
+  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? 8 : 4; // envois simultanés (8 sur GitHub : chaque dalle est construite en mémoire)
   let n = 0, next = 0, stop = false, reporting = false, lastAt = Date.now();
   // Progression signalée par les envois eux-mêmes (toutes les 3 s au plus) ; une erreur ou une annulation arrête tout
   const worker = async () => {
@@ -194,5 +250,5 @@ export async function buildIndex(B, f, progress = async () => {}) {
   // Modes réellement présents (route_type) et réseaux (agences)
   const M = (t) => (t === 0 || t === 1 || (t >= 400 && t < 500) || (t >= 900 && t < 1000) ? 'tram' : t === 2 || t === 7 || t === 12 || (t >= 100 && t < 200) || t === 1400 ? 'train' : t === 4 || (t >= 1000 && t < 1300) ? 'bateau' : t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'bus' : 'autre');
   const modes = [...new Set(routes.map((r) => M(r[2])))];
-  return { stops: stops.length, trips: trips.length, tiles: Object.keys(tiles).length, modes, agencies: Object.values(agencies).filter(Boolean).slice(0, 10) };
+  return { stops: stops.length, trips: trips.length, stopTimes: N, tiles: Object.keys(tiles).length, modes, agencies: Object.values(agencies).filter(Boolean).slice(0, 10) };
 }
