@@ -82,8 +82,27 @@ async function realtime(env, cc) {
       if (r.ok) Object.assign(all, decodeTripUpdates(new Uint8Array(await r.arrayBuffer())));
     } catch {}
   }));
+  // Index de secours : arrêt + heure prévue → course temps réel (si les identifiants de courses diffèrent entre l'horaire et le flux)
+  const byKey = new Map();
+  for (const u of Object.values(all)) for (const x of u.stu || []) {
+    const e = x.dep || x.arr; if (!e || !e.time || !x.stopId) continue;
+    const sched = e.time - (e.delay || 0); byKey.set(stopBase(x.stopId) + '@' + sched, u);
+  }
+  Object.defineProperty(all, '_byKey', { value: byKey, enumerable: false });
   mem.rt.set(cc || '', { at: Date.now(), data: all });
   return all;
+}
+// Identifiant d'arrêt sans quai : « 8587387:0:A » → « 8587387 », « ch:1:sloid:7387:1 » → « ch:1:sloid:7387 »
+const stopBase = (id) => { id = String(id || ''); const m = /^(\d{7})/.exec(id); if (m) return m[1]; const s = /^(ch:1:sloid:\d+)/.exec(id); return s ? s[1] : id; };
+function rtFor(rt, tr, st, base, B) {
+  const u = rt[tr[0]]; if (u) return u;
+  const K = rt._byKey; if (!K || !K.size) return null;
+  for (let j = 0; j < st.length; j++) { // n’importe quel arrêt de la course : arrêt + heure prévue
+    const s0 = B.s[st[j][0]]; if (!s0) continue;
+    const hit = K.get(stopBase(s0[0]) + '@' + Math.round(base / 1000 + st[j][2])) || K.get(stopBase(s0[0]) + '@' + Math.round(base / 1000 + st[j][1]));
+    if (hit) return hit;
+  }
+  return null;
 }
 function applyRt(u, st, base, B) {
   const out = st.map((s) => ({ a: base + s[1] * 1000, d: base + s[2] * 1000, cancelled: false }));
@@ -93,7 +112,7 @@ function applyRt(u, st, base, B) {
   const ev = (e, sched) => (e ? (e.time ? e.time * 1000 - sched : e.delay != null ? e.delay * 1000 : null) : null);
   st.forEach((s, i) => {
     const raw = B.s[s[0]]?.[0];
-    const x = u.stu.find((z) => z.seq === s[3]) || u.stu.find((z) => z.seq == null && z.stopId === raw);
+    const rb = stopBase(raw), x = u.stu.find((z) => z.stopId && stopBase(z.stopId) === rb) || u.stu.find((z) => !z.stopId && z.seq === s[3]); // arrêt d'abord (numéros d'ordre parfois différents)
     if (x) {
       if (x.rel === 1) out[i].cancelled = true;
       const da = ev(x.arr, out[i].a), dd = ev(x.dep, out[i].d);
@@ -153,7 +172,7 @@ async function shapeSlice(env, I, sh, A, Bs, mids) {
 }
 async function transitLeg(env, I, ti, ymd, i0, i1) {
   const { tr, B } = await trip(env, I, ti), st = tr[4], base = dayBase(I.tz, ymd);
-  const live = applyRt((await realtime(env, I.country))[tr[0]], st, base, B);
+  const live = applyRt(rtFor(await realtime(env, I.country), tr, st, base, B), st, base, B);
   const sched = st.map((s) => ({ a: base + s[1] * 1000, d: base + s[2] * 1000 })), L = live.stops;
   const r = B.r[tr[1]] || ['', '', 3, '', '', ''], S = (j) => B.s[st[j][0]];
   const P = (j) => place(I, S(j), st[j][0], S(j)[5], L[j], sched[j]);
@@ -390,7 +409,7 @@ async function mapTrips(env, q) {
     const rt = await realtime(env, I.country);
     for (const d of cands.slice(0, 80)) {
       const { tr, B } = await trip(env, I, d.e[1]), st = tr[4], base = dayBase(I.tz, d.ymd);
-      const live = applyRt(rt[tr[0]], st, base, B), L = live.stops;
+      const live = applyRt(rtFor(rt, tr, st, base, B), st, base, B), L = live.stops;
       for (let j = 0; j + 1 < st.length; j++) {
         if (L[j].cancelled) continue;
         if (!(L[j].d <= t1 && L[j + 1].a >= now)) continue;
