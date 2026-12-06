@@ -172,8 +172,8 @@ function encPoly(coords, prec = 6) {
   return out;
 }
 // Tracé réel (shapes.txt) entre deux arrêts ; null si absent (on relie alors les arrêts en ligne droite)
-function decPoly5(str) {
-  const out = []; let i = 0, la = 0, lo = 0;
+function decPoly5(str, a0) {
+  const out = []; let i = 0, la = a0 ? Math.round(a0[1] * 1e5) : 0, lo = a0 ? Math.round(a0[0] * 1e5) : 0;
   const dec = () => { let r = 0, sh = 0, b; do { b = str.charCodeAt(i++) - 63; r |= (b & 0x1f) << sh; sh += 5; } while (b >= 0x20); return r & 1 ? ~(r >> 1) : r >> 1; };
   while (i < str.length) { la += dec(); lo += dec(); out.push([lo / 1e5, la / 1e5]); }
   return out;
@@ -208,7 +208,7 @@ async function geoShape(env, I, rtype, pts) {
     if (pack === undefined) { const p = (async () => { const o = await env.BUCKET.get(pk).catch(() => null); return o ? o.json().catch(() => null) : null; })(); mem.geoSh.set(pk, p); pack = p; }
     pack = await pack; if (pack === null && j === 0) return null; // pas de tracés pour ce pays
     const enc = pack && pack[h.toString(36)];
-    if (enc) { out.push(...decPoly5(enc).slice(1, -1), b); any = true; } else out.push(b);
+    if (enc) { out.push(...decPoly5(enc, a), b); any = true; } else out.push(b); // points intermédiaires, relatifs à l'arrêt de départ
   }
   return any ? out : null;
 }
