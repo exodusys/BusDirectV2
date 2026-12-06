@@ -864,8 +864,14 @@ function renderStorage(){
     if(!j||j.error||!j.per) throw new Error((j&&j.error)||'réponse vide du Worker (limite Cloudflare ?)');
     // En direct : on remplace la part mesurée des sources en cours d'indexation par ce qu'elles ont déjà écrit
     let live=false; j={...j,by:{...j.by},per:{...j.per}};
-    for(const f of inst){const w=f.stat?.running&&f.stat.w; if(!w)continue; live=true;
-      const oldB=Math.max(0,(j.per[f.id]||0)-(f.size||0)), oldN=j.perN?.[f.id]||0;
+    for(const f of inst){if(!f.stat?.running)continue;
+      const oldB=Math.max(0,(j.per[f.id]||0)-(f.size||0)), oldN=j.perN?.[f.id]||(j.at&&j.count)||0;
+      let w=f.stat.w;
+      if(!w){ // ancien indexeur : nombre de fichiers lu dans l'étape « (n/total) », taille estimée d'après la dernière mesure
+        const m=/\((\d+)\/(\d+)\)/.exec(f.stat.step||''); if(!m)continue;
+        const n=+m[1], perFile=oldN?oldB/oldN:0; w={n,b:Math.round(n*perFile)};
+      }
+      live=true;
       const dB=Math.max(0,w.b-oldB), dN=Math.max(0,w.n-oldN);
       j.total+=dB; j.by.index+=dB; j.count+=dN; j.per[f.id]=(j.per[f.id]||0)+dB; j.available=Math.max(0,j.free-j.total);}
     j.live=live;
