@@ -673,7 +673,14 @@ function latestOnly(list){
   for(const g of groups.values()){
     if(g.length===1){out.push(g[0]);continue}
     g.sort((a,b)=>recency(b)-recency(a)||(b.size||0)-(a.size||0));
-    out.push(g[0]); hidden+=g.length-1; g[0]._older=g.length-1;
+    g.forEach(f=>{f._older=0;f._year=0});
+    // Année de l'horaire : celle écrite dans le nom ou l'adresse (pas la date de mise à jour)
+    const yr=f=>{const m=((f.name||'')+' '+(f.url||'')).match(/(?:^|[^0-9])(20\d{2})(?![0-9])|(?:^|[^0-9])(20\d{2})(?=[-_.]?(?:0[1-9]|1[0-2]))/g);if(!m)return 0;return Math.max(...m.map(x=>+x.replace(/\D/g,'').slice(0,4)))};
+    const Y=new Date().getFullYear();
+    const cur=g.find(f=>yr(f)===Y), nxt=g.find(f=>yr(f)===Y+1);
+    const keep=cur&&nxt?[nxt,cur]:[g[0]];
+    if(keep.length===2){nxt._year=Y+1;cur._year=Y}
+    keep.forEach(f=>out.push(f)); hidden+=g.length-keep.length; keep[0]._older=g.length-keep.length;
   }
   latestOnly.hidden=hidden; return out;
 }
@@ -689,7 +696,7 @@ function visible(){
 function card(f){
   const d=document.createElement('label');d.className='card';
   d.innerHTML=`<input type="checkbox"><div style="flex:1;min-width:0"><b></b><div class="net"></div><div class="meta"></div>
-    ${(f.modes.length?f.modes:[]).map(x=>`<span class="tag">${MODE_ICON[x]}</span>`).join('')||'<span class="tag">Mode non précisé</span>'}${f._older&&!$('showOld').checked?`<span class="tag" title="Version la plus récente">🆕 + ${f._older} ancienne(s)</span>`:''}<span class="tag szt"></span><span class="tag cat"></span><span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(licInfo(f.license)).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.key?'<span class="tag key">clé requise</span>':''}</div>`;
+    ${(f.modes.length?f.modes:[]).map(x=>`<span class="tag">${MODE_ICON[x]}</span>`).join('')||'<span class="tag">Mode non précisé</span>'}${f._year&&!$('showOld').checked?`<span class="tag">📅 Horaire ${f._year}${f._year>new Date().getFullYear()?' (année prochaine)':' (année en cours)'}</span>`:''}${f._older&&!$('showOld').checked?`<span class="tag" title="Version la plus récente">🆕 + ${f._older} ancienne(s)</span>`:''}<span class="tag szt"></span><span class="tag cat"></span><span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(licInfo(f.license)).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.key?'<span class="tag key">clé requise</span>':''}</div>`;
   d.querySelector('b').textContent=f.name;
   d.querySelector('.net').textContent='Réseau : '+(f.network||'—')+' · Ville : '+(f.city||'—');
   const sz=d.querySelector('.szt');paintSize(f,sz);askSize(f,sz);
@@ -847,12 +854,13 @@ async function loadStorage(){
   const el=$('stor'), w=LS('wurl'); if(!w)return;
   try{
     const j=await (await fetch(w+'/storage',{cache:'no-store'})).json();
+    if(!j||j.error||!j.per) throw new Error((j&&j.error)||'réponse vide du Worker (limite Cloudflare ?)');
     const pct=x=>Math.min(100,x/j.free*100), C={gtfs:'#3b82f6',index:'#a855f7',config:'#22c55e',autre:'#94a3b8'}, L={gtfs:'Fichiers GTFS',index:'Index (horaires)',config:'Configuration',autre:'Autre'};
-    const top=Object.entries(j.per).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([id,b])=>{const f=inst.find(x=>x.id===id);return (f?f.name:id)+' : '+fmtMo(b)}).join(' · ');
+    const top=Object.entries(j.per||{}).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([id,b])=>{const f=inst.find(x=>x.id===id);return (f?f.name:id)+' : '+fmtMo(b)}).join(' · ');
     el.innerHTML=`<b>Stockage Cloudflare R2</b>
       <div style="font-size:15px;margin-top:4px">${fmtMo(j.total)||'0 Ko'} utilisés · <b>${fmtMo(j.available)}</b> disponibles sur ${fmtMo(j.free)} gratuits</div>
       <div class="sbar">${Object.keys(C).map(k=>j.by[k]?`<i style="width:${pct(j.by[k])}%;background:${C[k]}" title="${L[k]}"></i>`:'').join('')}</div>
-      <div class="meta">${Object.keys(C).filter(k=>j.by[k]).map(k=>`<span style="color:${C[k]}">●</span> ${L[k]} ${fmtMo(j.by[k])}`).join(' · ')} · ${j.count} objets</div>
+      <div class="meta">${Object.keys(C).filter(k=>j.by[k]).map(k=>`<span style="color:${C[k]}">●</span> ${L[k]} ${fmtMo(j.by[k])}`).join(' · ')} · ${j.count} objets${j.partial?" (au moins — trop de fichiers pour tout compter)":""}</div>
       ${top?`<div class="meta" style="margin-top:4px">Plus gros : ${top}</div>`:''}
       <div class="meta" style="margin-top:4px">${j.total>j.free?'⚠️ Au-delà de 10 Go, Cloudflare facture environ 0,015 $ par Go et par mois.':'R2 n’a pas de limite stricte : au-delà des 10 Go gratuits, le stockage est facturé.'}</div>`;
   }catch(e){el.innerHTML='<b>Stockage Cloudflare R2</b><div class="meta">Indisponible : '+e.message+'</div>'}

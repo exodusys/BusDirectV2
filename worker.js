@@ -102,10 +102,16 @@ const H = {
 
     // Espace utilisé dans R2 (total, par type, par source)
     if (p === '/storage') {
+      // Résultat mis en cache 15 min (lister des dizaines de milliers de tuiles dépasse les limites gratuites)
+      const cached = await env.BUCKET.get('cfg/storage_cache');
+      if (cached && !url.searchParams.has('fresh')) {
+        const c = await cached.json().catch(() => null);
+        if (c && Date.now() - c.at < 15 * 60e3) return json(c, 200, { 'Cache-Control': 'no-store' });
+      }
       const by = { gtfs: 0, index: 0, config: 0, autre: 0 }, per = {};
-      let total = 0, count = 0, cursor;
+      let total = 0, count = 0, cursor, calls = 0, partial = false;
       do {
-        const l = await env.BUCKET.list({ cursor, limit: 1000 });
+        const l = await env.BUCKET.list({ cursor, limit: 1000 }); calls++;
         for (const o of l.objects) {
           total += o.size; count++;
           const k = o.key, id = k.startsWith('gtfs/') ? k.slice(5).replace(/\.zip$/, '') : k.startsWith('idx/') ? k.split('/')[1] : null;
@@ -113,9 +119,12 @@ const H = {
           if (id) per[id] = (per[id] || 0) + o.size;
         }
         cursor = l.truncated ? l.cursor : null;
+        if (cursor && calls >= 40) { partial = true; break; }
       } while (cursor);
       const FREE = 10 * 1e9; // offre gratuite R2 : 10 Go
-      return json({ total, count, by, per, free: FREE, available: Math.max(0, FREE - total) }, 200, { 'Cache-Control': 'no-store' });
+      const out = { total, count, by, per, partial, free: FREE, available: Math.max(0, FREE - total), at: Date.now() };
+      await env.BUCKET.put('cfg/storage_cache', JSON.stringify(out));
+      return json(out, 200, { 'Cache-Control': 'no-store' });
     }
 
     // Suppression de tous les fichiers .json de R2 (index), par paquets pour rester dans les limites
