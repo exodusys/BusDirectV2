@@ -46,6 +46,13 @@ export async function main(rawBucket, maxMs = 5 * 3600e3) {
 
 async function run(BUCKET, maxMs) {
   const env = withCfg({ BUCKET, INDEXER_RUN: 'github' });
+  // Passage au compartiment public : les anciens index du compartiment privé sont effacés et tout est réindexé une fois
+  if (BUCKET.pub && (await env.CFG.get('pub_migrated')) !== '1') {
+    for (const pre of ['idx/', 'geo/', 'rt/']) { let cur; do { const l = await BUCKET.priv.list({ prefix: pre, cursor: cur, limit: 1000 }); if (l.objects.length) await BUCKET.priv.delete(l.objects.map((o) => o.key)); cur = l.truncated ? l.cursor : null; } while (cur); }
+    const st = JSON.parse((await env.CFG.get('status')) || '{}'); for (const id of Object.keys(st)) if (st[id]) { st[id].fmt = 0; st[id].search = null; }
+    await env.CFG.put('status', JSON.stringify(st)); await env.CFG.put('pub_migrated', '1');
+    console.log('Compartiment public activé : anciens index effacés, réindexation complète.');
+  }
   await env.CFG.put('lock', '0'); // une seule exécution à la fois (groupe de concurrence GitHub)
   await housekeeping(env, console.log);
   // Pendant une longue indexation, les suppressions demandées depuis sources.html sont faites toutes les 30 s
@@ -61,6 +68,6 @@ async function run(BUCKET, maxMs) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { r2Bucket } = await import('./r2.mjs');
-  main(await r2Bucket()).catch((e) => { console.error(e); process.exit(1); });
+  const { r2Buckets } = await import('./r2.mjs');
+  main(await r2Buckets()).catch((e) => { console.error(e); process.exit(1); });
 }

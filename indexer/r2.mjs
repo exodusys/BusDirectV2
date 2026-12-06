@@ -1,10 +1,10 @@
 // Accès à R2 depuis GitHub Actions (API compatible S3), avec la même interface que le binding du Worker.
 import { S3Client, GetObjectCommand, PutObjectCommand, HeadObjectCommand, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
 
-export async function r2Bucket() {
+export async function r2Bucket(bucketName) {
   const clean = (v) => String(v || '').replace(/\s+/g, '');
   const raw = clean(process.env.R2_ACCOUNT_ID), R2_ACCESS_KEY_ID = clean(process.env.R2_ACCESS_KEY_ID), R2_SECRET_ACCESS_KEY = clean(process.env.R2_SECRET_ACCESS_KEY);
-  const R2_BUCKET = clean(process.env.R2_BUCKET) || 'busdirect-gtfs';
+  const R2_BUCKET = clean(bucketName || process.env.R2_BUCKET) || 'busdirect-gtfs';
   if (!raw || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY) throw new Error('Secrets R2_ACCOUNT_ID, R2_ACCESS_KEY_ID et R2_SECRET_ACCESS_KEY manquants');
   // Accepte l'Account ID seul ou l'URL complète « https://<id>.r2.cloudflarestorage.com »
   const id = (raw.match(/[0-9a-f]{32}/i) || [])[0];
@@ -48,4 +48,11 @@ export async function r2Bucket() {
         await s3.send(new DeleteObjectsCommand({ Bucket, Delete: { Objects: keys.slice(i, i + 1000).map((Key) => ({ Key })) } }));
     },
   };
+}
+
+// Compartiment privé + compartiment public (si R2_PUBLIC_BUCKET est défini) vus comme un seul
+export async function r2Buckets() {
+  const { routed } = await import('../bucket.js');
+  const priv = await r2Bucket(), pubName = String(process.env.R2_PUBLIC_BUCKET || '').trim();
+  return routed(priv, pubName ? await r2Bucket(pubName) : null);
 }

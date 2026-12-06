@@ -226,7 +226,7 @@ export async function main(B) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { r2Bucket } = await import('./r2.mjs');
-  main(await r2Bucket()).catch((e) => { console.error(e); process.exit(1); });
+  const { r2Buckets } = await import('./r2.mjs');
+  main(await r2Buckets()).catch((e) => { console.error(e); process.exit(1); });
 }
 export const _test = { addAddr, addPlace, writeCountry, lv95 };
