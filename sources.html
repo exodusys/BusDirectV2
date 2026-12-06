@@ -103,7 +103,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <button id="iRefresh">Actualiser</button>
       <button class="pri" id="iAll">Tout mettre à jour</button>
       <button id="iStop" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter</button>
-      <button id="iPurge" title="Supprimer tous les fichiers .json de R2" style="border-color:#ef4444;color:#ef4444">🗑️ .json</button>
+      <button id="iPurge" title="Supprimer les index, copies temps réel et fichiers orphelins de R2" style="border-color:#ef4444;color:#ef4444">🗑️ Nettoyer</button>
       <label class="meta" style="display:flex;align-items:center;gap:6px">🔄 Mise à jour auto
         <select id="iFreq"><option value="1">toutes les heures</option><option value="3">toutes les 3 h</option><option value="6">toutes les 6 h</option><option value="12">toutes les 12 h</option><option value="24">chaque jour</option><option value="72">tous les 3 jours</option><option value="168">chaque semaine</option><option value="720">chaque mois</option><option value="0">jamais (manuel)</option></select></label>
       <input id="iq" placeholder="Filtrer les sources installées…" style="flex:1;min-width:120px">
@@ -958,7 +958,7 @@ function renderStorage(){
       const dB=Math.max(0,w.b-oldB), dN=Math.max(0,w.n-oldN);
       j.total+=dB; j.by.index+=dB; j.count+=dN; j.per[f.id]=(j.per[f.id]||0)+dB; j.available=Math.max(0,j.free-j.total);}
     j.est=live; if(j.exact&&j.live&&Date.now()-j.at<2*60e3)j.real=true;
-    const pct=x=>Math.min(100,x/j.free*100), C={gtfs:'#3b82f6',index:'#a855f7',config:'#22c55e',autre:'#94a3b8'}, L={gtfs:'Fichiers GTFS',index:'Index (horaires)',config:'Configuration',autre:'Autre'};
+    const pct=x=>Math.min(100,x/j.free*100), C={gtfs:'#3b82f6',index:'#a855f7',geo:'#f59e0b',rt:'#ef4444',config:'#22c55e',autre:'#94a3b8'}, L={gtfs:'Fichiers GTFS',index:'Index (horaires)',geo:'Adresses et lieux',rt:'Copies temps réel',config:'Configuration',autre:'Autre'};
     const top=Object.entries(j.per||{}).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([id,b])=>{const f=inst.find(x=>x.id===id);return (f?f.name:id)+' : '+fmtMo(b)}).join(' · ');
     el.innerHTML=`<b>Stockage Cloudflare R2</b>
       <div style="font-size:15px;margin-top:4px">${fmtMo(j.total)||'0 Ko'} utilisés · <b>${fmtMo(j.available)}</b> disponibles sur ${fmtMo(j.free)} gratuits</div>
@@ -1130,7 +1130,7 @@ $('iStop').onclick=async()=>{
   loadInst();
 };
 $('iPurge').onclick=async()=>{
-  if(!confirm('Supprimer TOUS les fichiers .json de R2 ?\n\nCe sont les index des horaires : l’app n’aura plus d’horaires tant que les sources ne sont pas réindexées. Les sources installées seront remises automatiquement dans la file d’indexation.'))return;
+  if(!confirm('Nettoyer R2 ?\n\nSont supprimés : tous les index des horaires (.json), les copies temps réel, les fichiers GTFS des sources supprimées et tout fichier inconnu.\nSont gardés : la configuration, les fichiers GTFS des sources installées et la base d’adresses.\n\nL’app n’aura plus d’horaires tant que les sources ne sont pas réindexées (automatique).'))return;
   if(prompt('Pour confirmer, tape SUPPRIMER')!=='SUPPRIMER')return log('Suppression annulée.');
   let total=0,cursor='';
   try{
@@ -1138,7 +1138,7 @@ $('iPurge').onclick=async()=>{
       const r=await fetch(LS('wurl')+'/storage/purge-json'+(cursor?'?cursor='+encodeURIComponent(cursor):''),{method:'POST',headers:auth()});
       const j=await r.json().catch(()=>({}));
       if(!r.ok){log('Erreur '+r.status+' : '+(j.error||''));break}
-      if(j.github){log('🗑️ Suppression des .json confiée à GitHub Actions : elle se fait en quelques minutes, même pendant une indexation. Les sources seront ensuite réindexées.');break}
+      if(j.github){log('🗑️ Nettoyage confié à GitHub Actions : il se fait en quelques minutes, même pendant une indexation. Les sources seront ensuite réindexées.');break}
       total+=j.deleted;log('🗑️ '+total+' fichier(s) .json supprimé(s)'+(j.done?' — terminé.':'…'));
       if(j.done)break; cursor=j.cursor;
     }

@@ -178,23 +178,28 @@ export async function emptyTrash(env, max = 400) {
   await env.CFG.put('trash', JSON.stringify(trash));
 }
 // Suppression de tous les .json de R2 (faite par GitHub Actions : pas de limite)
+// 🗑️ Nettoyage : tous les index (.json), toutes les copies temps réel, les fichiers GTFS des sources supprimées
+// et tout fichier inconnu. Seuls restent la configuration, les GTFS des sources installées et la base d'adresses.
 export async function purgeJson(env) {
-  let deleted = 0, after;
-  for (;;) {
-    const l = await env.BUCKET.list({ prefix: 'idx/', startAfter: after, limit: 1000 });
-    const all = l.objects.map((o) => o.key), keys = all.filter((k) => k.endsWith('.json'));
-    if (keys.length) { await env.BUCKET.delete(keys); deleted += keys.length; }
-    if (!l.truncated || !all.length) break; after = all[all.length - 1];
-  }
-  const ids = (await getConfig(env)).filter((f) => f.kind === 'static').map((f) => f.id);
+  const cfg = await getConfig(env), installed = new Set(cfg.map((f) => f.id));
+  const doomed = (k) => k.startsWith('idx/') || k.startsWith('rt/') || (k.startsWith('gtfs/') && !installed.has(k.slice(5).replace(/\.zip$/, ''))) || !/^(cfg|gtfs|geo)\//.test(k);
+  let deleted = 0, cursor; const batch = [];
+  do {
+    const l = await env.BUCKET.list({ cursor, limit: 1000 });
+    for (const o of l.objects) if (doomed(o.key)) batch.push(o.key);
+    cursor = l.truncated ? l.cursor : null;
+  } while (cursor);
+  for (let i = 0; i < batch.length; i += 1000) { await env.BUCKET.delete(batch.slice(i, i + 1000)); deleted += Math.min(1000, batch.length - i); }
+  const ids = cfg.filter((f) => f.kind === 'static').map((f) => f.id);
   await locked(async () => { const st = await getStatus(env); ids.forEach((id) => delete st[id]); await env.CFG.put('status', JSON.stringify(st)); });
+  await env.CFG.put('rt_state', '{}'); await env.CFG.put('storage_cache', '');
   await env.CFG.put('trash', '[]'); await env.CFG.put('purged_at', String(Date.now())); await env.CFG.put('purge', '0');
   if (ids.length) await queue(env, ids);
   return deleted;
 }
 // Tâches de ménage demandées depuis sources.html (appelé souvent par GitHub Actions)
 export async function housekeeping(env, log = () => {}) {
-  if (+((await env.CFG.get('purge')) || 0)) { const n = await purgeJson(env); log(`🗑️ ${n} fichier(s) .json supprimé(s)`); }
+  if (+((await env.CFG.get('purge')) || 0)) { const n = await purgeJson(env); log(`🗑️ ${n} fichier(s) supprimé(s) (index, copies temps réel, fichiers orphelins)`); }
   const t = JSON.parse((await env.CFG.get('trash')) || '[]');
   if (t.length) { await emptyTrash(env, 1e9); log(`Fichiers R2 effacés pour ${t.length} source(s) supprimée(s)`); }
 }

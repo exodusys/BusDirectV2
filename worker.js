@@ -195,7 +195,7 @@ const H = {
       if (c && c.live && Date.now() - c.at < 2 * 60e3) return json(c, 200, { 'Cache-Control': 'no-store' });
       if (c && !c.live && !url.searchParams.has('fresh') && Date.now() - c.at < 15 * 60e3) return json(c, 200, { 'Cache-Control': 'no-store' });
       try {
-      const by = { gtfs: 0, index: 0, config: 0, autre: 0 }, per = {}, perN = {};
+      const by = { gtfs: 0, index: 0, geo: 0, rt: 0, config: 0, autre: 0 }, per = {}, perN = {};
       let total = 0, count = 0, cursor, calls = 0, partial = false;
       do {
         let l;
@@ -204,7 +204,7 @@ const H = {
         for (const o of l.objects) {
           total += o.size; count++;
           const k = o.key, id = k.startsWith('gtfs/') ? k.slice(5).replace(/\.zip$/, '') : k.startsWith('idx/') ? k.split('/')[1] : null;
-          by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('cfg/') ? 'config' : 'autre'] += o.size;
+          by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('geo/') ? 'geo' : k.startsWith('rt/') ? 'rt' : k.startsWith('cfg/') ? 'config' : 'autre'] += o.size;
           if (id) per[id] = (per[id] || 0) + o.size;
           if (k.startsWith('idx/')) perN[id] = (perN[id] || 0) + 1;
         }
