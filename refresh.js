@@ -110,6 +110,14 @@ async function refreshInner(env, f, force) {
   const len = +r.headers.get('Content-Length') || 0, enc = r.headers.get('Content-Encoding');
   let body;
   if (len && !enc && typeof FixedLengthStream !== 'undefined') { const fl = new FixedLengthStream(len); r.body.pipeTo(fl.writable); body = fl.readable; }
+  else if (typeof process !== 'undefined' && process.versions?.node) {
+    // GitHub Actions : téléchargement par morceaux avec progression (Mo reçus / total)
+    const chunks = []; let got = 0, last = 0; const rd = r.body.getReader();
+    for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); got += value.length;
+      if (Date.now() - last > 3000) { last = Date.now(); await prog(5 + (len ? Math.round((got / len) * 20) : 10), 'Téléchargement ' + Math.round(got / 1e6) + (len ? ' / ' + Math.round(len / 1e6) : '') + ' Mo').catch((e) => { if (e instanceof Cancelled) throw e; }); } }
+    body = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+    await prog(26, 'Envoi vers R2 (' + Math.round(body.length / 1e6) + ' Mo)');
+  }
   else body = await r.arrayBuffer();
   if (!(len || body.byteLength)) return { id: f.id, status: 'erreur fichier vide' };
   await env.BUCKET.put('gtfs/' + f.id + '.zip', body, {
