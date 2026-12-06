@@ -108,7 +108,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <div id="stor" class="card" style="display:block"><b>Stockage Cloudflare R2</b><div class="meta">Calcul…</div></div>
     <div id="prog" class="card" style="display:none;flex-direction:column;align-items:stretch">
       <div><b>Installation</b> <span class="meta" id="progTxt"></span></div>
-      <div class="sbar"><i id="progOk" style="background:#22c55e"></i><i id="progErr" style="background:#ef4444"></i></div>
+      <div class="sbar"><i id="progOk" style="background:#22c55e"></i><i id="progErr" style="background:#ef4444"></i><i id="progRun" style="background:#3b82f6"></i></div>
       <div class="meta" id="progNow"></div>
     </div>
     <p class="meta" id="ghRun"></p>
@@ -907,8 +907,12 @@ async function loadInst(){
     if(tot){
       $('progOk').style.width=(ok/tot*100)+'%';$('progErr').style.width=(er/tot*100)+'%';
       const left=tot-ok-er;
-      $('progTxt').textContent=Math.round((ok+er)/tot*100)+' % · '+ok+' indexée(s)'+(er?' · '+er+' en erreur':'')+' sur '+tot+(left?' · encore '+left+(window.INDEXER==='github'?' (GitHub Actions, au plus tard dans l’heure)':' (≈ '+Math.max(1,Math.ceil(left/10))+' min)'):' · terminé ✅');
-      $('progNow').textContent=run.length?'En cours : '+run.map(f=>f.name+' — '+(f.stat.step||'')+' '+(f.stat.pct||0)+' %').join(' · '):(left?(window.INDEXER==='github'?'En attente de GitHub Actions : lance le workflow « BusDirect – indexation GTFS » pour démarrer tout de suite.':'En attente du prochain passage du Worker (chaque minute)…'):'');
+      // Part déjà faite des sources en cours : fichiers écrits / total pendant l'écriture de l'index, sinon l'étape en %
+      const frac=f=>{const m=/\((\d+)\/(\d+)\)/.exec(f.stat.step||'');return m&&+m[2]?+m[1]/+m[2]:(f.stat.pct||0)/100};
+      const part=run.reduce((a,f)=>a+frac(f),0);
+      $('progRun').style.width=(part/tot*100)+'%';
+      $('progTxt').textContent=Math.floor((ok+er+part)/tot*100)+' % · '+ok+' indexée(s)'+(er?' · '+er+' en erreur':'')+' sur '+tot+(left?' · encore '+left+(window.INDEXER==='github'?' (GitHub Actions, au plus tard dans l’heure)':' (≈ '+Math.max(1,Math.ceil(left/10))+' min)'):' · terminé ✅');
+      $('progNow').textContent=run.length?'En cours : '+run.map(f=>f.name+' — '+(f.stat.step||'')+' · '+Math.floor(frac(f)*100)+' %').join(' · '):(left?(window.INDEXER==='github'?'En attente de GitHub Actions : lance le workflow « BusDirect – indexation GTFS » pour démarrer tout de suite.':'En attente du prochain passage du Worker (chaque minute)…'):'');
     }
     // Rafraîchit tant qu'une source n'a pas fini d'être traitée
     if(wait||inst.some(f=>f.stat?.running))iTimer=setTimeout(loadInst,15000);
