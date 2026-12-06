@@ -143,10 +143,12 @@ async function shapeSlice(env, I, sh, A, Bs, mids) {
   const c = decPoly5(enc);
   const near = (s, from) => { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const d = (c[i][0] - s[3]) ** 2 + (c[i][1] - s[2]) ** 2; if (d < bd) { bd = d; bi = i; } } return [bi, bd]; };
   // On avance le long du tracé arrêt par arrêt (un tracé peut repasser par le même endroit)
+  const TOL = 9e-6; // ≈ 300 m (gares : l'arrêt peut être loin de la voie)
   let [a, da] = near(A, 0), p = a;
-  for (const m of mids) p = near(m, p)[0];
-  const [b, db] = near(Bs, p);
-  if (b <= a || da > 1e-6 || db > 1e-6) return null; // arrêt à plus de ~100 m du tracé : tracé douteux
+  for (const m of mids) { const [q, dq] = near(m, p); if (dq < TOL) p = q; }
+  let [b, db] = near(Bs, p);
+  if (b <= a) [b, db] = near(Bs, a); // tracé qui repasse au même endroit
+  if (b <= a || da > TOL || db > TOL) return null; // arrêt trop loin du tracé : tracé douteux
   return [[A[3], A[2]], ...c.slice(a, b + 1), [Bs[3], Bs[2]]];
 }
 async function transitLeg(env, I, ti, ymd, i0, i1) {

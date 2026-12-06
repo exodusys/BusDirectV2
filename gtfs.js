@@ -144,14 +144,23 @@ async function buildIndexInner(B, f, progress) {
   const shapes = new Array(nSh).fill(null);
   if (nSh && ents['shapes.txt']) {
     await progress(45, 'Lecture des tracés (shapes)');
-    let cur = null, pts = [];
-    const flush = () => { if (cur != null && pts.length > 1) { pts.sort((a, b) => a[0] - b[0]); const prev = shapes[cur]; shapes[cur] = encPoly5(simplify(pts.map((p) => [p[2], p[1]]), 0.00004)); if (prev) shapes[cur] = prev; } pts = []; };
+    // Points rangés dans des tableaux typés (le fichier n'est pas forcément trié par tracé)
+    let pc = 1 << 18, np = 0, pS = new Int32Array(pc), pQ = new Int32Array(pc), pA = new Int32Array(pc), pO = new Int32Array(pc);
+    const growP = () => { pc *= 2; const g2 = (x) => { const y = new Int32Array(pc); y.set(x); return y; }; pS = g2(pS); pQ = g2(pQ); pA = g2(pA); pO = g2(pO); };
     await read('shapes.txt', (r, c) => {
       const k = shIdx.get(r[c.shape_id]); if (k == null) return;
-      if (k !== cur) { flush(); cur = k; }
-      pts.push([+r[c.shape_pt_sequence] || 0, +r[c.shape_pt_lat], +r[c.shape_pt_lon]]);
+      const la = +r[c.shape_pt_lat], lo = +r[c.shape_pt_lon]; if (!la && !lo) return;
+      if (np === pc) growP();
+      pS[np] = k; pQ[np] = +r[c.shape_pt_sequence] || 0; pA[np] = Math.round(la * 1e6); pO[np] = Math.round(lo * 1e6); np++;
     });
-    flush();
+    const cnt = new Int32Array(nSh + 1); for (let i = 0; i < np; i++) cnt[pS[i] + 1]++;
+    for (let i = 0; i < nSh; i++) cnt[i + 1] += cnt[i];
+    const ordP = new Int32Array(np), fill = cnt.slice(); for (let i = 0; i < np; i++) ordP[fill[pS[i]]++] = i;
+    for (let k = 0; k < nSh; k++) {
+      const a = cnt[k], b = cnt[k + 1]; if (b - a < 2) continue;
+      const idx = Array.from(ordP.subarray(a, b)).sort((x, y) => pQ[x] - pQ[y]);
+      shapes[k] = encPoly5(simplify(idx.map((i) => [pO[i] / 1e6, pA[i] / 1e6]), 0.00004));
+    }
   }
 
   // Horaires d'arrêt rangés dans des tableaux typés (≈ 20 octets par ligne au lieu de ≈ 150) :
@@ -316,7 +325,7 @@ async function buildIndexInner(B, f, progress) {
   // Modes réellement présents (route_type) et réseaux (agences)
   const M = (t) => (t === 0 || t === 1 || (t >= 400 && t < 500) || (t >= 900 && t < 1000) ? 'tram' : t === 2 || t === 7 || t === 12 || (t >= 100 && t < 200) || t === 1400 ? 'train' : t === 4 || (t >= 1000 && t < 1300) ? 'bateau' : t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'bus' : 'autre');
   const modes = [...new Set(routes.map((r) => M(r[2])))];
-  return { written, unchanged: skipped, removed: gone.length, stops: stops.length, trips: trips.length, stopTimes: N, tiles: Object.keys(tiles).length, modes, agencies: Object.values(agencies).filter(Boolean).slice(0, 10) };
+  return { shapes: shapes.filter(Boolean).length, written, unchanged: skipped, removed: gone.length, stops: stops.length, trips: trips.length, stopTimes: N, tiles: Object.keys(tiles).length, modes, agencies: Object.values(agencies).filter(Boolean).slice(0, 10) };
 }
 
 // Fichier de recherche des arrêts (lu directement par l'app, sans calcul dans le Worker) :

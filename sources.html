@@ -962,7 +962,7 @@ function renderInst(){
         <div class="meta"><span class="${sc}"></span>${f.kind==='rt'?' · '+rtInfo(f):''}${f.kind==='static'?' · fichier : '+(fmtSize(f.size)||'—')+' · téléchargé : '+fmtDate(f.updated):''}</div>
         <div class="acts">${f.kind==='static'?'<button class="sm" data-a="up">Mettre à jour</button><button class="sm" data-a="dl">Télécharger</button>':''}<button class="sm" data-a="ed">Modifier</button><button class="sm" data-a="rm">Supprimer</button></div></div>`;
       d.querySelector('b').textContent=f.name;d.querySelector('.src').textContent=/^r2:/.test(f.source)?'📦 Fichier importé manuellement':f.source;
-      const modes=(f.stat?.modes||f.modes||[]).map(x=>MODE_ICON[x]).filter(Boolean).join(' · ');
+      const modes=(f.stat?.modes||f.modes||[]).map(x=>MODE_ICON[x]).filter(Boolean).join(' · ')+(f.kind==='static'&&f.stat&&!f.stat.running?(f.stat.shapes!=null?(f.stat.shapes?' · 🛤️ '+f.stat.shapes+' tracés':' · tracés : aucun (pas de shapes.txt)'):f.stat.fmt<5?' · tracés : réindexation en attente':''):'');
       d.querySelector('.net').textContent='Réseau : '+((f.stat?.agencies||[]).slice(0,4).join(', ')||f.network||'—')+' · Ville : '+(f.city||'—')+(modes?' · '+modes:'');
       d.querySelector('.lic').textContent=li.n;d.querySelector('.lic').title=li.d;d.querySelector('.'+sc).textContent=st;
       d.querySelectorAll('button').forEach(b=>b.onclick=()=>act(b.dataset.a,f));
