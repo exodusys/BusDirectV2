@@ -101,7 +101,7 @@ const H = {
     // Fichiers d'index et copies GTFS-RT transmis tels quels (le calcul des trajets se fait dans le téléphone)
     if (p.startsWith('/r2/')) {
       const key = decodeURIComponent(p.slice(4));
-      if (!/^(idx\/[^/]+\/.+\.json|rt\/[^/]+\.pb|geo\/(index|[A-Z]{2}\/manifest|[A-Z]{2}\/o\/[0-9a-f]+)\.json)$/.test(key) || key.includes('..')) return json({ error: 'interdit' }, 403);
+      if (!/^(idx\/[^/]+\/.+\.json|rt\/[^/]+\.pb|geo\/(index|[A-Z]{2}\/manifest|[A-Z]{2}\/colors|[A-Z]{2}\/o\/[0-9a-f]+)\.json)$/.test(key) || key.includes('..')) return json({ error: 'interdit' }, 403);
       const inm = req.headers.get('If-None-Match');
       const obj = await env.BUCKET.get(key, inm ? { onlyIf: { etagDoesNotMatch: inm.replace(/^W\//, '').replace(/"/g, '') } } : undefined);
       if (!obj) return json({ error: 'introuvable' }, 404);
@@ -116,14 +116,15 @@ const H = {
     if (p === '/geo' && req.method === 'GET') {
       const [c, st, ix] = await Promise.all([env.CFG.get('geo'), env.CFG.get('geo_status'), env.BUCKET.get('geo/index.json')]);
       const cfg = JSON.parse(c || '{}'), feedCC = [...new Set((await getConfig(env)).map((f) => String(f.country || '').toUpperCase()).filter(Boolean))];
-      return json({ countries: cfg.countries || null, feedCountries: feedCC, status: JSON.parse(st || 'null'), index: ix ? await ix.json() : { countries: {} } }, 200, { 'Cache-Control': 'no-store' });
+      return json({ countries: cfg.countries || null, types: cfg.types || {}, feedCountries: feedCC, status: JSON.parse(st || 'null'), index: ix ? await ix.json() : { countries: {} } }, 200, { 'Cache-Control': 'no-store' });
     }
     if (p === '/geo' && req.method === 'PUT') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       const b = await req.json().catch(() => ({}));
       const countries = [...new Set((b.countries || []).map((c) => String(c).toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))];
-      await env.CFG.put('geo', JSON.stringify({ countries }));
-      return json({ ok: true, countries });
+      const types = {}; for (const [c, t] of Object.entries(b.types || {})) if (/^[A-Z]{2}$/.test(c)) types[c] = (t || []).filter((x) => ['places', 'addr', 'poi', 'stops', 'colors'].includes(x));
+      await env.CFG.put('geo', JSON.stringify({ countries, types }));
+      return json({ ok: true, countries, types });
     }
     if (p === '/geo/run' && req.method === 'POST') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);

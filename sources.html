@@ -34,7 +34,7 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
 .tag.lic{cursor:help}
 #tabs{display:flex;gap:6px}#tabs button{flex:1}#tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 body.inst header,body.inst #catHead,body.inst #catMain,body.inst #bar,body.geo header,body.geo #catHead,body.geo #catMain,body.geo #bar{display:none}body:not(.inst) #instMain{display:none}body:not(.geo) #geoMain{display:none}
-#geoCC{display:flex;flex-direction:column;gap:6px;margin:8px 0}.geo-row{padding:9px 11px;border-radius:12px;background:var(--card2)}.geo-row label{display:flex;gap:8px;align-items:center;font-size:15px}
+#geoCC{display:flex;flex-direction:column;gap:6px;margin:8px 0}.geo-row{padding:9px 11px;border-radius:12px;background:var(--card2)}.geo-row label{display:flex;gap:8px;align-items:center;font-size:15px}.geo-t{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.geo-t label{font-size:13px!important;padding:4px 8px;border-radius:8px;background:#8882}
 .st-ok{color:#22c55e}.st-err{color:#ef4444}.st-wait{color:#f59e0b}
 .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .sbar i{transition:width .4s}.sbar{height:12px;border-radius:99px;background:#8883;overflow:hidden;display:flex;margin:8px 0 4px}.sbar i{display:block;height:100%}
@@ -874,13 +874,15 @@ $('tabCat').onclick=()=>showTab(false);$('tabInst').onclick=()=>showTab(true);$(
 // ---------- Onglet « Adresses & lieux » ----------
 const GEO_CC={CH:'Suisse',LI:'Liechtenstein',FR:'France',DE:'Allemagne',IT:'Italie',AT:'Autriche',BE:'Belgique',NL:'Pays-Bas',LU:'Luxembourg',ES:'Espagne',PT:'Portugal',GB:'Royaume-Uni',IE:'Irlande',DK:'Danemark',SE:'Suède',NO:'Norvège',FI:'Finlande',PL:'Pologne',CZ:'Tchéquie',SK:'Slovaquie',HU:'Hongrie',SI:'Slovénie',HR:'Croatie',RO:'Roumanie',BG:'Bulgarie',GR:'Grèce',EE:'Estonie',LV:'Lettonie',LT:'Lituanie',RS:'Serbie',BA:'Bosnie-Herzégovine',ME:'Monténégro',MK:'Macédoine du Nord',AL:'Albanie',XK:'Kosovo',UA:'Ukraine',MD:'Moldavie',IS:'Islande',MT:'Malte',CY:'Chypre',AD:'Andorre',MC:'Monaco'};
 const flagOf=cc=>String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65));
-let gTimer=null, geoSel=null, geoData=null;
+let gTimer=null, geoSel=null, geoData=null, geoTypes={};
+const GEO_T=[['places','🏙️ Lieux'],['addr','🏠 Adresses'],['poi','📍 POI'],['stops','🚏 Arrêts'],['colors','🎨 Couleurs des lignes']], GEO_DEF=['places','addr','poi','colors'];
+const typesOf=c=>geoTypes[c]||GEO_DEF;
 const fmtMo2=b=>!b?'0 Mo':b>1e9?(b/1e9).toFixed(2).replace('.',',')+' Go':(b/1e6).toFixed(1).replace('.',',')+' Mo';
 async function loadGeo(){
   clearTimeout(gTimer); const w=LS('wurl'); if(!w)return;
   try{
     const j=geoData=await (await fetch(w+'/geo',{cache:'no-store'})).json();
-    if(!geoSel) geoSel=new Set(j.countries||j.feedCountries||[]);
+    if(!geoSel){ geoSel=new Set(j.countries||j.feedCountries||[]); geoTypes={...(j.types||{})} }
     const st=j.status, ix=j.index?.countries||{}, run=st&&st.running&&Date.now()-new Date(st.beat||st.startedAt)<20*60e3;
     const on=Object.keys(ix), tot=on.reduce((n,c)=>n+(ix[c].bytes||0),0);
     $('geoState').innerHTML=`<b>État</b>
@@ -898,19 +900,22 @@ function renderGeoCC(){
     .sort((a,b)=>(!!ix[b[0]]-!!ix[a[0]])||(geoSel.has(b[0])-geoSel.has(a[0]))||(feed.has(b[0])-feed.has(a[0]))||a[1].localeCompare(b[1],'fr'))
     .map(([c,n])=>{ const x=ix[c], busy=run&&st.current===c, queued=run&&st.countries.includes(c)&&!st.done.includes(c)&&!busy, err=st?.errors?.[c];
       const state=busy?`<span class="st-wait">⏳ ${esc(st.step.replace(c+' : ',''))}</span>`:queued?'<span class="st-wait">en attente</span>':err?`<span class="st-err">⚠️ ${esc(err)}</span>`
-        :x?`<span class="st-ok">● en ligne</span> · ${x.streets.toLocaleString('fr-CH')} rues · ${x.places.toLocaleString('fr-CH')} lieux et POI · ${fmtMo2(x.bytes)} · ${fmtDate(x.at)} · ${esc(x.source||'')}`
+        :x?`<span class="st-ok">● en ligne</span> · ${[x.places!=null&&(x.types||GEO_DEF).includes('places')?x.places.toLocaleString('fr-CH')+' lieux':'',x.streets?x.streets.toLocaleString('fr-CH')+' rues':'',x.poi?x.poi.toLocaleString('fr-CH')+' POI':'',x.stops?x.stops.toLocaleString('fr-CH')+' arrêts':'',x.colors?x.colors.toLocaleString('fr-CH')+' couleurs de lignes':''].filter(Boolean).join(' · ')} · ${fmtMo2(x.bytes)} · ${fmtDate(x.at)} · ${esc(x.source||'')}${x.types&&x.types.slice().sort().join()!==typesOf(c).slice().sort().join()?' · <span class="st-wait">choix modifié : appuie sur Mettre à jour</span>':''}`
         :geoSel.has(c)?'<span class="st-wait">pas encore préparé</span>':'non inclus';
       return `<div class="geo-row"><label><input type="checkbox" data-cc="${c}" ${geoSel.has(c)?'checked':''}> <b>${flagOf(c)} ${n}</b>${feed.has(c)?' <small class="meta">(source GTFS)</small>':''}</label>
         <div class="meta">${state}</div>
+        <div class="geo-t">${GEO_T.map(([t,l])=>`<label><input type="checkbox" data-t="${t}" data-c="${c}" ${typesOf(c).includes(t)?'checked':''}> ${l}</label>`).join('')}</div>
         <div class="acts"><button class="sm" data-run="${c}">${x?'🔄 Mettre à jour':'⬇️ Préparer'}</button>${x?`<button class="sm" data-rm="${c}">🗑️ Retirer</button>`:''}</div></div>` }).join('');
-  $('geoCC').querySelectorAll('input').forEach(i=>i.onchange=()=>{ i.checked?geoSel.add(i.dataset.cc):geoSel.delete(i.dataset.cc) });
+  $('geoCC').querySelectorAll('input[data-cc]').forEach(i=>i.onchange=()=>{ i.checked?geoSel.add(i.dataset.cc):geoSel.delete(i.dataset.cc); renderGeoCC(); saveGeoCfg() });
+  $('geoCC').querySelectorAll('[data-t]').forEach(i=>i.onchange=()=>{ const c=i.dataset.c, t=new Set(typesOf(c)); i.checked?t.add(i.dataset.t):t.delete(i.dataset.t); geoTypes[c]=GEO_T.map(x=>x[0]).filter(x=>t.has(x)); if(geoTypes[c].length) geoSel.add(c); renderGeoCC(); saveGeoCfg() });
   $('geoCC').querySelectorAll('[data-run]').forEach(b=>b.onclick=()=>{ geoSel.add(b.dataset.run); geoGo([b.dataset.run]) });
   $('geoCC').querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{ if(!confirm('Retirer '+GEO_CC[b.dataset.rm]+' de la base d’adresses ?'))return; geoSel.delete(b.dataset.rm); geoGo([]) });
 }
+async function saveGeoCfg(){ try{ return await fetch(LS('wurl')+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({countries:[...geoSel],types:geoTypes})}) }catch(e){ return {ok:false,status:e.message} } }
 async function geoGo(only){
   const w=LS('wurl'), cc=[...geoSel];
   try{
-    let r=await fetch(w+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({countries:cc})});
+    let r=await saveGeoCfg();
     if(!r.ok){ log('Erreur '+r.status+' (jeton ?)'); return }
     r=await fetch(w+'/geo/run',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify(only?{only}:{})}); const j=await r.json().catch(()=>({}));
     log(r.ok?'🏠 '+(only&&only.length?'Préparation de '+only.map(c=>GEO_CC[c]).join(', '):only?'Retrait':'Préparation de tous les pays cochés')+' lancée sur GitHub Actions (démarre dans une minute environ).':'Erreur : '+(j.error||r.status));

@@ -399,7 +399,7 @@ async function geocodeGeo(text){
         if(num&&e[5]){ for(const part of e[5].split('|')){ const [n,a,b]=part.split(':'); if(n.toLowerCase()===num){ la=+(e[3]+a/1e5).toFixed(6); lo=+(e[4]+b/1e5).toFixed(6); label=e[1]+' '+n; ok=true; break } } }
         if(num&&!ok) continue;
         out.push({type:'ADDRESS',id:null,name:label,lat:la,lon:lo,zip:'',category:'adresse',areas:[{name:e[2],default:true}],_w:num?3:1,_cc:cc});
-      } else out.push({type:/gare|station|halt/.test(e[2])?'PLACE':'PLACE',id:null,name:e[1],lat:e[3],lon:e[4],zip:'',category:e[2],areas:[{name:e[2],default:true}],_w:e[5]||2,_cc:cc});
+      } else out.push({type:e[6]==='s'?'STOP':'PLACE',id:null,name:e[1],lat:e[3],lon:e[4],zip:'',category:e[2],areas:[{name:e[2],default:true}],_w:e[5]||2,_cc:cc});
     }
   }));
   const sc=x=>{ const n=snrm(x.name); let v=(n===q?0:n.startsWith(q)?1:2)-x._w*0.3; if(pos) v+=Math.min(4,Math.hypot(x.lat-pos.lat,(x.lon-pos.lon)*0.7)*1.5); return v };
@@ -1217,11 +1217,41 @@ function refreshColorsUI(){clearTimeout(colT);colT=setTimeout(()=>{
     renderMapSteps();
   }
 },40)}
+/* Couleurs des lignes : 1) fichier GTFS (route_color) ; 2) OpenStreetMap, d'après la base BusDirect préparée par GitHub Actions
+   (geo/<pays>/colors.json sur R2, aucune requête vers un serveur OSM) ; 3) couleur du mode. */
+const OSMCOL={rows:null,loading:null};
+function loadOsmColors(){
+  if(OSMCOL.rows||OSMCOL.loading) return;
+  OSMCOL.loading=(async()=>{ try{
+    const r=await f0(CF_WORKER+'/r2/geo/index.json'); const ix=r.ok?await r.json():{countries:{}};
+    const all=[]; await Promise.all(Object.entries(ix.countries||{}).filter(([,x])=>x.colors).map(async([cc])=>{ const q=await f0(CF_WORKER+'/r2/geo/'+cc+'/colors.json'); if(q.ok) all.push(...await q.json()) }));
+    const m=new Map(); for(const row of all){ const k=String(row[0]).toLowerCase().replace(/\s+/g,''); (m.get(k)||m.set(k,[]).get(k)).push(row) }
+    OSMCOL.rows=m; refreshColorsUI();
+  }catch(e){ OSMCOL.rows=new Map() } })();
+}
+setTimeout(loadOsmColors,800);
+const OSM_MODE={BUS:['bus','trolleybus'],TRAM:['tram','light_rail'],SUBWAY:['subway','light_rail','monorail'],FERRY:['ferry'],FUNICULAR:['funicular'],AERIAL_LIFT:['aerialway']};
+const cssCol=c=>{ c=String(c||'').trim(); if(/^[0-9a-f]{6}$/i.test(c)) return '#'+c; if(/^#?[0-9a-f]{3}([0-9a-f]{3})?$/i.test(c)) return c[0]==='#'?c:'#'+c; return CSS.supports&&CSS.supports('color',c)?c:null };
+function osmLineColor(l){
+  if(!OSMCOL.rows) return null;
+  const cands=OSMCOL.rows.get(String(l.routeShortName||'').toLowerCase().replace(/\s+/g,'')); if(!cands||!cands.length) return null;
+  const modes=OSM_MODE[l.mode]||(/RAIL|LONG|SUBURBAN/.test(l.mode)?['train']:null);
+  const GEN=/^(transports?|publics?|public|region|regional|regionale|verkehr|verkehrsbetriebe|betriebe|trasporti|pubblici|societe|ag|sa|gmbh|und|des|del|della|city|stadt|ville)$/;
+  const ag=snrm(l.agencyName||''), words=ag.split(' ').filter(w=>w.length>=3&&!GEN.test(w));
+  const score=row=>{ const net=snrm(row[1]+' '+row[2]); let s=0; if(modes&&modes.includes(row[3])) s+=2; else if(modes) s-=3;
+    if(ag&&net){ if(net.includes(ag)||ag.includes(net)) s+=4; else s+=3*words.filter(w=>net.includes(w.slice(0,Math.min(6,w.length)))).length;
+      const ini=ag.split(' ').filter(w=>w.length>2||w.length===1).map(w=>w[0]).join(''); if(ini.length>=2&&net.split(' ').includes(ini)) s+=4 } return s };
+  const ranked=cands.map(r=>[score(r),r]).sort((a,b)=>b[0]-a[0]);
+  const best=ranked[0]; if(!best||best[0]<4) return null; // réseau ou exploitant reconnu, sinon couleur douteuse : pas utilisée
+  if(ranked[1]&&ranked[1][0]===best[0]&&cssCol(ranked[1][1][4])!==cssCol(best[1][4])) return null; // ambigu
+  const bg=cssCol(best[1][4]); if(!bg) return null;
+  return [bg, cssCol(best[1][5])||textOn(bg)];
+}
 function lineColor(l){
-  // Couleur de la ligne : uniquement route_color / route_text_color du fichier GTFS
   const bg=l&&l.routeColor&&/^[0-9a-f]{6}$/i.test(l.routeColor)?'#'+l.routeColor:null;
   if(bg) return [bg, l.routeTextColor&&/^[0-9a-f]{6}$/i.test(l.routeTextColor)&&l.routeTextColor.toLowerCase()!==l.routeColor.toLowerCase()?'#'+l.routeTextColor:textOn(bg)];
-  return MODE_COLOR[l&&l.mode]||['#636e80','#fff']; // le fichier GTFS n'indique pas de couleur
+  if(l&&l.mode!=='WALK'){ const o=osmLineColor(l); if(o) return o }
+  return MODE_COLOR[l&&l.mode]||['#636e80','#fff'];
 }
 function badge(l,size){const [bg,fg]=lineColor(l);const rail=/RAIL|LONG|SUBURBAN/.test(l.mode);
   return `<span class="lb ${size}${rail?' rail':''}" style="background:${bg};color:${fg}">${esc(l.routeShortName||l.displayName||'?')}</span>`}
