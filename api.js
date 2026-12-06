@@ -324,36 +324,51 @@ async function plan(env, q) {
     const st = legs[0].startTime, en = legs[legs.length - 1].endTime;
     res.itineraries.push({ duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: 0, legs });
   }
-  // Trajets avec une correspondance (y compris entre deux fichiers GTFS)
-  if (q.get('maxTransfers') !== '0' && res.itineraries.length < 3) { // correspondances seulement s'il manque des trajets directs
-    const MIN_TR = 120e3, MAX_WAIT = 45 * 60e3, budget = { tiles: 12 };
-    const firsts = [], used = new Set();
-    for (const c of cands) {
-      const k = c.o.I.id + c.dep.e[1] + c.dep.ymd;
-      if (used.has(k)) continue; used.add(k); firsts.push(c);
-      if (firsts.length >= 15) break;
+  // Trajets avec une correspondance — « rencontre au milieu », calculé dans le téléphone :
+  // 1) courses qui arrivent à destination → tous leurs arrêts précédents sont des « pôles de correspondance »
+  // 2) aux pôles (et arrêts à moins de 250 m), on cherche les courses venant de l'arrêt de départ
+  // Aucune course de départ n'est chargée inutilement : seules les dalles des pôles sont lues.
+  if (q.get('maxTransfers') !== '0' && res.itineraries.length < 3) {
+    const MIN_TR = 120e3, MAX_WAIT = 60 * 60e3;
+    const hubs = new Map(); // I.id|g → [{ I, ti, ymd, p, dep, r }]
+    const reachList = [...reach.entries()].sort((a, b) => a[1].sc - b[1].sc).slice(0, 60);
+    for (const [k, r] of reachList) {
+      const parts = k.split('|'), ymd = parts.pop(), ti = parts.pop();
+      const I = r.d.I, t = await trip(env, I, +ti); if (!t) continue;
+      const base = dayBase(I.tz, +ymd), st = t.tr[4];
+      for (let p = 0; p < r.pos; p++) {
+        const hk = I.id + '|' + st[p][0]; let a = hubs.get(hk); if (!a) hubs.set(hk, (a = []));
+        a.push({ I, ti: +ti, ymd: +ymd, p, dep: base + st[p][2] * 1000, r, s: t.B.s[st[p][0]] });
+      }
     }
-    const found = [];
-    for (const c of firsts) {
-      const { o, dep } = c, I = o.I, [, ti, pos] = dep.e, t = await trip(env, I, ti); if (!t) continue;
-      const rd = reach.get(I.id + '|' + ti + '|' + dep.ymd); if (rd && rd.pos > pos) continue;
-      const base = dayBase(I.tz, dep.ymd);
-      let best = null;
-      for (let p = pos + 1; p < Math.min(t.tr[4].length, pos + 30); p++) { // 30 arrêts au plus après le départ
-        const arr = base + t.tr[4][p][1] * 1000;
-        if (best && arr >= best.sc) break;
-        const g = t.tr[4][p][0];
-        for (const nb of await neighbors(env, I, g, t.B.s[g], budget)) {
-          const ready = arr + Math.max(MIN_TR, walkSec(nb.d) * 1000);
-          for (const x of await departures(env, nb, ready, ready + MAX_WAIT)) {
-            if (nb.I === I && x.e[1] === ti) continue;
-            const r = reach.get(nb.I.id + '|' + x.e[1] + '|' + x.ymd);
-            if (r && r.pos > x.e[2] && (!best || r.sc < best.sc)) best = { p, x, r, nb, sc: r.sc };
-          }
+    // Arrêts proches des pôles (même dalle, moins de 250 m) : correspondance à pied
+    const near = new Map(); // I.id|g2 → { I, g2, k, list: [{ hk, d }] }
+    for (const [hk, list] of hubs) {
+      const { I, s: hs } = list[0]; if (!hs) continue;
+      const k = hs[5], T = await tile(env, I, k); if (!T) continue;
+      for (const [g2, s2] of Object.entries(T.s)) {
+        const d = km({ lat: hs[2], lon: hs[3] }, { lat: s2[2], lon: s2[3] }) * 1000; if (d > 250) continue;
+        const nk = I.id + '|' + g2; let e = near.get(nk); if (!e) near.set(nk, (e = { I, g2: +g2, k, list: [] }));
+        e.list.push({ hk, d });
+      }
+    }
+    // Courses au départ : clé → candidat (arrêt de départ, position)
+    const firstBy = new Map();
+    for (const c of cands) { const k = c.o.I.id + '|' + c.dep.e[1] + '|' + c.dep.ymd; if (!firstBy.has(k)) firstBy.set(k, c); }
+    const bestBy = new Map();
+    for (const e of near.values()) {
+      for (const x of await departures(env, { I: e.I, g: e.g2, k: e.k }, t0, t0 + win + 3 * 3600e3, true)) {
+        const c = firstBy.get(e.I.id + '|' + x.e[1] + '|' + x.ymd); if (!c || x.e[2] <= c.dep.e[2]) continue; // la course de départ passe ici, plus loin
+        const arr = x.ms;
+        for (const { hk, d } of e.list) for (const h of hubs.get(hk)) {
+          if (h.I === c.o.I && h.ti === x.e[1]) continue;
+          if (h.dep < arr + Math.max(MIN_TR, walkSec(d) * 1000) || h.dep > arr + MAX_WAIT) continue;
+          const key = c.o.I.id + '|' + c.dep.e[1] + '|' + c.dep.ymd, cur = bestBy.get(key);
+          if (!cur || h.r.sc < cur.best.sc || (h.r.sc === cur.best.sc && h.dep > cur.best.dep)) bestBy.set(key, { c, best: { p: x.e[2], x: { e: [0, h.ti, h.p], ymd: h.ymd }, r: h.r, nb: { I: h.I, d }, sc: h.r.sc, dep: h.dep } });
         }
       }
-      if (best) found.push({ c, best });
     }
+    const found = [...bestBy.values()];
     for (const { c, best } of found.sort((a, b) => a.best.sc - b.best.sc).slice(0, n)) {
       const { o, dep } = c, { x, r, p } = best;
       const l1 = await transitLeg(env, o.I, dep.e[1], dep.ymd, dep.e[2], p);
