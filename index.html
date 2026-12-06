@@ -3301,9 +3301,9 @@ async function updateCoverage(force){
   try{
     const r=await fetch(CF_WORKER+'/feeds',{cache:'no-store'}); if(!r.ok) throw 0; const all=(await r.json()).feeds||[];
     // Seules les sources réellement en ligne (index prêt) comptent
-    const feeds=all.filter(f=>f.kind==='static'&&f.stat&&!/^erreur/.test(f.stat.status||'')&&(f.stat.fmt||f.stat.stops!=null||f.stat.search!=null||f.updated||f.stat.running&&f.size)); // en ligne (y compris pendant une réindexation : l'ancien index reste utilisé)
+    const feeds=all.filter(f=>f.kind==='static'&&!/^erreur/.test(f.stat?.status||'')&&(f.stat||f.size)); // fichier GTFS présent sur Cloudflare (indexé ou en cours)
     const live=all.filter(f=>f.kind==='rt');
-    const list=feeds.map(f=>({id:f.id,name:f.name,cc:String(f.country||'').toUpperCase(),att:f.attribution||'',lic:f.license||'',net:(f.stat.agencies||[]).slice(0,6).join(', ')||f.network||'',city:f.city||'',modes:f.stat.modes||f.modes||[],up:f.updated||f.stat.at||null,
+    const list=feeds.map(f=>({id:f.id,name:f.name,cc:String(f.country||'').toUpperCase(),att:f.attribution||'',lic:f.license||'',net:(f.stat?.agencies||[]).slice(0,6).join(', ')||f.network||'',city:f.city||'',modes:f.stat?.modes||f.modes||[],up:f.updated||f.stat?.at||null,idx:f.stat?.running?'indexation en cours':f.queued||!f.stat?'en attente d’indexation':'',
       rt:live.some(x=>String(x.country||'').toUpperCase()===String(f.country||'').toUpperCase())}));
     const sig=list.map(x=>x.id+'@'+x.up).sort().join('|');
     const prevSig=S.cov.sig; S.cov.list=list; S.cov.sig=sig;
@@ -3336,7 +3336,7 @@ const MODE_TXT={bus:'bus',tram:'tram',train:'train',bateau:'bateau'};
 function renderInfoSources(){
   const c=S.cov||{}, L=c.list||[];
   $('#srcStat').textContent=c.at?`${L.length} fichier${L.length>1?'s':''} GTFS en ligne · vérifié le ${new Date(c.at).toLocaleDateString('fr-CH',{day:'numeric',month:'long'})} à ${hm(c.at)}`:'Vérification…';
-  $('#srcList').innerHTML=L.length?L.sort((a,b)=>a.cc.localeCompare(b.cc)||a.name.localeCompare(b.name,'fr')).map(x=>`<div class="cov"><b>${ccFlag(x.cc)} ${esc(x.name)}</b><span>${esc(x.att||x.net||'')}${x.lic?' · licence '+esc(x.lic):''}${x.up?' · mis à jour le '+new Date(x.up).toLocaleDateString('fr-CH',{day:'numeric',month:'long',year:'numeric'}):''}${x.rt?' · temps réel':''}</span></div>`).join(''):'<p class="muted" style="font-size:12px">Aucune source GTFS en ligne pour le moment.</p>';
+  $('#srcList').innerHTML=L.length?L.sort((a,b)=>a.cc.localeCompare(b.cc)||a.name.localeCompare(b.name,'fr')).map(x=>`<div class="cov"><b>${ccFlag(x.cc)} ${esc(x.name)}</b><span>${esc(x.att||x.net||'')}${x.lic?' · licence '+esc(x.lic):''}${x.up?' · mis à jour le '+new Date(x.up).toLocaleDateString('fr-CH',{day:'numeric',month:'long',year:'numeric'}):''}${x.rt?' · temps réel':''}${x.idx?' · ⏳ '+x.idx:''}</span></div>`).join(''):'<p class="muted" style="font-size:12px">Aucune source GTFS en ligne pour le moment.</p>';
   const by={}; L.forEach(x=>{ (by[x.cc]=by[x.cc]||[]).push(x) });
   const ccs=Object.keys(by).sort((a,b)=>ccName(a).localeCompare(ccName(b),'fr'));
   $('#countryList').innerHTML=`<p class="muted" style="font-size:12px;margin:4px 6px 8px">${ccs.length} pays</p>`+ccs.map(cc=>{ const xs=by[cc], nets=[...new Set(xs.flatMap(x=>[x.city,...String(x.net).split(', ')]).filter(Boolean))].slice(0,12), modes=[...new Set(xs.flatMap(x=>x.modes))].map(m=>MODE_TXT[m]).filter(Boolean);
