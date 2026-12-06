@@ -1,6 +1,6 @@
 import { handleApi } from './api.js';
 import { withAuth } from './auth.js';
-import { withCfg, getConfig, getStatus, setStatus, refreshOne, runBatch, emptyTrash, queue, deleteFeeds } from './refresh.js';
+import { purgeJson, withCfg, getConfig, getStatus, setStatus, refreshOne, runBatch, emptyTrash, queue, deleteFeeds } from './refresh.js';
 
 // Cloudflare Worker : stocke les GTFS sélectionnés dans R2 et les met à jour par cron.
 // Binding : R2 "BUCKET" (config, GTFS, index). Secret ADMIN_TOKEN facultatif.
@@ -48,6 +48,12 @@ const kick = (env, ctx) => {
     method: 'POST', headers: { Authorization: 'Bearer ' + env.GH_TOKEN, Accept: 'application/vnd.github+json', 'User-Agent': 'BusDirect', 'Content-Type': 'application/json' },
     body: JSON.stringify({ event_type: 'busdirect-index' }),
   }).catch(() => {}));
+};
+
+// Effacement des index d'une source supprimée : un peu tout de suite, le reste par GitHub Actions
+const cleanup = (env, ctx) => {
+  ctx.waitUntil(emptyTrash(env, viaGithub(env) ? 6 : 40).catch(() => {}));
+  if (viaGithub(env)) kick(env, ctx);
 };
 
 const H = {
@@ -139,7 +145,11 @@ const H = {
     // Suppression de tous les fichiers .json de R2 (index), par paquets pour rester dans les limites
     if (p === '/storage/purge-json' && req.method === 'POST') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
-      // startAfter (dernière clé vue) plutôt qu'un curseur : fiable même pendant les suppressions
+      if (viaGithub(env)) {
+        // Des dizaines de milliers de fichiers : trop pour le Worker gratuit, GitHub Actions s'en charge
+        await env.CFG.put('purge', String(Date.now())); kick(env, ctx);
+        return json({ ok: true, deleted: 0, done: true, github: true, message: 'Suppression confiée à GitHub Actions (quelques minutes).' });
+      }
       let deleted = 0, after = url.searchParams.get('cursor') || undefined, ops = 0, more = false;
       do {
         const l = await env.BUCKET.list({ startAfter: after, limit: 1000 }); ops++;
@@ -147,15 +157,8 @@ const H = {
         if (keys.length) { await env.BUCKET.delete(keys); ops++; deleted += keys.length; }
         more = l.truncated && all.length > 0; if (all.length) after = all[all.length - 1];
       } while (more && ops < 30);
-      const cursor = after;
-      if (!more) {
-        // Les sources installées devront être réindexées
-        const st = await getStatus(env), ids = (await getConfig(env)).filter((f) => f.kind === 'static').map((f) => f.id);
-        ids.forEach((id) => delete st[id]);
-        await env.CFG.put('status', JSON.stringify(st)); await env.CFG.put('trash', '[]');
-        if (ids.length) { await queue(env, ids); kick(env, ctx); }
-      }
-      return json({ ok: true, deleted, done: !more, cursor: more ? cursor : null });
+      if (!more) await purgeJson(env);
+      return json({ ok: true, deleted, done: !more, cursor: more ? after : null });
     }
 
     // Import manuel d'un fichier GTFS (.zip) envoyé depuis sources.html
@@ -322,14 +325,14 @@ const H = {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       const ids = (await req.json()).ids || [];
       if (!ids.length) return json({ error: 'aucune source' }, 400);
-      const n = await deleteFeeds(env, ids); ctx.waitUntil(emptyTrash(env));
+      const n = await deleteFeeds(env, ids); cleanup(env, ctx);
       return json({ ok: true, removed: n });
     }
     // Suppression d'une source et de tous ses fichiers
     if (p.startsWith('/feeds/') && req.method === 'DELETE') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       const id = decodeURIComponent(p.slice(7));
-      await deleteFeeds(env, [id]); ctx.waitUntil(emptyTrash(env));
+      await deleteFeeds(env, [id]); cleanup(env, ctx);
       return json({ ok: true, removed: 1, message: 'Source supprimée : traitement en cours arrêté, fichiers R2 effacés' });
     }
     if (p === '/refresh' && req.method === 'POST') {
@@ -352,7 +355,7 @@ const H = {
   // Cron : mise à jour automatique
   async scheduled(event, env, ctx) {
     env = withCfg(env);
-    ctx.waitUntil(emptyTrash(env, 100).then(() => (viaGithub(env) ? null : runBatch(env))));
+    ctx.waitUntil((viaGithub(env) ? Promise.resolve() : emptyTrash(env, 100).catch(() => {})).then(() => (viaGithub(env) ? null : runBatch(env))));
   },
 };
 

@@ -1049,6 +1049,7 @@ $('iPurge').onclick=async()=>{
       const r=await fetch(LS('wurl')+'/storage/purge-json'+(cursor?'?cursor='+encodeURIComponent(cursor):''),{method:'POST',headers:auth()});
       const j=await r.json().catch(()=>({}));
       if(!r.ok){log('Erreur '+r.status+' : '+(j.error||''));break}
+      if(j.github){log('🗑️ Suppression des .json confiée à GitHub Actions : elle se fait en quelques minutes, même pendant une indexation. Les sources seront ensuite réindexées.');break}
       total+=j.deleted;log('🗑️ '+total+' fichier(s) .json supprimé(s)'+(j.done?' — terminé.':'…'));
       if(j.done)break; cursor=j.cursor;
     }

@@ -45,6 +45,7 @@ const stillInstalled = async (env, id) => (await getConfig(env)).some((f) => f.i
 class Cancelled extends Error {}
 
 export async function refreshOne(env, f, force = false) {
+  const t0 = Date.now();
   const st0 = (await getStatus(env))[f.id];
   const res = await refreshInner(env, f, force).catch((e) => ({ id: f.id, status: e instanceof Cancelled ? 'annulée' : 'erreur ' + e.message, cancelled: e instanceof Cancelled }));
   // Supprimée pendant le traitement : on efface tout ce qui a été écrit
@@ -52,6 +53,8 @@ export async function refreshOne(env, f, force = false) {
     await deleteFeeds(env, [f.id]); await emptyTrash(env, 2000);
     return { id: f.id, status: 'annulée (source supprimée)' };
   }
+  // Index purgé (🗑️ .json) pendant le traitement : à refaire
+  if (+((await env.CFG.get('purged_at')) || 0) > t0) { await setStatus(env, f.id, null); await queue(env, [f.id]); return { id: f.id, status: 'à refaire (index purgé pendant le traitement)' }; }
   const m = JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}');
   await setStatus(env, f.id, { ...res, at: new Date().toISOString(), updated: m.updated || null, running: false, pct: 100, fmt: res.stops != null ? INDEX_FMT : st0?.fmt });
   return res;
@@ -160,6 +163,27 @@ export async function emptyTrash(env, max = 400) {
     await env.BUCKET.delete(l.objects.map((o) => o.key)); ops++;
   }
   await env.CFG.put('trash', JSON.stringify(trash));
+}
+// Suppression de tous les .json de R2 (faite par GitHub Actions : pas de limite)
+export async function purgeJson(env) {
+  let deleted = 0, after;
+  for (;;) {
+    const l = await env.BUCKET.list({ startAfter: after, limit: 1000 });
+    const all = l.objects.map((o) => o.key), keys = all.filter((k) => k.endsWith('.json'));
+    if (keys.length) { await env.BUCKET.delete(keys); deleted += keys.length; }
+    if (!l.truncated || !all.length) break; after = all[all.length - 1];
+  }
+  const ids = (await getConfig(env)).filter((f) => f.kind === 'static').map((f) => f.id);
+  await locked(async () => { const st = await getStatus(env); ids.forEach((id) => delete st[id]); await env.CFG.put('status', JSON.stringify(st)); });
+  await env.CFG.put('trash', '[]'); await env.CFG.put('purged_at', String(Date.now())); await env.CFG.put('purge', '0');
+  if (ids.length) await queue(env, ids);
+  return deleted;
+}
+// Tâches de ménage demandées depuis sources.html (appelé souvent par GitHub Actions)
+export async function housekeeping(env, log = () => {}) {
+  if (+((await env.CFG.get('purge')) || 0)) { const n = await purgeJson(env); log(`🗑️ ${n} fichier(s) .json supprimé(s)`); }
+  const t = JSON.parse((await env.CFG.get('trash')) || '[]');
+  if (t.length) { await emptyTrash(env, 1e9); log(`Fichiers R2 effacés pour ${t.length} source(s) supprimée(s)`); }
 }
 export async function queue(env, ids) {
   const p = JSON.parse((await env.CFG.get('pending')) || '[]');
