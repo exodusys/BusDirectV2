@@ -296,17 +296,16 @@ async function plan(env, q) {
 
   // Courses qui passent par un arrêt d'arrivée (lu dans les dalles d'arrivée : aucun paquet de courses à charger)
   const horizon = t0 + win + 4 * 3600e3, reach = new Map();
-  for (const d of dests.values())
-    for (const x of await departures(env, d, t0, horizon, true)) {
+  const destArr = [...dests.values()], destDeps = await pmap(destArr, (d) => departures(env, d, t0, horizon, true));
+  for (const [di_, d] of destArr.entries())
+    for (const x of destDeps[di_]) {
       const k = d.I.id + '|' + x.e[1] + '|' + x.ymd, cur = reach.get(k), sc = x.ms + walkSec(d.d) * 1000;
       if (!cur || sc < cur.sc) reach.set(k, { pos: x.e[2], d, sc });
     }
   // Trajets directs : une course de départ qui figure aussi dans les arrivées, plus loin sur son parcours
   const cands = [];
-  for (const o of origins) {
-    const walk = o.d ? walkSec(o.d) * 1000 : 0;
-    for (const dep of await departures(env, o, t0 + walk, t0 + walk + win)) cands.push({ o, dep });
-  }
+  const oDeps = await pmap(origins, (o) => { const walk = o.d ? walkSec(o.d) * 1000 : 0; return departures(env, o, t0 + walk, t0 + walk + win); });
+  origins.forEach((o, i) => { for (const dep of oDeps[i]) cands.push({ o, dep }); });
   cands.sort((a, b) => a.dep.ms - b.dep.ms);
   const seen = new Set();
   for (const c of cands) {
@@ -332,9 +331,10 @@ async function plan(env, q) {
     const MIN_TR = 120e3, MAX_WAIT = 60 * 60e3;
     const hubs = new Map(); // I.id|g → [{ I, ti, ymd, p, dep, r }]
     const reachList = [...reach.entries()].sort((a, b) => a[1].sc - b[1].sc).slice(0, 60);
-    for (const [k, r] of reachList) {
+    const reachTrips = await pmap(reachList, ([k, r]) => { const parts = k.split('|'); parts.pop(); return trip(env, r.d.I, +parts.pop()).catch(() => null); });
+    for (const [ri_, [k, r]] of reachList.entries()) {
       const parts = k.split('|'), ymd = parts.pop(), ti = parts.pop();
-      const I = r.d.I, t = await trip(env, I, +ti); if (!t) continue;
+      const I = r.d.I, t = reachTrips[ri_]; if (!t) continue;
       const base = dayBase(I.tz, +ymd), st = t.tr[4];
       for (let p = 0; p < r.pos; p++) {
         const hk = I.id + '|' + st[p][0]; let a = hubs.get(hk); if (!a) hubs.set(hk, (a = []));
@@ -343,9 +343,10 @@ async function plan(env, q) {
     }
     // Arrêts proches des pôles (même dalle, moins de 250 m) : correspondance à pied
     const near = new Map(); // I.id|g2 → { I, g2, k, list: [{ hk, d }] }
-    for (const [hk, list] of hubs) {
+    const hubArr = [...hubs], hubTiles = await pmap(hubArr, ([, list]) => (list[0].s ? tile(env, list[0].I, list[0].s[5]) : null));
+    for (const [hi_, [hk, list]] of hubArr.entries()) {
       const { I, s: hs } = list[0]; if (!hs) continue;
-      const k = hs[5], T = await tile(env, I, k); if (!T) continue;
+      const k = hs[5], T = hubTiles[hi_]; if (!T) continue;
       for (const [g2, s2] of Object.entries(T.s)) {
         const d = km({ lat: hs[2], lon: hs[3] }, { lat: s2[2], lon: s2[3] }) * 1000; if (d > 250) continue;
         const nk = I.id + '|' + g2; let e = near.get(nk); if (!e) near.set(nk, (e = { I, g2: +g2, k, list: [] }));
@@ -355,9 +356,10 @@ async function plan(env, q) {
     // Courses au départ : clé → candidat (arrêt de départ, position)
     const firstBy = new Map();
     for (const c of cands) { const k = c.o.I.id + '|' + c.dep.e[1] + '|' + c.dep.ymd; if (!firstBy.has(k)) firstBy.set(k, c); }
-    const bestBy = new Map();
-    for (const e of near.values()) {
-      for (const x of await departures(env, { I: e.I, g: e.g2, k: e.k }, t0, t0 + win + 3 * 3600e3, true)) {
+    const bestBy = new Map(), nearArr = [...near.values()];
+    const nearDeps = await pmap(nearArr, (e) => departures(env, { I: e.I, g: e.g2, k: e.k }, t0, t0 + win + 3 * 3600e3, true));
+    for (const [ei_, e] of nearArr.entries()) {
+      for (const x of nearDeps[ei_]) {
         const c = firstBy.get(e.I.id + '|' + x.e[1] + '|' + x.ymd); if (!c || x.e[2] <= c.dep.e[2]) continue; // la course de départ passe ici, plus loin
         const arr = x.ms;
         for (const { hk, d } of e.list) for (const h of hubs.get(hk)) {
@@ -384,7 +386,7 @@ async function plan(env, q) {
       res.itineraries.push({ duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: 1, legs });
     }
     // Deux correspondances (ex. bus → train → bus) : seulement si rien n'a été trouvé avec une seule
-    if (!res.itineraries.length && q.get('maxTransfers') !== '1') {
+    if (!res.itineraries.length && q.get('maxTransfers') !== '1' && directM < 40e3) { // longs trajets : directement la recherche par étapes
       const MAXB = 50;
       // Heure limite d'arrivée à chaque arrêt proche d'un pôle pour attraper la dernière course
       const LA = new Map();
@@ -471,6 +473,12 @@ async function plan(env, q) {
 
 // Recherche à correspondances multiples : à chaque étape, on prend les courses au départ des arrêts atteints
 // et on note l'heure d'arrivée la plus tôt à chaque arrêt. Les arrêts trop loin pour battre le meilleur trajet sont ignorés.
+// Exécute fn sur chaque élément, plusieurs à la fois (les fichiers se téléchargent en parallèle au lieu de l'un après l'autre)
+async function pmap(list, fn, conc = 16) {
+  const out = new Array(list.length); let i = 0;
+  await Promise.all([...Array(Math.min(conc, list.length))].map(async () => { while (i < list.length) { const j = i++; out[j] = await fn(list[j], j); } }));
+  return out;
+}
 async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
   const MIN_TR = 120e3, V = 40; // 40 m/s ≈ 144 km/h : borne de vitesse pour élaguer
   const lb = (s, t) => t + (km({ lat: s[2], lon: s[3] }, to) * 1000 / V) * 1000;
@@ -484,16 +492,17 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
     // les arrêts les plus prometteurs d'abord (heure d'arrivée + distance restante)
     marked = [...new Set(marked)].filter((k) => lb(lab.get(k).s, lab.get(k).t) < bestT).sort((a, b) => lb(lab.get(a).s, lab.get(a).t) - lb(lab.get(b).s, lab.get(b).t)).slice(0, 120);
     const trips = new Map(), next = [];
-    for (const key of marked) {
-      const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR);
-      const deps = await departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + 60 * 60e3);
+    const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + 60 * 60e3); });
+    for (const [mi, key] of marked.entries()) {
+      const L = lab.get(key), deps = depLists[mi];
       for (const x of deps.slice(0, 40)) {
         const tk = L.I.id + '|' + x.e[1] + '|' + x.ymd, cur = trips.get(tk);
         if (!cur || x.e[2] < cur.bp) trips.set(tk, { I: L.I, ti: x.e[1], ymd: x.ymd, bp: x.e[2], from: key });
       }
     }
-    for (const tr of trips.values()) {
-      const t = await trip(env, tr.I, tr.ti); if (!t) continue;
+    const trList = [...trips.values()], loaded = await pmap(trList, (tr) => trip(env, tr.I, tr.ti).catch(() => null));
+    for (const [ti_, tr] of trList.entries()) {
+      const t = loaded[ti_]; if (!t) continue;
       const base = dayBase(tr.I.tz, tr.ymd), st = t.tr[4];
       for (let p = tr.bp + 1; p < st.length; p++) {
         const g = st[p][0], s = t.B.s[g]; if (!s) continue;
@@ -506,8 +515,9 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
       }
     }
     // Correspondances à pied (moins de 250 m, même dalle)
-    for (const key of [...new Set(next)]) {
-      const L = lab.get(key), T = await tile(env, L.I, L.k); if (!T) continue;
+    const nx = [...new Set(next)], nTiles = await pmap(nx, (key) => { const L = lab.get(key); return tile(env, L.I, L.k); });
+    for (const [ni, key] of nx.entries()) {
+      const L = lab.get(key), T = nTiles[ni]; if (!T) continue;
       for (const [g2, s2] of Object.entries(T.s)) {
         const d = km({ lat: L.s[2], lon: L.s[3] }, { lat: s2[2], lon: s2[3] }) * 1000; if (d > 250 || +g2 === L.g) continue;
         const k2 = L.I.id + '|' + g2, at = L.t + walkSec(d) * 1000, cur = lab.get(k2);
