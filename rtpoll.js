@@ -8,6 +8,9 @@ import { withAuth } from './auth.js';
 // 10 flux × 2 passages × 2 requêtes = 40 requêtes ; 10 × 2 × 43 200 min ≈ 864 000 écritures/mois.
 const RT_MAX = (env) => +env.RT_MAX || 10;
 export const RT_FRESH_MS = 120e3; // au-delà, la copie est considérée trop vieille
+// Intervalle minimal par flux (30 s). opentransportdata.swiss, plan GTFS-RT : 5 appels / minute,
+// quota illimité → 2 appels par minute laissent 3 appels de marge (test de la clé, etc.).
+export const minGap = (f) => (+f.rtGap || 30) * 1000;
 
 async function digest(buf) {
   const h = new Uint8Array(await crypto.subtle.digest('SHA-1', buf));
@@ -17,11 +20,21 @@ async function digest(buf) {
 async function pass(env, feeds, state) {
   await Promise.all(feeds.map(async (f) => {
     const s = (state[f.id] ||= {});
+    const last = Math.max(s.tried || 0, 0);
+    if (Date.now() - last < minGap(f) - 5e3) return; // trop tôt pour ce flux
+    if (s.backoff && Date.now() < s.backoff) return; // quota dépassé : on attend
+    s.tried = Date.now();
     try {
       const [u, h] = withAuth(f);
       const ac = new AbortController(), t = setTimeout(() => ac.abort(), 12e3);
       const r = await fetch(u, { headers: h, signal: ac.signal }).finally(() => clearTimeout(t));
+      if (r.status === 429 || r.status === 403) {
+        const txt = (await r.text().catch(() => '')).slice(0, 120);
+        s.backoff = Date.now() + (r.status === 429 ? 5 : 30) * 60e3; // 5 min (débit) ou 30 min (quota du plan)
+        throw new Error((r.status === 429 ? 'trop de requêtes (quota)' : 'accès refusé / quota du plan') + (txt ? ' : ' + txt : '') + ' — pause jusqu’à ' + new Date(s.backoff).toISOString().slice(11, 16) + ' UTC');
+      }
       if (!r.ok) throw new Error('HTTP ' + r.status);
+      s.backoff = 0;
       const buf = await r.arrayBuffer(), hash = await digest(buf);
       s.at = Date.now(); s.size = buf.byteLength; s.err = null;
       if (hash === s.hash) return; // flux identique : pas d'écriture R2 inutile
@@ -47,10 +60,16 @@ export async function pollRt(env, { passes = 2, gap = 30e3 } = {}) {
 }
 
 // Lecture de la copie R2 (null si absente ou trop vieille)
-export async function rtCached(env, id) {
+// maxAge : pour les flux suivis par le cron, on préfère une copie un peu vieille à un appel direct (quota)
+export async function rtCached(env, id, maxAge = RT_FRESH_MS) {
   const o = await env.BUCKET.get('rt/' + id + '.pb');
   if (!o) return null;
   const at = +(o.customMetadata?.at || 0);
-  if (Date.now() - at > RT_FRESH_MS) { o.body?.cancel?.(); return null; }
+  if (Date.now() - at > maxAge) { o.body?.cancel?.(); return null; }
   return { obj: o, at };
+}
+// Le flux est-il récupéré par le cron ? (alors jamais d'appel direct vers le site d'origine)
+export async function isPolled(env, feeds, id) {
+  const rt = feeds.filter((f) => f.kind === 'rt' && f.poll !== false);
+  return rt.slice(0, RT_MAX(env)).some((f) => f.id === id);
 }

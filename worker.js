@@ -1,5 +1,5 @@
 import { handleApi } from './api.js';
-import { pollRt, rtCached } from './rtpoll.js';
+import { pollRt, rtCached, isPolled } from './rtpoll.js';
 import { withAuth } from './auth.js';
 import { getSettings, purgeJson, withCfg, getConfig, getStatus, setStatus, refreshOne, runBatch, emptyTrash, queue, deleteFeeds } from './refresh.js';
 
@@ -100,8 +100,14 @@ const H = {
       // Copie R2 rafraîchie toutes les 30 s par le cron : le site d'origine n'est pas appelé
       const c = await rtCached(env, id);
       if (c) return new Response(c.obj.body, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=15', 'X-BusDirect-Age': String(Math.round((Date.now() - c.at) / 1000)) } });
-      const f = (await getConfig(env)).find((x) => x.id === id && x.kind === 'rt');
+      const cfgAll = await getConfig(env), f = cfgAll.find((x) => x.id === id && x.kind === 'rt');
       if (!f) return json({ error: 'introuvable' }, 404);
+      if (await isPolled(env, cfgAll, id)) {
+        // Flux suivi par le cron : copie jusqu'à 30 min plutôt qu'un appel direct qui épuiserait le quota
+        const old = await rtCached(env, id, 30 * 60e3);
+        if (old) return new Response(old.obj.body, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=15', 'X-BusDirect-Age': String(Math.round((Date.now() - old.at) / 1000)) } });
+        return json({ error: 'flux pas encore copié par le cron (patiente une minute)' }, 503);
+      }
       // Secours (flux pas encore copié, ou au-delà de la limite de flux suivis) : appel direct avec cache court
       const cache = caches.default;
       let r = await cache.match(req);
