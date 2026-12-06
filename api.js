@@ -346,7 +346,7 @@ async function planAt(env, q) {
   const dests = new Map();
   for (const d of await nearStops(env, to, postMax === 0 ? 30 : radius(to, postMax), 20)) dests.set(refKey(d), d);
   if (to.ref) dests.set(refKey(to.ref), to.ref);
-  const dbg = res.debug = { origins: origins.length, dests: dests.size }; // diagnostic affiché si aucun trajet
+  const dbg = res.debug = { origins: origins.length, dests: dests.size, oF: [...new Set(origins.map((o) => o.I.id))].join(','), dF: [...new Set([...dests.values()].map((d) => d.I.id))].join(',') }; // diagnostic affiché si aucun trajet
   if (!origins.length || !dests.size) return json(res);
 
   // Courses qui passent par un arrêt d'arrivée (lu dans les dalles d'arrivée : aucun paquet de courses à charger)
@@ -557,7 +557,11 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     // Gare : reconnue sans téléchargement (nom « gare / Bahnhof / stazione / station » ou voie numérotée)
     const railStop = new Map(marked.map((k) => { const s = lab.get(k).s; return [k, /\b(gare|bahnhof|stazione|station|hbf|bf)\b/i.test(s[1] || '') || /^\d{1,2}[A-H]?$/.test(String(s[4] || ''))]; }));
     const score = (k) => lb(lab.get(k).s, lab.get(k).t) - (railStop.get(k) ? 40 * 60e3 : 0);
-    marked.sort((a, b) => score(a) - score(b)); marked = marked.slice(0, 400);
+    marked.sort((a, b) => score(a) - score(b));
+    // moitié « plus tôt », moitié « plus près de l'arrivée » : sinon les arrêts proches du départ évincent la gare d'arrivée (ex. Sion)
+    { const dist = (k) => { const x = lab.get(k).s; return km({ lat: x[2], lon: x[3] }, to); };
+      const near = [...marked].sort((a, b) => dist(a) - dist(b)).slice(0, 200);
+      marked = [...new Set([...near, ...marked.slice(0, 250)])]; }
     const trips = new Map(), next = [];
     const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + 60 * 60e3); });
     for (const [mi, key] of marked.entries()) {
@@ -580,7 +584,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
       const base = dayBase(tr.I.tz, tr.ymd), st = t.tr[4], sb = t.B.s[st[tr.bp][0]];
       const dBoard = sb ? km({ lat: sb[2], lon: sb[3] }, to) : Infinity;
       // course qui dessert un arrêt d'arrivée plus loin : on la termine directement (aucune élagage)
-      const rr = _a && _a.get(tr.I.id + '|' + tr.ti + '|' + tr.ymd);
+      const rr = _a && _a.get(tr.I.id + '|' + tr.ti + '|' + tr.ymd); if (rr) dbg.seen = (dbg.seen || 0) + 1;
       if (rr && rr.pos > tr.bp && st[rr.pos]) {
         const g = st[rr.pos][0], s = t.B.s[g], at = base + st[rr.pos][1] * 1000, key = tr.I.id + '|' + g, cur = lab.get(key);
         if (s && (!cur || at < cur.t)) { lab.set(key, { t: at, I: tr.I, g, k: s[5], s, par: { kind: 'trip', I: tr.I, ti: tr.ti, ymd: tr.ymd, bp: tr.bp, ap: rr.pos, from: tr.from } }); }
@@ -602,20 +606,23 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     // Correspondances à pied (moins de 250 m, même dalle)
     // Correspondances à pied (moins de 250 m, y compris dans la dalle voisine)
     const nx = [...new Set(next)];
-    const nTiles = await pmap(nx, async (key) => { const L = lab.get(key); return Promise.all(tilesAround(L.I, { lat: L.s[2], lon: L.s[3] }, 400).map(async (k) => [k, await tile(env, L.I, k)])); });
+    // toutes les sources installées : on peut changer d'horaire à pied (ex. horaire officiel ↔ autre source)
+    const allI = await infos(env);
+    const nTiles = await pmap(nx, async (key) => { const L = lab.get(key), p = { lat: L.s[2], lon: L.s[3] };
+      return (await Promise.all(allI.map((J) => Promise.all(tilesAround(J, p, 400).map(async (k) => [k, await tile(env, J, k).catch(() => null), J]))))).flat(); });
     for (const [ni, key] of nx.entries()) {
       const L = lab.get(key);
-      for (const [k, T] of nTiles[ni]) { if (!T) continue;
+      for (const [k, T, J] of nTiles[ni]) { if (!T) continue;
         for (const [g2, s2] of Object.entries(T.s)) {
-          const d = km({ lat: L.s[2], lon: L.s[3] }, { lat: s2[2], lon: s2[3] }) * 1000; if (d > 400 || +g2 === L.g) continue;
-          const k2 = L.I.id + '|' + g2, at = L.t + walkSec(d) * 1000, cur = lab.get(k2);
-          if (!cur || at < cur.t) { lab.set(k2, { t: at, I: L.I, g: +g2, k, s: s2, par: { kind: 'walk', from: key, d } }); next.push(k2); tryDest(k2, at); }
+          const d = km({ lat: L.s[2], lon: L.s[3] }, { lat: s2[2], lon: s2[3] }) * 1000; if (d > 400 || (J.id === L.I.id && +g2 === L.g)) continue;
+          const k2 = J.id + '|' + g2, at = L.t + walkSec(d) * 1000, cur = lab.get(k2);
+          if (!cur || at < cur.t) { lab.set(k2, { t: at, I: J, g: +g2, k, s: s2, par: { kind: 'walk', from: key, d } }); next.push(k2); tryDest(k2, at); }
         }
       }
     }
     marked = next;
   }
-  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'reach1';
+  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'near1';
   if (!best) return null;
   // Reconstitution du trajet
   const chain = []; for (let k = best.key; k; ) { const L = lab.get(k); chain.unshift({ key: k, L }); if (L.par.kind === 'start') break; k = L.par.from; }
