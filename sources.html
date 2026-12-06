@@ -100,6 +100,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <button id="iRefresh">Actualiser</button>
       <button class="pri" id="iAll">Tout mettre à jour</button>
       <button id="iStop" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter</button>
+      <button id="iPurge" title="Supprimer tous les fichiers .json de R2" style="border-color:#ef4444;color:#ef4444">🗑️ .json</button>
       <input id="iq" placeholder="Filtrer les sources installées…" style="flex:1;min-width:120px">
     </div>
     <div id="stor" class="card" style="display:block"><b>Stockage Cloudflare R2</b><div class="meta">Calcul…</div></div>
@@ -751,7 +752,6 @@ async function loadGithub(){
     const r=j.runs[0];
     el.innerHTML=r?`🟡 Indexation GitHub ${r.status==='queued'?'en file':'en cours depuis '+Math.max(1,Math.round((Date.now()-new Date(r.started))/60000))+' min'} · <a target="_blank" rel="noopener">voir le journal</a>`:'⚪ Aucune indexation GitHub en cours.';
     if(r)el.querySelector('a').href=r.url;
-    $('iStop').disabled=!r&&!inst.some(f=>f.stat?.running);
   }catch(e){el.textContent=''}
 }
 async function loadInst(){
@@ -887,9 +887,27 @@ $('iStop').onclick=async()=>{
   if(!confirm('Arrêter l’indexation en cours ?\nLes sources non terminées restent dans la file d’attente et seront traitées au prochain lancement.'))return;
   try{
     const r=await fetch(LS('wurl')+'/github/stop',{method:'POST',headers:auth()});const j=await r.json().catch(()=>({}));
-    log(r.ok?'⏹ Arrêt demandé'+(j.cancelled?' : '+j.cancelled+' exécution(s) GitHub annulée(s).':'.')+(j.error?' ('+j.error+')':''):'Erreur '+r.status+' : '+(j.error||''));
+    if(!r.ok){log('Erreur '+r.status+' : '+(j.error||''));return}
+    log(j.cancelled?'⏹ Workflow GitHub arrêté ('+j.cancelled+' exécution(s) annulée(s)).':'⏹ Signal d’arrêt envoyé'+(j.error?' — '+j.error:'')+'.');
+    // GitHub met quelques secondes à confirmer l'annulation
+    for(let i=0;i<6;i++){await new Promise(ok=>setTimeout(ok,5000));await loadGithub();if(/Aucune indexation/.test($('ghRun').textContent)){log('✅ Plus aucune indexation GitHub en cours.');break}}
   }catch(e){log('Erreur : '+e.message)}
-  setTimeout(loadInst,3000);
+  loadInst();
+};
+$('iPurge').onclick=async()=>{
+  if(!confirm('Supprimer TOUS les fichiers .json de R2 ?\n\nCe sont les index des horaires : l’app n’aura plus d’horaires tant que les sources ne sont pas réindexées. Les sources installées seront remises automatiquement dans la file d’indexation.'))return;
+  if(prompt('Pour confirmer, tape SUPPRIMER')!=='SUPPRIMER')return log('Suppression annulée.');
+  let total=0,cursor='';
+  try{
+    for(;;){
+      const r=await fetch(LS('wurl')+'/storage/purge-json'+(cursor?'?cursor='+encodeURIComponent(cursor):''),{method:'POST',headers:auth()});
+      const j=await r.json().catch(()=>({}));
+      if(!r.ok){log('Erreur '+r.status+' : '+(j.error||''));break}
+      total+=j.deleted;log('🗑️ '+total+' fichier(s) .json supprimé(s)'+(j.done?' — terminé.':'…'));
+      if(j.done)break; cursor=j.cursor;
+    }
+  }catch(e){log('Erreur : '+e.message)}
+  loadInst();
 };
 $('iRefresh').onclick=loadInst;$('iq').oninput=renderInst;
 $('iAll').onclick=async()=>{

@@ -30,9 +30,11 @@ const gh = (env, path, opt = {}) => fetch(`https://api.github.com/repos/${env.GH
   headers: { Authorization: 'Bearer ' + env.GH_TOKEN, Accept: 'application/vnd.github+json', 'User-Agent': 'BusDirect', ...(opt.headers || {}) } });
 async function indexRuns(env) {
   const out = [];
-  for (const status of ['in_progress', 'queued']) {
+  for (const status of ['in_progress', 'queued', 'waiting', 'requested', 'pending']) {
     const r = await gh(env, `/actions/runs?status=${status}&per_page=50`);
-    if (!r.ok) throw new Error('GitHub ' + r.status + (r.status === 403 || r.status === 404 ? ' : ajoute la permission « Actions : Read and write » au token' : ''));
+    if (r.status === 401) throw new Error('GitHub 401 : le secret GH_TOKEN est invalide ou expiré');
+    if (r.status === 403 || r.status === 404) throw new Error('GitHub ' + r.status + ' : vérifie GH_REPO (' + env.GH_REPO + ') et la permission « Actions : Read and write » du token');
+    if (!r.ok) throw new Error('GitHub ' + r.status);
     for (const x of (await r.json()).workflow_runs || [])
       if (/busdirect-index/.test(x.path || '') || /indexation GTFS/.test(x.name || '')) out.push({ id: x.id, status: x.status, started: x.run_started_at || x.created_at, url: x.html_url, event: x.event });
   }
@@ -116,6 +118,28 @@ const H = {
       return json({ total, count, by, per, free: FREE, available: Math.max(0, FREE - total) }, 200, { 'Cache-Control': 'no-store' });
     }
 
+    // Suppression de tous les fichiers .json de R2 (index), par paquets pour rester dans les limites
+    if (p === '/storage/purge-json' && req.method === 'POST') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      // startAfter (dernière clé vue) plutôt qu'un curseur : fiable même pendant les suppressions
+      let deleted = 0, after = url.searchParams.get('cursor') || undefined, ops = 0, more = false;
+      do {
+        const l = await env.BUCKET.list({ startAfter: after, limit: 1000 }); ops++;
+        const all = l.objects.map((o) => o.key), keys = all.filter((k) => k.endsWith('.json'));
+        if (keys.length) { await env.BUCKET.delete(keys); ops++; deleted += keys.length; }
+        more = l.truncated && all.length > 0; if (all.length) after = all[all.length - 1];
+      } while (more && ops < 30);
+      const cursor = after;
+      if (!more) {
+        // Les sources installées devront être réindexées
+        const st = await getStatus(env), ids = (await getConfig(env)).filter((f) => f.kind === 'static').map((f) => f.id);
+        ids.forEach((id) => delete st[id]);
+        await env.CFG.put('status', JSON.stringify(st)); await env.CFG.put('trash', '[]');
+        if (ids.length) { await queue(env, ids); kick(env, ctx); }
+      }
+      return json({ ok: true, deleted, done: !more, cursor: more ? cursor : null });
+    }
+
     // Workflow GitHub : état en cours
     if (p === '/github' && req.method === 'GET') {
       if (!env.GH_TOKEN || !env.GH_REPO) return json({ configured: false, runs: [] });
@@ -128,9 +152,18 @@ const H = {
       await env.CFG.put('stop', String(Date.now())); // le script s'arrête avant la source suivante
       let cancelled = 0, error = null;
       if (env.GH_TOKEN && env.GH_REPO) {
-        try { for (const run of await indexRuns(env)) { const r = await gh(env, `/actions/runs/${run.id}/cancel`, { method: 'POST' }); if (r.ok || r.status === 202) cancelled++; else error = 'GitHub ' + r.status; } }
-        catch (e) { error = e.message; }
-      }
+        try {
+          const runs = await indexRuns(env);
+          for (const run of runs) {
+            let r = await gh(env, `/actions/runs/${run.id}/cancel`, { method: 'POST' });
+            // Si l'annulation normale est refusée, annulation forcée
+            if (!(r.ok || r.status === 202)) r = await gh(env, `/actions/runs/${run.id}/force-cancel`, { method: 'POST' });
+            if (r.ok || r.status === 202) cancelled++;
+            else error = 'GitHub ' + r.status + (r.status === 403 ? ' : le token n’a pas la permission « Actions : Read and write »' : r.status === 409 ? ' : exécution déjà terminée' : '');
+          }
+          if (!runs.length) error = 'aucune exécution GitHub en cours';
+        } catch (e) { error = e.message; }
+      } else error = 'secret GH_TOKEN ou variable GH_REPO absents : seul le signal d’arrêt a été envoyé';
       // Les sources en cours de traitement repassent en attente
       const st = await getStatus(env), pend = JSON.parse((await env.CFG.get('pending')) || '[]');
       for (const [id, s] of Object.entries(st)) if (s.running) { delete st[id]; pend.unshift(id); }
