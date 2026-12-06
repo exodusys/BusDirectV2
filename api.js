@@ -557,7 +557,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     // Gare : reconnue sans téléchargement (nom « gare / Bahnhof / stazione / station » ou voie numérotée)
     const railStop = new Map(marked.map((k) => { const s = lab.get(k).s; return [k, /\b(gare|bahnhof|stazione|station|hbf|bf)\b/i.test(s[1] || '') || /^\d{1,2}[A-H]?$/.test(String(s[4] || ''))]; }));
     const score = (k) => lb(lab.get(k).s, lab.get(k).t) - (railStop.get(k) ? 40 * 60e3 : 0);
-    marked.sort((a, b) => score(a) - score(b)); marked = marked.slice(0, 120);
+    marked.sort((a, b) => score(a) - score(b)); marked = marked.slice(0, 400);
     const trips = new Map(), next = [];
     const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + 60 * 60e3); });
     for (const [mi, key] of marked.entries()) {
@@ -571,7 +571,9 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
       }
     }
     const isRailTr = (tr) => { const ty = tr.ty; return ty === 2 || (ty >= 100 && ty < 200); };
-    const trList = [...trips.values()].sort((a, b) => isRailTr(b) - isRailTr(a)).slice(0, 70); dbg.rounds.at(-1).trips = trips.size; dbg.rounds.at(-1).rail = trList.filter(isRailTr).length;
+    // ordre : trains d'abord, puis courses montées aux arrêts les plus prometteurs ; jusqu'à 400 courses par étape
+    const rank = new Map(marked.map((k, i) => [k, i]));
+    const trList = [...trips.values()].sort((a, b) => (isRailTr(b) - isRailTr(a)) || ((rank.get(a.from) ?? 1e9) - (rank.get(b.from) ?? 1e9))).slice(0, 400); dbg.rounds.at(-1).trips = trips.size; dbg.rounds.at(-1).rail = trList.filter(isRailTr).length;
     const loaded_ = null; const loaded = await pmap(trList, (tr) => trip(env, tr.I, tr.ti).catch(() => null));
     for (const [ti_, tr] of trList.entries()) {
       const t = loaded[ti_]; if (!t) continue;
