@@ -589,10 +589,10 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     marked.sort((a, b) => score(a) - score(b));
     // moitié « plus tôt », moitié « plus près de l'arrivée » : sinon les arrêts proches du départ évincent la gare d'arrivée (ex. Sion)
     { const dist = (k) => { const x = lab.get(k).s; return km({ lat: x[2], lon: x[3] }, to); };
-      const near = [...marked].sort((a, b) => dist(a) - dist(b)).slice(0, 60);
-      marked = [...new Set([...near, ...marked.slice(0, 80)])]; }
+      const near = [...marked].sort((a, b) => dist(a) - dist(b)).slice(0, 30);
+      marked = [...new Set([...near, ...marked.slice(0, 40)])]; }
     const trips = new Map(), next = [];
-    const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + 30 * 60e3); });
+    const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + 20 * 60e3); });
     for (const [mi, key] of marked.entries()) {
       const L = lab.get(key), deps = depLists[mi];
       // Comme RAPTOR : à chaque arrêt, seule la première course de chaque ligne et direction compte
@@ -606,7 +606,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     const isRailTr = (tr) => { const ty = tr.ty; return ty === 2 || (ty >= 100 && ty < 200); };
     // ordre : trains d'abord, puis courses montées aux arrêts les plus prometteurs ; jusqu'à 400 courses par étape
     const rank = new Map(marked.map((k, i) => [k, i]));
-    const trList = [...trips.values()].sort((a, b) => (isRailTr(b) - isRailTr(a)) || ((rank.get(a.from) ?? 1e9) - (rank.get(b.from) ?? 1e9))).slice(0, 120); dbg.rounds.at(-1).trips = trips.size; dbg.rounds.at(-1).rail = trList.filter(isRailTr).length;
+    const trList = [...trips.values()].sort((a, b) => (isRailTr(b) - isRailTr(a)) || ((rank.get(a.from) ?? 1e9) - (rank.get(b.from) ?? 1e9))).slice(0, 60); dbg.rounds.at(-1).trips = trips.size; dbg.rounds.at(-1).rail = trList.filter(isRailTr).length;
     const loaded_ = null; const loaded = await pmap(trList, (tr) => trip(env, tr.I, tr.ti).catch(() => null));
     for (const [ti_, tr] of trList.entries()) {
       const t = loaded[ti_]; if (!t) continue;
@@ -651,7 +651,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     }
     marked = next;
   }
-  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'lite1';
+  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'lite2';
   if (!best) return null;
   // Reconstitution du trajet
   const chain = []; for (let k = best.key; k; ) { const L = lab.get(k); chain.unshift({ key: k, L }); if (L.par.kind === 'start') break; k = L.par.from; }
