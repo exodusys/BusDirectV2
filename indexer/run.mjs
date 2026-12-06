@@ -6,6 +6,7 @@ export async function main(BUCKET, maxMs = 5 * 3600e3) {
   await env.CFG.put('lock', '0'); // une seule exécution à la fois (groupe de concurrence GitHub)
   await emptyTrash(env, 5000);
   const res = await runBatch(env, { batch: 100000, maxMs, by: 'github' });
+  await emptyTrash(env, 5000); // fichiers des sources supprimées pendant l'exécution
   for (const r of res) console.log(`${r.id} : ${r.status}${r.stops != null ? ` (${r.stops} arrêts, ${r.trips} courses)` : ''}`);
   console.log(`${res.length} source(s) traitée(s).`);
   return res;
