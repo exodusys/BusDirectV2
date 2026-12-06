@@ -233,10 +233,11 @@ function tilesAround(I, p, radiusM) {
   return out.slice(0, 25);
 }
 const inBox = (I, p, m) => !I.bbox || (p.lat > I.bbox[0] - m && p.lat < I.bbox[2] + m && p.lon > I.bbox[1] - m && p.lon < I.bbox[3] + m);
+let ACTIVE = null; // sources qui ont des courses le jour cherché (ex. horaire 2026 vs 2027)
 async function nearStops(env, p, radiusM, max = 20) {
   const out = [];
   for (const I of await infos(env)) {
-    if (!inBox(I, p, 0.05)) continue;
+    if (!inBox(I, p, 0.05) || (ACTIVE && !ACTIVE.has(I.id))) continue;
     for (const k of tilesAround(I, p, radiusM)) {
       const T = await tile(env, I, k); if (!T) continue;
       for (const [g, s] of Object.entries(T.s)) { const d = km(p, { lat: s[2], lon: s[3] }) * 1000; if (d <= radiusM) out.push({ I, g: +g, k, s, d }); }
@@ -301,7 +302,7 @@ const json = (d, s = 200, h = {}) => new Response(JSON.stringify(d), { status: s
 const refKey = (r) => r.I.id + '|' + r.g;
 
 // Comme les apps des CFF : s'il n'y a plus rien ce soir (ni dans les prochaines heures), les premiers trajets du lendemain
-async function plan(env, q) {
+async function planCheck(env, q) {
   const r = await planAt(env, q);
   if (q.get('pageCursor') || q.get('arriveBy') === 'true') return r;
   const j = await r.clone().json().catch(() => null);
@@ -311,18 +312,38 @@ async function plan(env, q) {
   const all = await infos(env), day = localYmd(tz, t);
   const covered = (await Promise.all(all.map((x) => dayBits(env, x, day).catch(() => null)))).some(Boolean);
   if (all.length && !covered) { j.noData = { date: day, months: [...new Set(all.flatMap((x) => x.months || []))].sort() }; return json(j); }
-  const ymd = localYmd(tz, t), hour = (t - dayBase(tz, ymd)) / 3600e3;
-  if (hour < 15) return r; // en journée, « aucun trajet » reste la vraie réponse
-  // lendemain à 4 h 30, puis 6 h 30 et 8 h 30 si rien (heure locale), fenêtre de 2 h à chaque fois
-  let j2 = null;
-  for (const h of [4.5, 6.5, 8.5]) {
-    const q2 = new URLSearchParams(q); q2.set('time', new Date(dayBase(tz, addDays(ymd, 1)) + h * 3600e3).toISOString()); q2.set('searchWindow', '7200');
-    j2 = await (await planAt(env, q2)).json().catch(() => null);
-    if (j2 && (j2.itineraries || []).length) break;
+  return json(j);
+}
+async function plan(env, q) {
+  // Comme l'app CFF : toujours les 5 prochains trajets, quitte à chercher plus tard ou le lendemain
+  if (q.get('pageCursor') || q.get('arriveBy') === 'true') return planAt(env, q);
+  const WANT = 5, T0 = Date.now(), t00 = +new Date(q.get('time') || Date.now());
+  let t = t00, first = null, its = [], dbg = [];
+  for (let k = 0; k < 10 && its.length < WANT && t < t00 + 36 * 3600e3 && Date.now() - T0 < 30e3; k++) {
+    const q2 = new URLSearchParams(q); q2.set('time', new Date(t).toISOString()); q2.set('searchWindow', '7200');
+    const j = await (await planAt(env, q2)).json().catch(() => null);
+    if (!j || j.error) return json(j || { error: 'erreur' });
+    first ||= j; if (j.debug) dbg.push(j.debug);
+    const fresh = (j.itineraries || []).filter((x) => !its.some((y) => y.startTime === x.startTime && y.endTime === x.endTime));
+    its.push(...fresh);
+    if (fresh.length) { const ft = fresh.at(-1).legs.find((l) => l.mode !== 'WALK'); t = +new Date(ft.scheduledStartTime || ft.startTime) + 60e3; }
+    else t += 2 * 3600e3; // rien dans ce créneau (nuit) : on avance de 2 h
   }
-  if (!j2 || !(j2.itineraries || []).length) { if (j2?.debug) { j.debug = { ce_soir: j.debug, demain_8h30: j2.debug }; return json(j); } return r; }
-  j2.nextDay = true; j2.direct = j.direct || [];
-  return json(j2);
+  if (!its.length) return planOld(env, q, first);
+  const tz = (await infos(env))[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t00);
+  its.sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
+  for (const x of its) if (localYmd(tz, +new Date(x.startTime)) !== d0) x.nextDay = true;
+  first.itineraries = its.slice(0, Math.max(WANT, its.length));
+  if (its.every((x) => x.nextDay)) first.nextDay = true;
+  const last = first.itineraries.at(-1); first.nextPageCursor = iso(+new Date(last.legs.find((l) => l.mode !== 'WALK').scheduledStartTime) + 60e3);
+  return json(first);
+}
+async function planOld(env, q, j) {
+  // aucun trajet sur 36 h : message « pas d'horaire » si aucune source ne couvre la date
+  const t = +new Date(q.get('time') || Date.now()), all = await infos(env), tz = all[0]?.tz || 'Europe/Zurich', day = localYmd(tz, t);
+  const covered = (await Promise.all(all.map((x) => dayBits(env, x, day).catch(() => null)))).some(Boolean);
+  if (all.length && !covered) j.noData = { date: day, months: [...new Set(all.flatMap((x) => x.months || []))].sort() };
+  return json(j);
 }
 async function planAt(env, q) {
   const T0 = Date.now(); // durée maximale du calcul : on s'arrête toujours avec ce qui a été trouvé
@@ -340,6 +361,11 @@ async function planAt(env, q) {
   }
   if (q.get('transitModes') === '' || directM < 50) return json(res);
 
+  { const all = await infos(env), tz = all[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t0), d1 = addDays(d0, 1);
+    const ok = await Promise.all(all.map(async (x) => (await dayBits(env, x, d0).catch(() => null)) || (await dayBits(env, x, d1).catch(() => null))));
+    ACTIVE = new Set(all.filter((x, i) => ok[i]).map((x) => x.id)); if (!ACTIVE.size) ACTIVE = null; }
+  if (from.ref && ACTIVE && !ACTIVE.has(from.ref.I.id)) delete from.ref; // arrêt d'un horaire inactif : on prend l'arrêt équivalent de l'horaire actif
+  if (to.ref && ACTIVE && !ACTIVE.has(to.ref.I.id)) delete to.ref;
   const radius = (p, maxS) => (p.ref ? 250 : Math.min(1000, (maxS * WALK) / 1.3));
   const origins = await nearStops(env, from, radius(from, preMax), 12);
   if (from.ref && !origins.some((o) => refKey(o) === refKey(from.ref))) origins.unshift(from.ref);
@@ -610,7 +636,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     // Correspondances à pied (moins de 250 m, y compris dans la dalle voisine)
     const nx = [...new Set(next)];
     // toutes les sources installées : on peut changer d'horaire à pied (ex. horaire officiel ↔ autre source)
-    const allI = await infos(env);
+    const allI = (await infos(env)).filter((J) => !ACTIVE || ACTIVE.has(J.id));
     const nTiles = await pmap(nx, async (key) => { const L = lab.get(key), p = { lat: L.s[2], lon: L.s[3] };
       return (await Promise.all(allI.map((J) => Promise.all(tilesAround(J, p, 400).map(async (k) => [k, await tile(env, J, k).catch(() => null), J]))))).flat(); });
     for (const [ni, key] of nx.entries()) {
@@ -625,7 +651,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     }
     marked = next;
   }
-  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'fast1';
+  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'next5';
   if (!best) return null;
   // Reconstitution du trajet
   const chain = []; for (let k = best.key; k; ) { const L = lab.get(k); chain.unshift({ key: k, L }); if (L.par.kind === 'start') break; k = L.par.from; }
