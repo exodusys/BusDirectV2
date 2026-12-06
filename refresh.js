@@ -35,7 +35,11 @@ export async function deleteFeeds(env, ids) {
   await locked(async () => { const st = await getStatus(env); ids.forEach((id) => delete st[id]); await env.CFG.put('status', JSON.stringify(st)); });
   const pend = JSON.parse((await env.CFG.get('pending')) || '[]').filter((id) => !ids.has(id));
   await env.CFG.put('pending', JSON.stringify(pend));
-  const keys = [...ids].flatMap((id) => ['gtfs/' + id + '.zip', 'cfg/meta:' + id, 'idx/' + id + '/meta.json']);
+  // Tous les fichiers de la source : GTFS, métadonnées, index (le reste du dossier idx/ est vidé par emptyTrash), recherche, copie temps réel
+  const keys = [...ids].flatMap((id) => ['gtfs/' + id + '.zip', 'cfg/meta:' + id, 'idx/' + id + '/meta.json', 'idx/' + id + '/search.json', 'rt/' + id + '.pb']);
+  const rts = JSON.parse((await env.CFG.get('rt_state')) || '{}'); let rtChanged = false;
+  for (const id of ids) if (rts[id]) { delete rts[id]; rtChanged = true; }
+  if (rtChanged) await env.CFG.put('rt_state', JSON.stringify(rts));
   for (let i = 0; i < keys.length; i += 1000) await env.BUCKET.delete(keys.slice(i, i + 1000));
   const trash = JSON.parse((await env.CFG.get('trash')) || '[]');
   await env.CFG.put('trash', JSON.stringify([...new Set([...trash, ...ids])]));
