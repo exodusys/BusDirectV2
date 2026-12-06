@@ -1,7 +1,7 @@
 // Accès à R2 depuis GitHub Actions (API compatible S3), avec la même interface que le binding du Worker.
 import { S3Client, GetObjectCommand, PutObjectCommand, HeadObjectCommand, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
 
-export function r2Bucket() {
+export async function r2Bucket() {
   const clean = (v) => String(v || '').replace(/\s+/g, '');
   const raw = clean(process.env.R2_ACCOUNT_ID), R2_ACCESS_KEY_ID = clean(process.env.R2_ACCESS_KEY_ID), R2_SECRET_ACCESS_KEY = clean(process.env.R2_SECRET_ACCESS_KEY);
   const R2_BUCKET = clean(process.env.R2_BUCKET) || 'busdirect-gtfs';
@@ -13,7 +13,14 @@ export function r2Bucket() {
   if (R2_SECRET_ACCESS_KEY.length !== 64) console.warn('⚠ R2_SECRET_ACCESS_KEY ne fait pas 64 caractères : vérifie que c’est bien le « Secret Access Key ».');
   const endpoint = `https://${id}.r2.cloudflarestorage.com`;
   console.log('R2 : compte ' + id.slice(0, 4) + '…' + id.slice(-4) + ', bucket ' + R2_BUCKET);
-  const s3 = new S3Client({ region: 'auto', endpoint, forcePathStyle: true,
+  // Connexions gardées ouvertes et nombreuses : des dizaines d'envois simultanés sans renégocier TLS à chaque fichier
+  let requestHandler;
+  try {
+    const { NodeHttpHandler } = await import('@smithy/node-http-handler');
+    const https = await import('node:https');
+    requestHandler = new NodeHttpHandler({ httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 96 }), connectionTimeout: 10000, requestTimeout: 60000 });
+  } catch (e) { console.warn('Gestionnaire HTTP par défaut (' + e.message + ')'); }
+  const s3 = new S3Client({ region: 'auto', endpoint, forcePathStyle: true, maxAttempts: 5, ...(requestHandler ? { requestHandler } : {}),
     credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY } });
   const Bucket = R2_BUCKET;
   const notFound = (e) => e?.$metadata?.httpStatusCode === 404 || e?.name === 'NoSuchKey' || e?.name === 'NotFound';

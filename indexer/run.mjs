@@ -62,5 +62,5 @@ async function run(BUCKET, maxMs) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { r2Bucket } = await import('./r2.mjs');
-  main(r2Bucket()).catch((e) => { console.error(e); process.exit(1); });
+  main(await r2Bucket()).catch((e) => { console.error(e); process.exit(1); });
 }
