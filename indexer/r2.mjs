@@ -1,5 +1,8 @@
 // Accès à R2 depuis GitHub Actions (API compatible S3), avec la même interface que le binding du Worker.
-import { S3Client, GetObjectCommand, PutObjectCommand, HeadObjectCommand, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
+import { S3Client, GetObjectCommand, PutObjectCommand, HeadObjectCommand, ListObjectsV2Command, DeleteObjectsCommand, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand } from '@aws-sdk/client-s3';
+import { mkdirSync, writeFileSync, existsSync, statSync, createReadStream, rmSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { Readable } from 'node:stream';
 
 export async function r2Bucket(bucketName) {
   const clean = (v) => String(v || '').replace(/\s+/g, '');
@@ -29,14 +32,46 @@ export async function r2Bucket(bucketName) {
     return { body, size: r.ContentLength, arrayBuffer: () => new Response(body).arrayBuffer(), text: () => new Response(body).text(), json: () => new Response(body).json() };
   };
   const toBuf = async (v) => typeof v === 'string' ? Buffer.from(v) : v instanceof ReadableStream ? Buffer.from(await new Response(v).arrayBuffer()) : Buffer.from(v instanceof ArrayBuffer ? new Uint8Array(v) : v);
+  // Copie locale des fichiers GTFS sur le disque du runner : l'indexation les lit sur place au lieu de les retélécharger depuis R2
+  const LOCAL = '/tmp/r2cache/' + Bucket + '/', loc = (k) => LOCAL + k, isLocal = (k) => k.startsWith('gtfs/');
+  const localObj = (k, range) => {
+    const size = statSync(loc(k)).size, start = range ? range.offset ?? Math.max(0, size - range.suffix) : 0, end = range ? (range.length != null ? start + range.length - 1 : size - 1) : size - 1;
+    const body = () => Readable.toWeb(createReadStream(loc(k), { start, end, highWaterMark: 1 << 20 }));
+    const b = body();
+    return { body: b, size, arrayBuffer: () => new Response(b).arrayBuffer(), text: () => new Response(b).text(), json: () => new Response(b).json() };
+  };
+  // Envoi en plusieurs morceaux simultanés pour les gros fichiers (bien plus rapide qu'un seul envoi)
+  const PART = 16 * 1024 * 1024;
+  async function multipart(Key, buf, opts) {
+    const { UploadId } = await s3.send(new CreateMultipartUploadCommand({ Bucket, Key, ContentType: opts.httpMetadata?.contentType || 'application/octet-stream', Metadata: opts.customMetadata }));
+    try {
+      const n = Math.ceil(buf.length / PART), parts = new Array(n); let i = 0;
+      await Promise.all([...Array(Math.min(8, n))].map(async () => { while (i < n) { const j = i++;
+        const r = await s3.send(new UploadPartCommand({ Bucket, Key, UploadId, PartNumber: j + 1, Body: buf.subarray(j * PART, Math.min(buf.length, (j + 1) * PART)) }));
+        parts[j] = { ETag: r.ETag, PartNumber: j + 1 }; } }));
+      await s3.send(new CompleteMultipartUploadCommand({ Bucket, Key, UploadId, MultipartUpload: { Parts: parts } }));
+    } catch (e) { await s3.send(new AbortMultipartUploadCommand({ Bucket, Key, UploadId })).catch(() => {}); throw e; }
+  }
   return {
-    async head(Key) { try { const r = await s3.send(new HeadObjectCommand({ Bucket, Key })); return { size: r.ContentLength }; } catch (e) { if (notFound(e)) return null; throw e; } },
+    async head(Key) {
+      if (isLocal(Key) && existsSync(loc(Key))) return { size: statSync(loc(Key)).size }; try { const r = await s3.send(new HeadObjectCommand({ Bucket, Key })); return { size: r.ContentLength }; } catch (e) { if (notFound(e)) return null; throw e; } },
     async get(Key, o) {
+      if (isLocal(Key) && existsSync(loc(Key))) return localObj(Key, o?.range);
+      if (isLocal(Key) && !o?.range) { // premier accès : téléchargé une fois sur le disque, puis lu sur place
+        try { const r = await s3.send(new GetObjectCommand({ Bucket, Key })); mkdirSync(dirname(loc(Key)), { recursive: true });
+          writeFileSync(loc(Key), Buffer.from(await r.Body.transformToByteArray())); return localObj(Key); } catch (e) { if (notFound(e)) return null; throw e; }
+      }
+      if (isLocal(Key) && o?.range) { // lecture partielle d'un GTFS pas encore sur le disque : on le rapatrie en entier une seule fois
+        const full = await this.get(Key); if (!full) return null; full.body.cancel?.(); return localObj(Key, o.range);
+      }
       const Range = o?.range ? `bytes=${o.range.offset}-${o.range.offset + o.range.length - 1}` : undefined;
       try { return wrap(await s3.send(new GetObjectCommand({ Bucket, Key, Range }))); } catch (e) { if (notFound(e)) return null; throw e; }
     },
     async put(Key, v, opts = {}) {
-      await s3.send(new PutObjectCommand({ Bucket, Key, Body: await toBuf(v), ContentType: opts.httpMetadata?.contentType || 'application/json', Metadata: opts.customMetadata }));
+      const buf = await toBuf(v);
+      if (isLocal(Key)) { mkdirSync(dirname(loc(Key)), { recursive: true }); writeFileSync(loc(Key), buf); }
+      if (buf.length > 4 * PART) return multipart(Key, buf, opts);
+      await s3.send(new PutObjectCommand({ Bucket, Key, Body: buf, ContentType: opts.httpMetadata?.contentType || 'application/json', Metadata: opts.customMetadata }));
     },
     async list({ prefix = '', cursor, limit = 1000 } = {}) {
       const r = await s3.send(new ListObjectsV2Command({ Bucket, Prefix: prefix, ContinuationToken: cursor, MaxKeys: limit }));
@@ -44,6 +79,7 @@ export async function r2Bucket(bucketName) {
     },
     async delete(keys) {
       keys = [].concat(keys);
+      for (const k of keys) if (isLocal(k) && existsSync(loc(k))) rmSync(loc(k));
       for (let i = 0; i < keys.length; i += 1000)
         await s3.send(new DeleteObjectsCommand({ Bucket, Delete: { Objects: keys.slice(i, i + 1000).map((Key) => ({ Key })) } }));
     },
