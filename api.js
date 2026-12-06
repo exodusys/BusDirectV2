@@ -46,7 +46,7 @@ async function infos(env) { return (await Promise.all((await config(env)).filter
 // Emplacement d'un fichier d'index : par empreinte de contenu (format 5) ou par dossier de version (formats 3-4)
 const fkey = (I, kind, name) => (I.h ? (I.h[kind]?.[name] ? `idx/${I.id}/o/${I.h[kind][name]}.json` : null) : `idx/${I.id}/${I.v}/${kind}/${name}.json`);
 // Plus de fichiers gardés en mémoire dans le téléphone que dans le Worker ; une seule requête par fichier même si plusieurs calculs le demandent
-const BIG = typeof window !== 'undefined' ? 6 : 1, inflight = new Map();
+const BIG = typeof window !== 'undefined' ? 2 : 1, inflight = new Map();
 async function getJson(env, key, cache, max) {
   if (!key) return null;
   if (cache.has(key)) return lru(cache, key, cache.get(key), max * BIG);
@@ -54,7 +54,7 @@ async function getJson(env, key, cache, max) {
   if (!p) { p = env.BUCKET.get(key).then((o) => (o ? o.json() : null)).finally(() => inflight.delete(key)); inflight.set(key, p); }
   return lru(cache, key, await p, max * BIG);
 }
-const tile = (env, I, k) => (I.tileSet.has(k) ? getJson(env, fkey(I, 't', k), mem.tiles, 80) : null);
+const tile = (env, I, k) => (I.tileSet.has(k) ? getJson(env, fkey(I, 't', k), mem.tiles, typeof window !== 'undefined' ? 10 : 80) : null);
 async function trip(env, I, ti) {
   const b = Math.floor(ti / I.bs), B = await getJson(env, fkey(I, 'b', b), mem.buckets, 60);
   return B ? { tr: B.t[ti - b * I.bs], B } : null;
@@ -101,7 +101,7 @@ async function realtimeLoad(env, cc) {
   }));
   // Index de secours : arrêt + heure prévue → course temps réel (si les identifiants de courses diffèrent entre l'horaire et le flux)
   const byKey = new Map();
-  for (const u of Object.values(all)) for (const x of u.stu || []) {
+  for (const u of Object.values(all)) for (const x of (u.stu || []).slice(0, 2)) { // 2 arrêts par course suffisent (mémoire du téléphone)
     const e = x.dep || x.arr; if (!e || !e.time || !x.stopId) continue;
     const sched = e.time - (e.delay || 0); byKey.set(stopBase(x.stopId) + '@' + sched, u);
   }
@@ -174,7 +174,7 @@ async function shapeSlice(env, I, sh, A, Bs, mids) {
   if (sh == null || sh < 0 || !I.shapes) return null;
   const k = fkey(I, 'sh', sh >> 6); if (!k) return null;
   let pack = mem.tiles.get(k);
-  if (!pack) { const o = await env.BUCKET.get(k); if (!o) return null; pack = await o.json(); mem.tiles.set(k, pack); }
+  if (!pack) { const o = await env.BUCKET.get(k); if (!o) return null; pack = await o.json(); lru(mem.tiles, k, pack, 20); }
   const enc = pack[sh]; if (!enc) return null;
   const c = decPoly5(enc);
   const near = (s, from) => { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const d = (c[i][0] - s[3]) ** 2 + (c[i][1] - s[2]) ** 2; if (d < bd) { bd = d; bi = i; } } return [bi, bd]; };
@@ -474,7 +474,7 @@ async function plan(env, q) {
 // Recherche à correspondances multiples : à chaque étape, on prend les courses au départ des arrêts atteints
 // et on note l'heure d'arrivée la plus tôt à chaque arrêt. Les arrêts trop loin pour battre le meilleur trajet sont ignorés.
 // Exécute fn sur chaque élément, plusieurs à la fois (les fichiers se téléchargent en parallèle au lieu de l'un après l'autre)
-async function pmap(list, fn, conc = 16) {
+async function pmap(list, fn, conc = 8) {
   const out = new Array(list.length); let i = 0;
   await Promise.all([...Array(Math.min(conc, list.length))].map(async () => { while (i < list.length) { const j = i++; out[j] = await fn(list[j], j); } }));
   return out;
@@ -490,7 +490,7 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
   }
   for (let round = 0; round <= maxTransfers && marked.length; round++) {
     // les arrêts les plus prometteurs d'abord (heure d'arrivée + distance restante)
-    marked = [...new Set(marked)].filter((k) => lb(lab.get(k).s, lab.get(k).t) < bestT).sort((a, b) => lb(lab.get(a).s, lab.get(a).t) - lb(lab.get(b).s, lab.get(b).t)).slice(0, 600);
+    marked = [...new Set(marked)].filter((k) => lb(lab.get(k).s, lab.get(k).t) < bestT).sort((a, b) => lb(lab.get(a).s, lab.get(a).t) - lb(lab.get(b).s, lab.get(b).t)).slice(0, 250);
     const trips = new Map(), next = [];
     const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + 60 * 60e3); });
     for (const [mi, key] of marked.entries()) {
@@ -503,7 +503,7 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
         if (!cur || x.e[2] < cur.bp) trips.set(tk, { I: L.I, ti: x.e[1], ymd: x.ymd, bp: x.e[2], from: key });
       }
     }
-    const trList = [...trips.values()], loaded = await pmap(trList, (tr) => trip(env, tr.I, tr.ti).catch(() => null));
+    const trList = [...trips.values()].slice(0, 400), loaded = await pmap(trList, (tr) => trip(env, tr.I, tr.ti).catch(() => null));
     for (const [ti_, tr] of trList.entries()) {
       const t = loaded[ti_]; if (!t) continue;
       const base = dayBase(tr.I.tz, tr.ymd), st = t.tr[4];

@@ -524,7 +524,7 @@ function localApi(){
   }).catch(e=>{ localApiP=null; throw e });
 }
 // Préchauffage : liste des sources, index et temps réel chargés dès l'ouverture, puis toutes les 30 s seulement quand une liste ou la carte est ouverte (le flux suisse pèse plusieurs Mo)
-setTimeout(()=>localApi().then(r=>r.warm()).catch(()=>{}),300);
+// (pas de préchauffage au démarrage : le flux temps réel suisse pèse plusieurs Mo en mémoire)
 setInterval(()=>{ if(document.visibilityState==='visible'&&(document.body.classList.contains('list-page')||document.getElementById('mapView')?.classList.contains('open'))) localApi().then(r=>r.warm()).catch(()=>{}) },30000);
 window.fetch=async(u,o={})=>{
   if(typeof u==='string'&&u.startsWith(API+'/')){
