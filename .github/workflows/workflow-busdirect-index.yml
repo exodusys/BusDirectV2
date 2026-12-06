@@ -24,7 +24,7 @@ jobs:
       - name: Installer le client R2
         run: npm install --no-save --no-package-lock @aws-sdk/client-s3
       - name: Télécharger et indexer
-        run: node --max-old-space-size=6500 indexer/run.mjs
+        run: node --max-old-space-size=12000 indexer/run.mjs
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
