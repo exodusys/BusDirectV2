@@ -10,12 +10,12 @@ async function tracked(raw) {
   const CACHE = 'cfg/storage_cache';
   let dirty = true, closed = false;
   const snapshot = () => {
-    const by = { gtfs: 0, index: 0, config: 0, autre: 0 }, per = {}, perN = {}; let total = 0, count = 0;
+    const by = { gtfs: 0, index: 0, geo: 0, rt: 0, config: 0, autre: 0 }, per = {}, perN = {}; let total = 0, count = 0;
     for (const [k, sz] of sizes) {
       if (k === CACHE) continue;
       total += sz; count++;
       const id = k.startsWith('gtfs/') ? k.slice(5).replace(/\.zip$/, '') : k.startsWith('idx/') ? k.split('/')[1] : null;
-      by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('cfg/') ? 'config' : 'autre'] += sz;
+      by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('geo/') ? 'geo' : k.startsWith('rt/') ? 'rt' : k.startsWith('cfg/') ? 'config' : 'autre'] += sz;
       if (id) per[id] = (per[id] || 0) + sz;
       if (k.startsWith('idx/')) perN[id] = (perN[id] || 0) + 1;
     }
