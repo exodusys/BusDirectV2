@@ -1,3 +1,4 @@
+export const INDEX_FMT = 3; // format de l'index (changer ce nombre provoque une réindexation)
 // Logique de téléchargement / indexation, partagée par le Worker et par GitHub Actions.
 import { buildIndex } from './gtfs.js';
 import { withAuth } from './auth.js';
@@ -44,6 +45,7 @@ const stillInstalled = async (env, id) => (await getConfig(env)).some((f) => f.i
 class Cancelled extends Error {}
 
 export async function refreshOne(env, f, force = false) {
+  const st0 = (await getStatus(env))[f.id];
   const res = await refreshInner(env, f, force).catch((e) => ({ id: f.id, status: e instanceof Cancelled ? 'annulée' : 'erreur ' + e.message, cancelled: e instanceof Cancelled }));
   // Supprimée pendant le traitement : on efface tout ce qui a été écrit
   if (res.cancelled || !(await stillInstalled(env, f.id))) {
@@ -51,7 +53,7 @@ export async function refreshOne(env, f, force = false) {
     return { id: f.id, status: 'annulée (source supprimée)' };
   }
   const m = JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}');
-  await setStatus(env, f.id, { ...res, at: new Date().toISOString(), updated: m.updated || null, running: false, pct: 100 });
+  await setStatus(env, f.id, { ...res, at: new Date().toISOString(), updated: m.updated || null, running: false, pct: 100, fmt: res.stops != null ? INDEX_FMT : st0?.fmt });
   return res;
 }
 // Progression visible dans « Installées » pendant le traitement
@@ -69,7 +71,8 @@ async function refreshInner(env, f, force) {
   if (f.uploaded) {
     if (!(await env.BUCKET.head('gtfs/' + f.id + '.zip'))) return { id: f.id, status: 'erreur fichier importé introuvable dans R2' };
     const m = JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}');
-    if (!force && m.indexed && (await env.BUCKET.head(`idx/${f.id}/meta.json`))) return { id: f.id, status: 'inchangé' };
+    const cur = await env.BUCKET.get(`idx/${f.id}/meta.json`);
+    if (!force && m.indexed && cur && (await cur.json()).fmt === INDEX_FMT) return { id: f.id, status: 'inchangé' };
     await prog(30, 'Indexation du fichier importé');
     const stats = await buildIndex(env.BUCKET, f, prog);
     await env.CFG.put('meta:' + f.id, JSON.stringify({ indexed: true, updated: m.updated || new Date().toISOString() }));
@@ -87,9 +90,9 @@ async function refreshInner(env, f, force) {
   if (r.status === 401 || r.status === 403) return { id: f.id, status: 'erreur ' + r.status + ' : clé API manquante ou refusée' };
   if (r.status === 304) {
     const m = await env.BUCKET.get(`idx/${f.id}/meta.json`);
-    if (m && (await m.json()).fmt === 2) return { id: f.id, status: 'inchangé' };
+    if (m && (await m.json()).fmt === INDEX_FMT) return { id: f.id, status: 'inchangé' };
   }
-  if (r.status === 304) { await buildIndex(env.BUCKET, f, prog); return { id: f.id, status: 'indexé' }; }
+  if (r.status === 304) { const stats = await buildIndex(env.BUCKET, f, prog); return { id: f.id, status: 'indexé', ...stats }; }
   if (!r.ok) return { id: f.id, status: 'erreur ' + r.status };
   // R2 exige une longueur connue : flux de longueur fixe si le serveur la donne, sinon lecture complète
   const len = +r.headers.get('Content-Length') || 0, enc = r.headers.get('Content-Encoding');
@@ -126,6 +129,7 @@ export async function runBatch(env, opt = {}) {
   const now = Date.now(), byId = new Map(feeds.map((f) => [f.id, f]));
   const todo = [...new Set([...pending.filter((id) => byId.has(id)),
     ...feeds.filter((f) => !st[f.id]).map((f) => f.id),
+    ...feeds.filter((f) => st[f.id] && !st[f.id].running && st[f.id].fmt !== INDEX_FMT && !/^erreur/.test(st[f.id].status || '')).map((f) => f.id), // ancien format d'index
     ...feeds.filter((f) => st[f.id]?.running && (st[f.id].beat ? now - +new Date(st[f.id].beat) > 10 * 60e3 : now - +new Date(st[f.id].startedAt) > 60 * 60e3)).map((f) => f.id), // interrompues (plus de nouvelles depuis 10 min)
     ...feeds.filter((f) => st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
   const lot = todo.slice(0, BATCH), res = [];

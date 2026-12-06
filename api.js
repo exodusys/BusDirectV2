@@ -1,13 +1,14 @@
-// API compatible avec le sous-ensemble de MOTIS utilisé par BusDirect,
-// calculée uniquement à partir des GTFS / GTFS-RT stockés sur Cloudflare.
-import { tileKey, BUCKET_SIZE } from './gtfs.js';
+// API compatible avec le sous-ensemble de MOTIS utilisé par BusDirect, calculée à partir des GTFS / GTFS-RT
+// stockés sur Cloudflare. Index « fmt 3 » : chaque requête ne lit que quelques petits fichiers
+//   meta.json (quelques Ko) · t/<dalle>.json (arrêts + départs d'une zone) · b/<n>.json (256 courses) · c/<mois>.json (calendrier en bits)
+import { tileKey } from './gtfs.js';
 import { decodeTripUpdates } from './rt.js';
 import { withAuth } from './auth.js';
 
-const mem = { metas: new Map(), tiles: new Map(), buckets: new Map(), rt: new Map() };
-const lru = (m, k, v, max) => { m.set(k, v); if (m.size > max) m.delete(m.keys().next().value); return v; };
+const mem = { infos: new Map(), cfg: null, cfgAt: 0, tiles: new Map(), buckets: new Map(), months: new Map(), rt: new Map(), nb: new Map() };
+const lru = (m, k, v, max) => { m.delete(k); m.set(k, v); if (m.size > max) m.delete(m.keys().next().value); return v; };
 
-// ---------- Fuseaux horaires et calendriers ----------
+// ---------- Fuseaux horaires ----------
 const fmts = new Map();
 function tzOff(tz, ms) {
   let f = fmts.get(tz);
@@ -19,48 +20,51 @@ const ymdParts = (n) => [Math.floor(n / 10000), Math.floor(n / 100) % 100, n % 1
 function dayBase(tz, ymd) { const [y, m, d] = ymdParts(ymd); const noon = Date.UTC(y, m - 1, d, 12); return noon - tzOff(tz, noon) - 12 * 3600e3; }
 function localYmd(tz, ms) { const d = new Date(ms + tzOff(tz, ms)); return d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate(); }
 function addDays(ymd, n) { const [y, m, d] = ymdParts(ymd); const t = new Date(Date.UTC(y, m - 1, d + n)); return t.getUTCFullYear() * 10000 + (t.getUTCMonth() + 1) * 100 + t.getUTCDate(); }
-function active(M, svc, ymd) {
-  const x = M.cdS[svc];
-  if (x) { if (x[1].has(ymd)) return false; if (x[0].has(ymd)) return true; }
-  const c = M.cal[svc]; if (!c || ymd < c[1] || ymd > c[2]) return false;
-  const [y, m, d] = ymdParts(ymd);
-  return !!(c[0] & (1 << ((new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7)));
-}
 
-// ---------- Chargement des index ----------
-async function staticFeeds(env) { return JSON.parse((await env.CFG.get('feeds')) || '[]').filter((f) => f.kind === 'static'); }
-async function meta(env, id) {
-  const c = mem.metas.get(id);
-  if (c && Date.now() - c.at < 300e3) return c.M;
-  const o = await env.BUCKET.get(`idx/${id}/meta.json`); if (!o) return null;
-  const M = await o.json();
-  M.id = id; M.sMap = {}; M.stops.forEach((s, i) => (M.sMap[s[0]] = i));
-  M.cdS = {}; for (const [k, v] of Object.entries(M.cd)) M.cdS[k] = [new Set(v[0]), new Set(v[1])];
-  M.tileSet = new Set(M.tiles);
-  M.byTile = {}; M.grid ||= 20; M.stops.forEach((s, i) => (M.byTile[tileKey(s[2], s[3], M.grid)] ||= []).push(i));
-  mem.metas.set(id, { at: Date.now(), M });
-  return M;
+// ---------- Chargement à la demande ----------
+async function config(env) {
+  if (mem.cfg && Date.now() - mem.cfgAt < 30e3) return mem.cfg;
+  mem.cfg = JSON.parse((await env.CFG.get('feeds')) || '[]'); mem.cfgAt = Date.now();
+  return mem.cfg;
 }
-async function allMetas(env) { return (await Promise.all((await staticFeeds(env)).map((f) => meta(env, f.id)))).filter(Boolean); }
-async function tile(env, M, k) {
-  if (!M.tileSet.has(k)) return {};
-  const key = M.id + M.v + k; if (mem.tiles.has(key)) return mem.tiles.get(key);
-  const o = await env.BUCKET.get(`idx/${M.id}/${M.v}/t/${k}.json`);
-  return lru(mem.tiles, key, o ? await o.json() : {}, 60);
+async function info(env, id) {
+  const c = mem.infos.get(id);
+  if (c && Date.now() - c.at < 120e3) return c.I;
+  const o = await env.BUCKET.get(`idx/${id}/meta.json`);
+  let I = null;
+  if (o) { I = await o.json(); if (I.fmt !== 3) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+  mem.infos.set(id, { at: Date.now(), I });
+  return I;
 }
-async function trip(env, M, ti) {
-  const b = Math.floor(ti / BUCKET_SIZE), key = M.id + M.v + b;
-  let arr = mem.buckets.get(key);
-  if (!arr) { const o = await env.BUCKET.get(`idx/${M.id}/${M.v}/b/${b}.json`); arr = lru(mem.buckets, key, o ? await o.json() : [], 12); }
-  return arr[ti - b * BUCKET_SIZE];
+async function infos(env) { return (await Promise.all((await config(env)).filter((f) => f.kind === 'static').map((f) => info(env, f.id)))).filter(Boolean); }
+async function getJson(env, key, cache, max) {
+  if (cache.has(key)) return lru(cache, key, cache.get(key), max);
+  const o = await env.BUCKET.get(key);
+  return lru(cache, key, o ? await o.json() : null, max);
 }
+const tile = (env, I, k) => (I.tileSet.has(k) ? getJson(env, `idx/${I.id}/${I.v}/t/${k}.json`, mem.tiles, 80) : null);
+async function trip(env, I, ti) {
+  const b = Math.floor(ti / I.bs), B = await getJson(env, `idx/${I.id}/${I.v}/b/${b}.json`, mem.buckets, 60);
+  return B ? { tr: B.t[ti - b * I.bs], B } : null;
+}
+// Calendrier : bits des services actifs pour un jour
+const unb64 = (s) => { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
+async function dayBits(env, I, ymd) {
+  const ym = String(ymd).slice(0, 6);
+  if (!I.months.includes(ym)) return null;
+  const m = await getJson(env, `idx/${I.id}/${I.v}/c/${ym}.json`, mem.months, 24);
+  const dd = String(ymd).slice(6), v = m && m[dd];
+  if (!v) return null;
+  if (typeof v === 'string') m[dd] = unb64(v);
+  return m[dd];
+}
+const on = (bits, si) => !!bits && !!(bits[si >> 3] & (1 << (si & 7)));
 
 // ---------- Temps réel ----------
-// Temps réel du même pays que la course (au plus 6 flux, limites de Cloudflare)
 async function realtime(env, cc) {
   const c = mem.rt.get(cc || '');
   if (c && Date.now() - c.at < 20e3) return c.data;
-  const feeds = JSON.parse((await env.CFG.get('feeds')) || '[]').filter((f) => f.kind === 'rt' && (!cc || !f.country || f.country === cc) && !/gtfs-sa|alert/i.test(f.url)).slice(0, 6);
+  const feeds = (await config(env)).filter((f) => f.kind === 'rt' && (!cc || !f.country || f.country === cc) && !/gtfs-sa|alert/i.test(f.url)).slice(0, 6);
   const all = {};
   await Promise.all(feeds.map(async (f) => {
     try {
@@ -72,15 +76,14 @@ async function realtime(env, cc) {
   mem.rt.set(cc || '', { at: Date.now(), data: all });
   return all;
 }
-// Heures réelles (ms) pour chaque arrêt d'une course
-function applyRt(u, st, base, M) {
+function applyRt(u, st, base, B) {
   const out = st.map((s) => ({ a: base + s[1] * 1000, d: base + s[2] * 1000, cancelled: false }));
   if (!u) return { stops: out, rt: false };
   if (u.cancelled) { out.forEach((x) => (x.cancelled = true)); return { stops: out, rt: true }; }
   let delay = u.delay != null ? u.delay * 1000 : null;
   const ev = (e, sched) => (e ? (e.time ? e.time * 1000 - sched : e.delay != null ? e.delay * 1000 : null) : null);
   st.forEach((s, i) => {
-    const raw = M.stops[s[0]][0];
+    const raw = B.s[s[0]]?.[0];
     const x = u.stu.find((z) => z.seq === s[3]) || u.stu.find((z) => z.seq == null && z.stopId === raw);
     if (x) {
       if (x.rel === 1) out[i].cancelled = true;
@@ -92,7 +95,7 @@ function applyRt(u, st, base, M) {
   return { stops: out, rt: true };
 }
 
-// ---------- Construction des objets MOTIS ----------
+// ---------- Objets MOTIS ----------
 const iso = (ms) => new Date(ms).toISOString();
 function modeOf(t) {
   if (t === 0 || (t >= 900 && t < 1000)) return 'TRAM';
@@ -103,10 +106,10 @@ function modeOf(t) {
   if (t === 5 || t === 6 || (t >= 1300 && t < 1400)) return 'AERIAL_LIFT';
   return 'BUS';
 }
-const sid = (M, i) => M.id + '|' + M.stops[i][0];
-function place(M, i, x, sched) {
-  const s = M.stops[i];
-  return { name: s[1], stopId: sid(M, i), lat: s[2], lon: s[3], track: s[4] || undefined, scheduledTrack: s[4] || undefined,
+// Identifiant d'arrêt : flux|numéro|dalle (permet de retrouver l'arrêt en lisant une seule dalle)
+const sid = (I, g, k) => `${I.id}|${g}|${k}`;
+function place(I, s, g, k, x, sched) {
+  return { name: s[1], stopId: sid(I, g, k), lat: s[2], lon: s[3], track: s[4] || undefined, scheduledTrack: s[4] || undefined,
     arrival: iso(x.a), departure: iso(x.d), scheduledArrival: iso(sched.a), scheduledDeparture: iso(sched.d), cancelled: x.cancelled || undefined };
 }
 function encPoly(coords, prec = 6) {
@@ -115,29 +118,29 @@ function encPoly(coords, prec = 6) {
   for (const [lon, lat] of coords) { const a = Math.round(lat * f), b = Math.round(lon * f); out += enc(a - pl) + enc(b - pn); pl = a; pn = b; }
   return out;
 }
-async function transitLeg(env, M, ti, ymd, i0, i1) {
-  const t = await trip(env, M, ti); const st = t[4], base = dayBase(M.tz, ymd);
-  const rt = await realtime(env, M.country), live = applyRt(rt[t[0]], st, base, M);
-  const sched = st.map((s) => ({ a: base + s[1] * 1000, d: base + s[2] * 1000 }));
-  const r = M.routes[t[1]], L = live.stops;
-  const from = place(M, st[i0][0], L[i0], sched[i0]), to = place(M, st[i1][0], L[i1], sched[i1]);
+async function transitLeg(env, I, ti, ymd, i0, i1) {
+  const { tr, B } = await trip(env, I, ti), st = tr[4], base = dayBase(I.tz, ymd);
+  const live = applyRt((await realtime(env, I.country))[tr[0]], st, base, B);
+  const sched = st.map((s) => ({ a: base + s[1] * 1000, d: base + s[2] * 1000 })), L = live.stops;
+  const r = B.r[tr[1]] || ['', '', 3, '', '', ''], S = (j) => B.s[st[j][0]];
+  const P = (j) => place(I, S(j), st[j][0], S(j)[5], L[j], sched[j]);
   return {
-    mode: modeOf(r[2]), from, to,
+    mode: modeOf(r[2]), from: P(i0), to: P(i1),
     startTime: iso(L[i0].d), endTime: iso(L[i1].a), scheduledStartTime: iso(sched[i0].d), scheduledEndTime: iso(sched[i1].a),
     duration: Math.round((L[i1].a - L[i0].d) / 1000), realTime: live.rt,
     routeShortName: r[0] || r[1], displayName: r[0] || r[1], routeColor: r[3] || undefined, routeTextColor: r[4] || undefined,
-    agencyName: M.agencies[r[5]] || Object.values(M.agencies)[0] || '', headsign: M.heads[t[3]] || M.stops[st[st.length - 1][0]][1],
-    tripId: `${M.id}|${ti}|${ymd}`, routeId: M.routeIds[t[1]],
-    intermediateStops: st.slice(i0 + 1, i1).map((s, k) => place(M, s[0], L[i0 + 1 + k], sched[i0 + 1 + k])),
-    legGeometry: { points: encPoly(st.slice(i0, i1 + 1).map((s) => [M.stops[s[0]][3], M.stops[s[0]][2]])), precision: 6 },
-    source: M.attribution || M.name,
+    agencyName: I.agencies?.[r[5]] || Object.values(I.agencies || {})[0] || '', headsign: B.h[tr[3]] || S(st.length - 1)[1],
+    tripId: `${I.id}|${ti}|${ymd}`,
+    intermediateStops: st.slice(i0 + 1, i1).map((_, k) => P(i0 + 1 + k)),
+    legGeometry: { points: encPoly(st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])), precision: 6 },
+    source: I.attribution || I.name,
   };
 }
 
 // ---------- Géométrie ----------
 const km = (a, b) => { const R = 6371, dLa = ((b.lat - a.lat) * Math.PI) / 180, dLo = ((b.lon - a.lon) * Math.PI) / 180;
   const h = Math.sin(dLa / 2) ** 2 + Math.cos((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) * Math.sin(dLo / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
-const WALK = 1.2; // m/s, avec détour
+const WALK = 1.2;
 const walkSec = (m) => Math.round((m * 1.3) / WALK);
 function walkLeg(a, b, t0) {
   const m = km(a, b) * 1000, d = walkSec(m);
@@ -145,57 +148,68 @@ function walkLeg(a, b, t0) {
     startTime: iso(t0), endTime: iso(t0 + d * 1000), duration: d, distance: Math.round(m * 1.3),
     legGeometry: { points: encPoly([[a.lon, a.lat], [b.lon, b.lat]]), precision: 6 } };
 }
+// Dalles qui couvrent un cercle (une à neuf en pratique)
+function tilesAround(I, p, radiusM) {
+  const g = I.grid || 10, dLa = radiusM / 111e3, dLo = radiusM / (111e3 * Math.cos((p.lat * Math.PI) / 180)), out = [];
+  for (let a = Math.floor((p.lat - dLa) * g); a <= Math.floor((p.lat + dLa) * g); a++)
+    for (let b = Math.floor((p.lon - dLo) * g); b <= Math.floor((p.lon + dLo) * g); b++) { const k = a + '_' + b; if (I.tileSet.has(k)) out.push(k); }
+  return out.slice(0, 25);
+}
+const inBox = (I, p, m) => !I.bbox || (p.lat > I.bbox[0] - m && p.lat < I.bbox[2] + m && p.lon > I.bbox[1] - m && p.lon < I.bbox[3] + m);
 async function nearStops(env, p, radiusM, max = 20) {
   const out = [];
-  for (const M of await allMetas(env)) M.stops.forEach((s, i) => { const d = km(p, { lat: s[2], lon: s[3] }) * 1000; if (d <= radiusM) out.push({ M, i, d }); });
+  for (const I of await infos(env)) {
+    if (!inBox(I, p, 0.05)) continue;
+    for (const k of tilesAround(I, p, radiusM)) {
+      const T = await tile(env, I, k); if (!T) continue;
+      for (const [g, s] of Object.entries(T.s)) { const d = km(p, { lat: s[2], lon: s[3] }) * 1000; if (d <= radiusM) out.push({ I, g: +g, k, s, d }); }
+    }
+  }
   return out.sort((a, b) => a.d - b.d).slice(0, max);
 }
 async function parsePlace(env, s) {
   const m = /^(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/.exec(s || '');
   if (m) return { lat: +m[1], lon: +m[2] };
-  const k = s.indexOf('|'); if (k < 0) return null;
-  const M = await meta(env, s.slice(0, k)); if (!M) return null;
-  const i = M.sMap[s.slice(k + 1)]; if (i == null) return null;
-  const st = M.stops[i];
-  return { lat: st[2], lon: st[3], name: st[1], stopId: s, M, i };
+  const [id, g, k] = String(s || '').split('|');
+  if (k == null) return null;
+  const I = await info(env, id); if (!I) return null;
+  const T = await tile(env, I, k), st = T?.s[g]; if (!st) return null;
+  return { lat: st[2], lon: st[3], name: st[1], stopId: s, ref: { I, g: +g, k, s: st, d: 0 } };
 }
-
-// Arrêts à moins de 200 m, dans tous les fichiers GTFS (quais d'une gare, arrêts voisins d'un autre réseau)
-const nbCache = new Map();
-async function neighbors(env, M, i) {
-  const ck = M.id + M.v + '|' + i;
-  if (nbCache.has(ck)) return nbCache.get(ck);
-  const s = M.stops[i], p = { lat: s[2], lon: s[3] }, out = [];
-  for (const N of await allMetas(env))
-    for (const j of N.byTile[tileKey(s[2], s[3], N.grid)] || []) {
-      const d = km(p, { lat: N.stops[j][2], lon: N.stops[j][3] }) * 1000;
-      if (d <= 200) out.push({ N, j, d });
-    }
-  return lru(nbCache, ck, out, 5000);
+// Arrêts à moins de 200 m, tous fichiers GTFS confondus (correspondances)
+async function neighbors(env, I, g, s, budget) {
+  const ck = I.id + I.v + '|' + g;
+  if (mem.nb.has(ck)) return mem.nb.get(ck);
+  // Budget de dalles par requête : la recherche de correspondances ne lit jamais trop de fichiers
+  if (budget) { const p = { lat: s[2], lon: s[3] }, miss = (await infos(env)).reduce((n, J) => n + tilesAround(J, p, 200).filter((k) => !mem.tiles.has(`idx/${J.id}/${J.v}/t/${k}.json`)).length, 0);
+    if (miss > budget.tiles) return []; budget.tiles -= miss; }
+  return lru(mem.nb, ck, await nearStops(env, { lat: s[2], lon: s[3] }, 200, 30), 3000);
 }
-
-// Départs depuis un arrêt entre t0 et t1
-async function departures(env, M, i, t0, t1, withLast = false) {
-  const s = M.stops[i], list = (await tile(env, M, tileKey(s[2], s[3], M.grid)))[i] || [], out = [];
-  const y = localYmd(M.tz, t0);
+// Départs d'un arrêt entre t0 et t1 (lit une dalle + le calendrier de 3 jours)
+async function departures(env, ref, t0, t1, withLast = false) {
+  const { I, g, k } = ref, T = await tile(env, I, k), list = T?.d[g] || [], out = [];
+  if (!list.length) return out;
+  const y = localYmd(I.tz, t0);
   for (const ymd of [addDays(y, -1), y, addDays(y, 1)]) {
-    const base = dayBase(M.tz, ymd);
-    for (const e of list) { const ms = base + e[0] * 1000; if (ms >= t0 && ms <= t1 && (withLast || !e[6]) && active(M, M.svcs[e[3]], ymd)) out.push({ ms, e, ymd }); }
+    const base = dayBase(I.tz, ymd), bits = await dayBits(env, I, ymd); if (!bits) continue;
+    const lo = (t0 - base) / 1000, hi = (t1 - base) / 1000;
+    for (const e of list) { if (e[0] < lo) continue; if (e[0] > hi) break; if ((withLast || !e[6]) && on(bits, e[3])) out.push({ ms: base + e[0] * 1000, e, ymd, T }); }
   }
   return out.sort((a, b) => a.ms - b.ms);
 }
 
 // ---------- Endpoints ----------
 const json = (d, s = 200, h = {}) => new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', ...h } });
+const refKey = (r) => r.I.id + '|' + r.g;
 
 async function plan(env, q) {
   const from = await parsePlace(env, q.get('fromPlace')), to = await parsePlace(env, q.get('toPlace'));
   if (!from || !to) return json({ error: 'lieu inconnu' }, 400);
   const t0 = +new Date(q.get('pageCursor') || q.get('time') || Date.now());
-  const n = Math.min(+q.get('numItineraries') || 6, 12), win = (+q.get('searchWindow') || 5400) * 1000;
+  const n = Math.min(+q.get('numItineraries') || 6, 12), win = Math.min(+q.get('searchWindow') || 5400, 7200) * 1000;
   const preMax = +q.get('maxPreTransitTime') || 900, postMax = q.get('maxPostTransitTime') != null ? +q.get('maxPostTransitTime') : 900;
-  const res = { from, to, itineraries: [], direct: [] };
-
+  const strip = ({ ref, ...p }) => p;
+  const res = { from: strip(from), to: strip(to), itineraries: [], direct: [] };
   const directM = km(from, to) * 1000;
   if ((q.get('directModes') || 'WALK').includes('WALK') && walkSec(directM) <= (+q.get('maxDirectTime') || 3600)) {
     const w = walkLeg(from, to, t0);
@@ -203,74 +217,68 @@ async function plan(env, q) {
   }
   if (q.get('transitModes') === '' || directM < 50) return json(res);
 
-  // Arrêts de départ / d'arrivée possibles
-  const radius = (p, maxS) => (p.M ? 250 : Math.min(1200, (maxS * WALK) / 1.3));
-  const origins = (await nearStops(env, from, radius(from, preMax), 15));
-  if (from.M && !origins.some((o) => o.M === from.M && o.i === from.i)) origins.unshift({ M: from.M, i: from.i, d: 0 });
+  const radius = (p, maxS) => (p.ref ? 250 : Math.min(1000, (maxS * WALK) / 1.3));
+  const origins = await nearStops(env, from, radius(from, preMax), 12);
+  if (from.ref && !origins.some((o) => refKey(o) === refKey(from.ref))) origins.unshift(from.ref);
   const dests = new Map();
-  for (const d of await nearStops(env, to, postMax === 0 ? 30 : radius(to, postMax), 25)) dests.set(d.M.id + '|' + d.i, d);
-  if (to.M) dests.set(to.M.id + '|' + to.i, { M: to.M, i: to.i, d: 0 });
+  for (const d of await nearStops(env, to, postMax === 0 ? 30 : radius(to, postMax), 20)) dests.set(refKey(d), d);
+  if (to.ref) dests.set(refKey(to.ref), to.ref);
   if (!origins.length || !dests.size) return json(res);
 
-  // Trajets directs (sans correspondance)
+  // Courses qui passent par un arrêt d'arrivée (lu dans les dalles d'arrivée : aucun paquet de courses à charger)
+  const horizon = t0 + win + 4 * 3600e3, reach = new Map();
+  for (const d of dests.values())
+    for (const x of await departures(env, d, t0, horizon, true)) {
+      const k = d.I.id + '|' + x.e[1] + '|' + x.ymd, cur = reach.get(k), sc = x.ms + walkSec(d.d) * 1000;
+      if (!cur || sc < cur.sc) reach.set(k, { pos: x.e[2], d, sc });
+    }
+  // Trajets directs : une course de départ qui figure aussi dans les arrivées, plus loin sur son parcours
   const cands = [];
   for (const o of origins) {
     const walk = o.d ? walkSec(o.d) * 1000 : 0;
-    for (const dep of await departures(env, o.M, o.i, t0 + walk, t0 + walk + win)) cands.push({ o, dep, walk });
+    for (const dep of await departures(env, o, t0 + walk, t0 + walk + win)) cands.push({ o, dep });
   }
   cands.sort((a, b) => a.dep.ms - b.dep.ms);
   const seen = new Set();
-  for (const c of cands.slice(0, 250)) {
-    if (res.itineraries.length >= n) break; // directs
-    const { o, dep } = c, [, ti, pos] = dep.e, key = o.M.id + ti + dep.ymd;
-    if (seen.has(key)) continue;
-    const t = await trip(env, o.M, ti); if (!t) continue;
-    let best = null;
-    for (let p = pos + 1; p < t[4].length; p++) {
-      const d = dests.get(o.M.id + '|' + t[4][p][0]);
-      if (d) { const score = t[4][p][1] + walkSec(d.d); if (!best || score < best.score) best = { p, d, score }; }
-    }
-    if (!best) continue;
+  for (const c of cands) {
+    if (res.itineraries.length >= n) break;
+    const { o, dep } = c, [, ti, pos] = dep.e, key = o.I.id + '|' + ti + '|' + dep.ymd;
+    const r = reach.get(key);
+    if (!r || r.pos <= pos || seen.has(key)) continue;
     seen.add(key);
-    const leg = await transitLeg(env, o.M, ti, dep.ymd, pos, best.p);
+    const leg = await transitLeg(env, o.I, ti, dep.ymd, pos, r.pos); // seul paquet de courses lu : celui de la course retenue
     if (leg.from.cancelled) continue;
     const legs = [];
-    if (o.d > 30) { const w = walkLeg(from, { ...leg.from }, +new Date(leg.startTime) - walkSec(o.d) * 1000); legs.push(w); }
+    if (o.d > 30) legs.push(walkLeg(from, { ...leg.from }, +new Date(leg.startTime) - walkSec(o.d) * 1000));
     legs.push(leg);
-    if (best.d.d > 30) legs.push(walkLeg({ ...leg.to }, to, +new Date(leg.endTime)));
+    if (r.d.d > 30) legs.push(walkLeg({ ...leg.to }, to, +new Date(leg.endTime)));
     const st = legs[0].startTime, en = legs[legs.length - 1].endTime;
     res.itineraries.push({ duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: 0, legs });
   }
-  // Trajets avec une correspondance
-  if (q.get('maxTransfers') !== '0') {
-    const MIN_TR = 120e3, MAX_WAIT = 45 * 60e3, horizon = t0 + win + 4 * 3600e3;
-    // Courses qui desservent un arrêt d'arrivée : clé "flux|course|jour" -> position et marche finale
-    const reach = new Map();
-    for (const d of dests.values())
-      for (const x of await departures(env, d.M, d.i, t0, horizon, true)) {
-        const k = d.M.id + '|' + x.e[1] + '|' + x.ymd, cur = reach.get(k), sc = x.ms + walkSec(d.d) * 1000;
-        if (!cur || sc < cur.sc) reach.set(k, { pos: x.e[2], d, sc });
-      }
+  // Trajets avec une correspondance (y compris entre deux fichiers GTFS)
+  if (q.get('maxTransfers') !== '0' && res.itineraries.length < 3) { // correspondances seulement s'il manque des trajets directs
+    const MIN_TR = 120e3, MAX_WAIT = 45 * 60e3, budget = { tiles: 12 };
     const firsts = [], used = new Set();
     for (const c of cands) {
-      const k = c.o.M.id + c.dep.e[1] + c.dep.ymd;
+      const k = c.o.I.id + c.dep.e[1] + c.dep.ymd;
       if (used.has(k)) continue; used.add(k); firsts.push(c);
-      if (firsts.length >= 60) break;
+      if (firsts.length >= 15) break;
     }
     const found = [];
     for (const c of firsts) {
-      const { o, dep } = c, M = o.M, [, ti, pos] = dep.e, t = await trip(env, M, ti); if (!t) continue;
-      const rd = reach.get(M.id + '|' + ti + '|' + dep.ymd); if (rd && rd.pos > pos) continue; // déjà direct
-      const base = dayBase(M.tz, dep.ymd);
+      const { o, dep } = c, I = o.I, [, ti, pos] = dep.e, t = await trip(env, I, ti); if (!t) continue;
+      const rd = reach.get(I.id + '|' + ti + '|' + dep.ymd); if (rd && rd.pos > pos) continue;
+      const base = dayBase(I.tz, dep.ymd);
       let best = null;
-      for (let p = pos + 1; p < t[4].length; p++) {
-        const arr = base + t[4][p][1] * 1000;
+      for (let p = pos + 1; p < Math.min(t.tr[4].length, pos + 30); p++) { // 30 arrêts au plus après le départ
+        const arr = base + t.tr[4][p][1] * 1000;
         if (best && arr >= best.sc) break;
-        for (const nb of await neighbors(env, M, t[4][p][0])) {
+        const g = t.tr[4][p][0];
+        for (const nb of await neighbors(env, I, g, t.B.s[g], budget)) {
           const ready = arr + Math.max(MIN_TR, walkSec(nb.d) * 1000);
-          for (const x of await departures(env, nb.N, nb.j, ready, ready + MAX_WAIT)) {
-            if (nb.N === M && x.e[1] === ti) continue;
-            const r = reach.get(nb.N.id + '|' + x.e[1] + '|' + x.ymd);
+          for (const x of await departures(env, nb, ready, ready + MAX_WAIT)) {
+            if (nb.I === I && x.e[1] === ti) continue;
+            const r = reach.get(nb.I.id + '|' + x.e[1] + '|' + x.ymd);
             if (r && r.pos > x.e[2] && (!best || r.sc < best.sc)) best = { p, x, r, nb, sc: r.sc };
           }
         }
@@ -278,9 +286,9 @@ async function plan(env, q) {
       if (best) found.push({ c, best });
     }
     for (const { c, best } of found.sort((a, b) => a.best.sc - b.best.sc).slice(0, n)) {
-      const { o, dep } = c, M = o.M, { x, r, p } = best;
-      const l1 = await transitLeg(env, M, dep.e[1], dep.ymd, dep.e[2], p);
-      const l2 = await transitLeg(env, best.nb.N, x.e[1], x.ymd, x.e[2], r.pos);
+      const { o, dep } = c, { x, r, p } = best;
+      const l1 = await transitLeg(env, o.I, dep.e[1], dep.ymd, dep.e[2], p);
+      const l2 = await transitLeg(env, best.nb.I, x.e[1], x.ymd, x.e[2], r.pos);
       if (l1.from.cancelled || l2.from.cancelled || +new Date(l2.startTime) < +new Date(l1.endTime) + 60e3) continue;
       const legs = [];
       if (o.d > 30) legs.push(walkLeg(from, { ...l1.from }, +new Date(l1.startTime) - walkSec(o.d) * 1000));
@@ -291,7 +299,6 @@ async function plan(env, q) {
       const st = legs[0].startTime, en = legs[legs.length - 1].endTime;
       res.itineraries.push({ duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: 1, legs });
     }
-    // Retire les correspondances moins bonnes qu'un trajet direct
     const directs = res.itineraries.filter((i) => !i.transfers);
     res.itineraries = res.itineraries.filter((i) => !i.transfers || !directs.some((d) => d.startTime >= i.startTime && d.endTime <= i.endTime))
       .sort((a, b) => new Date(a.startTime) - new Date(b.startTime)).slice(0, n);
@@ -303,16 +310,16 @@ async function plan(env, q) {
 
 async function stoptimes(env, q) {
   const t0 = +new Date(q.get('time') || Date.now()), n = Math.min(+q.get('n') || 20, 100);
-  let pts = [];
-  if (q.get('stopId')) { const p = await parsePlace(env, q.get('stopId')); if (p?.M) pts = [{ M: p.M, i: p.i }]; }
-  else if (q.get('center')) { const [la, lo] = q.get('center').split(',').map(Number); pts = await nearStops(env, { lat: la, lon: lo }, +q.get('radius') || 100, 10); }
+  let refs = [];
+  if (q.get('stopId')) { const p = await parsePlace(env, q.get('stopId')); if (p?.ref) refs = [p.ref]; }
+  else if (q.get('center')) { const [la, lo] = q.get('center').split(',').map(Number); refs = await nearStops(env, { lat: la, lon: lo }, +q.get('radius') || 100, 10); }
   const all = [];
-  for (const p of pts) for (const d of await departures(env, p.M, p.i, t0 - 120e3, t0 + 6 * 3600e3)) all.push({ ...d, M: p.M });
+  for (const r of refs) for (const d of await departures(env, r, t0 - 120e3, t0 + 4 * 3600e3)) all.push({ ...d, I: r.I });
   all.sort((a, b) => a.ms - b.ms);
   const out = [];
   for (const d of all.slice(0, n)) {
-    const [, ti, pos] = d.e, t = await trip(env, d.M, ti);
-    const leg = await transitLeg(env, d.M, ti, d.ymd, pos, t[4].length - 1);
+    const [, ti, pos] = d.e, t = await trip(env, d.I, ti); if (!t) continue;
+    const leg = await transitLeg(env, d.I, ti, d.ymd, pos, t.tr[4].length - 1);
     out.push({ place: leg.from, mode: leg.mode, realTime: leg.realTime, headsign: leg.headsign, routeShortName: leg.routeShortName, displayName: leg.displayName,
       routeColor: leg.routeColor, routeTextColor: leg.routeTextColor, agencyName: leg.agencyName, tripId: leg.tripId, cancelled: !!leg.from.cancelled });
   }
@@ -321,45 +328,31 @@ async function stoptimes(env, q) {
 
 async function tripEp(env, q) {
   const [id, ti, ymd] = String(q.get('tripId') || '').split('|');
-  const M = await meta(env, id); if (!M || ti == null) return json({ error: 'course inconnue' }, 404);
-  const t = await trip(env, M, +ti); if (!t) return json({ error: 'course inconnue' }, 404);
-  const leg = await transitLeg(env, M, +ti, +ymd, 0, t[4].length - 1);
+  const I = await info(env, id); if (!I || ti == null) return json({ error: 'course inconnue' }, 404);
+  const t = await trip(env, I, +ti); if (!t?.tr) return json({ error: 'course inconnue' }, 404);
+  const leg = await transitLeg(env, I, +ti, +ymd, 0, t.tr[4].length - 1);
   return json({ duration: leg.duration, startTime: leg.startTime, endTime: leg.endTime, transfers: 0, legs: [leg] });
 }
 
 async function mapStops(env, q) {
   const [a, b] = [q.get('min'), q.get('max')].map((s) => String(s || '').split(',').map(Number));
   const la0 = Math.min(a[0], b[0]), la1 = Math.max(a[0], b[0]), lo0 = Math.min(a[1], b[1]), lo1 = Math.max(a[1], b[1]), out = [];
-  for (const M of await allMetas(env)) M.stops.forEach((s, i) => {
-    if (s[2] >= la0 && s[2] <= la1 && s[3] >= lo0 && s[3] <= lo1 && out.length < 800) out.push({ name: s[1], stopId: sid(M, i), lat: s[2], lon: s[3], track: s[4] || undefined });
-  });
+  for (const I of await infos(env)) {
+    const g = I.grid || 10, keys = [];
+    for (let x = Math.floor(la0 * g); x <= Math.floor(la1 * g); x++) for (let y = Math.floor(lo0 * g); y <= Math.floor(lo1 * g); y++) { const k = x + '_' + y; if (I.tileSet.has(k)) keys.push(k); }
+    for (const k of keys.slice(0, 30)) {
+      const T = await tile(env, I, k); if (!T) continue;
+      for (const [gi, s] of Object.entries(T.s)) if (s[2] >= la0 && s[2] <= la1 && s[3] >= lo0 && s[3] <= lo1 && out.length < 800) out.push({ name: s[1], stopId: sid(I, gi, k), lat: s[2], lon: s[3], track: s[4] || undefined });
+    }
+  }
   return json(out);
 }
 
-const nrm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
-async function geocode(env, q) {
-  const text = q.get('text'), placeQ = q.get('place');
-  const near = placeQ ? { lat: +placeQ.split(',')[0], lon: +placeQ.split(',')[1] } : null;
-  if (!text && near) return json((await nearStops(env, near, 2000, 10)).map(({ M, i }) => ({ type: 'STOP', id: sid(M, i), name: M.stops[i][1], lat: M.stops[i][2], lon: M.stops[i][3] })));
-  const words = nrm(text).split(' ').filter(Boolean), seen = new Set(), stops = [];
-  for (const M of await allMetas(env)) M.stops.forEach((s, i) => {
-    const n = nrm(s[1]); if (!words.every((w) => n.includes(w))) return;
-    const k = n + '|' + s[2].toFixed(2) + s[3].toFixed(2); if (seen.has(k)) return; seen.add(k); // un seul résultat par station (~1 km)
-    const score = (n === words.join(' ') ? -1 : n.startsWith(words[0]) ? 0 : 1) + (near ? km(near, { lat: s[2], lon: s[3] }) / 50 : 0);
-    stops.push({ type: 'STOP', id: sid(M, i), name: s[1], lat: s[2], lon: s[3], score, source: 'gtfs', areas: [{ name: M.name || '', default: true }] });
-  });
-  stops.sort((a, b) => a.score - b.score);
-  let out = stops.slice(0, 15);
-  if (q.get('type') !== 'STOP') {
-    // Adresses et lieux : Nominatim (OpenStreetMap)
-    try {
-      const u = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=${q.get('language') || 'fr'}&q=${encodeURIComponent(text)}` +
-        (near ? `&viewbox=${near.lon - 0.5},${near.lat + 0.5},${near.lon + 0.5},${near.lat - 0.5}` : '');
-      const r = await fetch(u, { headers: { 'User-Agent': 'BusDirect/1.0 (cloudflare worker)' }, cf: { cacheTtl: 86400, cacheEverything: true } });
-      if (r.ok) out = out.concat((await r.json()).map((x) => ({ type: x.addresstype === 'road' || x.type === 'house' ? 'ADDRESS' : 'PLACE', id: 'osm:' + x.osm_id, name: x.name || x.display_name.split(',')[0], lat: +x.lat, lon: +x.lon, areas: [{ name: x.display_name.split(',').slice(1, 3).join(',').trim() }] })));
-    } catch {}
-  }
-  return json(out);
+// Arrêts proches d'un point (la recherche par nom se fait dans l'app via OpenStreetMap)
+async function reverse(env, q) {
+  const [la, lo] = String(q.get('place') || '').split(',').map(Number);
+  if (!Number.isFinite(la)) return json([]);
+  return json((await nearStops(env, { lat: la, lon: lo }, 1500, 10)).map((r) => ({ type: 'STOP', id: sid(r.I, r.g, r.k), name: r.s[1], lat: r.s[2], lon: r.s[3] })));
 }
 
 export async function handleApi(env, path, q) {
@@ -369,9 +362,9 @@ export async function handleApi(env, path, q) {
     case 'stoptimes': return stoptimes(env, q);
     case 'trip': return tripEp(env, q);
     case 'map/stops': return mapStops(env, q);
-    case 'map/trips': return json([]); // positions des véhicules : non disponibles sans moteur MOTIS
-    case 'geocode': return geocode(env, q);
-    case 'reverse-geocode': return geocode(env, new URLSearchParams({ place: q.get('place') || '' }));
+    case 'map/trips': return json([]);
+    case 'geocode': return q.get('place') ? reverse(env, q) : json([]);
+    case 'reverse-geocode': return reverse(env, q);
     default: return json({ error: 'inconnu' }, 404);
   }
 }

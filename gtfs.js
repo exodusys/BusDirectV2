@@ -89,7 +89,7 @@ const hms = (s) => { const p = (s || '').trim().split(':'); return p.length < 3 
 // grid = nombre de dalles par degré (20 dans les anciens index, 10 maintenant : 4× moins de fichiers)
 export const GRID = 10;
 export const tileKey = (lat, lon, grid = 20) => Math.floor(lat * grid) + '_' + Math.floor(lon * grid);
-export const BUCKET_SIZE = 2048;
+export const BUCKET_SIZE = 64; // petits paquets de courses : lecture rapide
 
 // Les gros fichiers (> 30 Mo compressés) sont indexés un par un, même si plusieurs sources tournent en parallèle
 let heavyChain = Promise.resolve();
@@ -181,7 +181,7 @@ async function buildIndexInner(B, f, progress) {
     }
   }
 
-  // Dalles géographiques : chaque horaire d'arrêt va dans la dalle de son arrêt
+  // Dalles géographiques : chaque dalle est autonome (ses arrêts, ses départs, les lignes et destinations utilisées)
   const tileIds = {}, tileKeys = [], stopTile = new Int32Array(stops.length);
   stops.forEach((s, i) => { const k = tileKey(s[2], s[3], GRID); stopTile[i] = tileIds[k] ??= tileKeys.push(k) - 1; });
   const nTiles = tileKeys.length, tStart = new Int32Array(nTiles + 1);
@@ -191,30 +191,56 @@ async function buildIndexInner(B, f, progress) {
   for (let k = 0; k < N; k++) tItems[tFill[stopTile[cS[ord[k]]]]++] = k;
   const tripOf = new Int32Array(N); // course de chaque position de « ord »
   for (let t = 0; t < nT; t++) tripOf.fill(t, start[t], start[t + 1]);
+  const stopsOfTile = Array.from({ length: nTiles }, () => []);
+  stops.forEach((s, i) => stopsOfTile[stopTile[i]].push(i));
+
+  // Calendrier : pour chaque jour, les services actifs sous forme de bits (quelques Ko par mois)
+  await progress(74, 'Calendrier');
+  const S = svcs.length, ymdNum = (d) => d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
+  const today = new Date(), dFrom = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - 3)), dTo = new Date(dFrom.getTime() + 400 * 864e5);
+  const cdS = {}; for (const [k, v] of Object.entries(cd)) cdS[k] = [new Set(v[0]), new Set(v[1])];
+  const months = {};
+  const b64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)); return btoa(s); };
+  for (let d = new Date(dFrom); d <= dTo; d = new Date(d.getTime() + 864e5)) {
+    const ymd = ymdNum(d), wd = (d.getUTCDay() + 6) % 7, bits = new Uint8Array((S + 7) >> 3);
+    let any = false;
+    for (let x = 0; x < S; x++) {
+      const id = svcs[x], e = cdS[id], c = cal[id];
+      let on = false;
+      if (e && e[1].has(ymd)) on = false; else if (e && e[0].has(ymd)) on = true; else if (c && ymd >= c[1] && ymd <= c[2] && (c[0] & (1 << wd))) on = true;
+      if (on) { bits[x >> 3] |= 1 << (x & 7); any = true; }
+    }
+    if (any) (months[String(ymd).slice(0, 6)] ||= {})[String(ymd).slice(6)] = b64(bits);
+  }
 
   await progress(75, 'Écriture de l’index');
   const v = Date.now().toString(36), pre = `idx/${f.id}/${v}/`;
+  const R = (ri) => routes[ri], H = (hi) => heads[hi];
   // Les fichiers sont construits au moment de l'envoi : la mémoire reste faible
   const jobs = [];
   for (let x = 0; x < nTiles; x++) jobs.push(() => {
-    const t = {};
+    const t = { s: {}, d: {}, r: {}, h: {} };
+    for (const i of stopsOfTile[x]) t.s[i] = stops[i];
     for (let q = tStart[x]; q < tStart[x + 1]; q++) {
       const k = tItems[q], i = ord[k], ti = tripOf[k], p = k - start[ti], last = k === start[ti + 1] - 1, tr = trips[ti];
-      (t[cS[i]] ||= []).push([last ? cA[i] : cD[i], ti, p, tr[2], tr[1], tr[3], last ? 1 : 0]);
+      (t.d[cS[i]] ||= []).push([last ? cA[i] : cD[i], ti, p, tr[2], tr[1], tr[3], last ? 1 : 0]);
+      t.r[tr[1]] ||= R(tr[1]); if (!(tr[3] in t.h)) t.h[tr[3]] = H(tr[3]);
     }
-    for (const arr of Object.values(t)) arr.sort((y, z) => y[0] - z[0]);
+    for (const arr of Object.values(t.d)) arr.sort((y, z) => y[0] - z[0]);
     return B.put(pre + 't/' + tileKeys[x] + '.json', JSON.stringify(t));
   });
   for (let b = 0; b * BUCKET_SIZE < nT; b++) jobs.push(() => {
-    const out = [];
+    const out = { t: [], s: {}, r: {}, h: {} };
     for (let t = b * BUCKET_SIZE; t < Math.min(nT, (b + 1) * BUCKET_SIZE); t++) {
-      const st = [];
-      for (let k = start[t]; k < start[t + 1]; k++) { const i = ord[k]; st.push([cS[i], cA[i], cD[i], cQ[i]]); }
-      out.push([...trips[t], st]);
+      const st = [], tr = trips[t];
+      for (let k = start[t]; k < start[t + 1]; k++) { const i = ord[k], s = cS[i]; st.push([s, cA[i], cD[i], cQ[i]]); out.s[s] ||= [...stops[s], tileKeys[stopTile[s]]]; }
+      out.t.push([tr[0], tr[1], tr[2], tr[3], st]);
+      out.r[tr[1]] ||= R(tr[1]); if (!(tr[3] in out.h)) out.h[tr[3]] = H(tr[3]);
     }
     return B.put(pre + 'b/' + b + '.json', JSON.stringify(out));
   });
-  const tiles = Object.fromEntries(tileKeys.map((k, x) => [k, tStart[x + 1] > tStart[x]]).filter((e) => e[1]));
+  for (const [ym, days] of Object.entries(months)) jobs.push(() => B.put(pre + 'c/' + ym + '.json', JSON.stringify(days)));
+  const tiles = Object.fromEntries(tileKeys.map((k, x) => [k, stopsOfTile[x].length > 0]).filter((e) => e[1]));
   const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? 8 : 4; // envois simultanés (8 sur GitHub : chaque dalle est construite en mémoire)
   let n = 0, next = 0, stop = false, reporting = false, lastAt = Date.now();
   // Progression signalée par les envois eux-mêmes (toutes les 3 s au plus) ; une erreur ou une annulation arrête tout
@@ -231,8 +257,11 @@ async function buildIndexInner(B, f, progress) {
   const results = await Promise.allSettled([...Array(Math.min(PAR, total || 1))].map(worker));
   const failed = results.find((x) => x.status === 'rejected');
   if (failed) throw failed.reason;
-  const meta = { fmt: 2, grid: GRID, v, tz, country: f.country, agencies, routes, routeIds, cal, cd, svcs, heads, stops, tiles: Object.keys(tiles), trips: trips.length,
-    name: f.name, license: f.license, attribution: f.attribution, built: new Date().toISOString() };
+  // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
+  let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
+  const meta = { fmt: 3, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+    agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
+    bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
   const old = await B.get(`idx/${f.id}/meta.json`);
   await B.put(`idx/${f.id}/meta.json`, JSON.stringify(meta));

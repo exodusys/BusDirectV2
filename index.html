@@ -366,11 +366,17 @@ async function plan(dest, time, cursor, from, quick){
    
   const km0=dist(from||P,dest), maxTT=Math.round(Math.min(300,Math.max(60,40+km0*6)));
   const fast=qs.replace('numItineraries=10','numItineraries=6').replace('searchWindow=5400','searchWindow=2700')+`&maxTransfers=4&maxTravelTime=${maxTT}`;
+  // Délai maximal par requête : si le serveur d'horaires (Worker) ne répond pas, on arrête au lieu de tourner sans fin
+  let fails=0;
   for(const q of (quick?[fast,qs,light]:[qs,light])) for(const v of tries){
-    try{ const r=await fetch(`${API}/${v}/plan?${q}`); if(r.ok){if(planVersion!==v){planVersion=v;try{localStorage.setItem('bd_planv',v)}catch{}}
+    if(fails>=2) throw new Error('server');
+    try{ const ctl=new AbortController(), tm=setTimeout(()=>ctl.abort(),12000);
+      const r=await fetch(`${API}/${v}/plan?${q}`,{signal:ctl.signal}).finally(()=>clearTimeout(tm));
+      if(r.status>=500){fails++;continue}
+      if(r.ok){if(planVersion!==v){planVersion=v;try{localStorage.setItem('bd_planv',v)}catch{}}
         const j=await r.json(); if(q===fast&&!cursor&&!(j.itineraries||[]).length) break;    
         return j;}
-      if(r.status===404) continue; if(r.status>=400&&r.status<500&&q===light) break }catch(e){}
+      if(r.status===404) continue; if(r.status>=400&&r.status<500&&q===light) break }catch(e){fails++}
   }
   throw new Error('plan');
 }
@@ -763,7 +769,7 @@ async function loadJourneys(force){ lastListLoad=Date.now();
     if(!data.length){box.innerHTML='<div class="card glass empty">Aucun départ à proximité.</div>';return}
     setListTitle();
     renderJourneyList(); { const liveCandidates=lastJourneys.filter(it=>(it.legs||[]).some(l=>l.mode!=='WALK'&&l.tripId&&+new Date(l.startTime)<=Date.now()+30*60000&&+new Date(l.endTime)>Date.now()-30*60000)).slice(0,5); Promise.all(liveCandidates.map(liveRefreshIt)).then(r=>{ if(r.some(Boolean)&&gen===jGen) renderJourneyList() }) }    
-  }catch(e){ if(gen===jGen&&(first||!lastJourneys.length)) box.innerHTML='<div class="card glass empty">Impossible de joindre Transitous. Tire vers le bas ou appuie sur Maintenant pour réessayer.</div>'; }
+  }catch(e){ if(gen===jGen&&(first||!lastJourneys.length)) box.innerHTML='<div class="card glass empty">Le serveur d’horaires BusDirect (Cloudflare) ne répond pas. Vérifie que des sources sont installées et indexées, puis appuie sur Maintenant pour réessayer.</div>'; }
   finally{ if(gen===jGen){ loading=false; $('#jrHead').classList.remove('busy'); if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>' } }
 }
 let shown=5;
