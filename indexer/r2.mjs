@@ -71,7 +71,7 @@ export async function r2Bucket(bucketName) {
       const buf = await toBuf(v);
       if (isLocal(Key)) { mkdirSync(dirname(loc(Key)), { recursive: true }); writeFileSync(loc(Key), buf); }
       if (buf.length > 4 * PART) return multipart(Key, buf, opts);
-      await s3.send(new PutObjectCommand({ Bucket, Key, Body: buf, ContentType: opts.httpMetadata?.contentType || 'application/json', Metadata: opts.customMetadata }));
+      await s3.send(new PutObjectCommand({ Bucket, Key, Body: buf, ContentType: opts.httpMetadata?.contentType || 'application/json', CacheControl: opts.httpMetadata?.cacheControl, Metadata: opts.customMetadata }));
     },
     async list({ prefix = '', cursor, limit = 1000 } = {}) {
       const r = await s3.send(new ListObjectsV2Command({ Bucket, Prefix: prefix, ContinuationToken: cursor, MaxKeys: limit }));
