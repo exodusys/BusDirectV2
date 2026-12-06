@@ -93,6 +93,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <label><input type="checkbox" value="bateau" checked> ⛴️ Bateau</label>
   </div>
   <div class="row"><label class="inst-toggle"><input type="checkbox" id="showInst"> Afficher les sources déjà installées <span class="meta" id="instCount"></span></label></div>
+  <div class="row"><label class="inst-toggle"><input type="checkbox" id="showOld"> Afficher aussi les anciennes versions <span class="meta" id="oldCount"></span></label></div>
   </div>
 </header>
 <main>
@@ -429,7 +430,7 @@ async function loadFrance(){
       const fm=String(r.format||'').toLowerCase(); if(!/^gtfs(-rt)?$/.test(fm)||!r.url)continue;
       if(r.is_available===false)continue;
       out.push({cat:'transport.data.gouv.fr',country:'FR',id:safeId('fr-'+(r.id||r.datagouv_id||d.id)),name:d.title+(r.title&&r.title!==d.title?' – '+r.title:''),
-        url:r.original_url||r.url,kind:fm==='gtfs-rt'?'rt':'static',license:L,size:r.filesize||null,attribution:net||d.title,network:net,city});
+        url:r.original_url||r.url,kind:fm==='gtfs-rt'?'rt':'static',license:L,size:r.filesize||null,updated:r.updated||r.last_update||r.modified||d.updated||'',attribution:net||d.title,network:net,city});
     }
   }
   return out;
@@ -653,16 +654,42 @@ async function loadInstalledSet(){
     render(true);
   }catch(e){}
 }
+// ---------- Versions d'une même source : on garde la plus récente ----------
+// Même source = même pays, même type et même nom une fois retirés années, dates et numéros de version
+const baseName=f=>nrm(f.name).replace(/\b(19|20)\d{2}([-_.\/]?\d{2}){0,2}\b/g,' ').replace(/\b(fp|v|version|horaire|fahrplan|timetable|orario|gtfs\d*)\s*\d*\b/g,' ').replace(/[^a-z]+/g,' ').trim();
+const versionKey=f=>f.kind+'|'+f.country+'|'+baseName(f);
+function recency(f){
+  // Date la plus récente lue dans le nom ou l'adresse (AAAAMMJJ, AAAA-MM-JJ, AAAA), sinon date fournie par le catalogue
+  const t=(f.name||'')+' '+(f.url||''); let best=0, m;
+  const re=/(?:^|[^0-9])((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])?[-_.]?(0[1-9]|[12]\d|3[01])?(?![0-9])/g;
+  while((m=re.exec(t))){ const v=+(m[1]+(m[2]||'00')+(m[3]||'00')); if(v>best) best=v }
+  const u=f.updated?+String(new Date(f.updated).toISOString().slice(0,10)).replace(/-/g,''):0;
+  return Math.max(best,u||0);
+}
+function latestOnly(list){
+  const groups=new Map();
+  for(const f of list){ const k=versionKey(f); if(!baseName(f)){groups.set(f.id,[f]);continue} (groups.get(k)||groups.set(k,[]).get(k)).push(f) }
+  const out=[]; let hidden=0;
+  for(const g of groups.values()){
+    if(g.length===1){out.push(g[0]);continue}
+    g.sort((a,b)=>recency(b)-recency(a)||(b.size||0)-(a.size||0));
+    out.push(g[0]); hidden+=g.length-1; g[0]._older=g.length-1;
+  }
+  latestOnly.hidden=hidden; return out;
+}
 function visible(){
   const q=nrm($('q').value), m=$('lic').value, cc=countryCodes(), want=[...document.querySelectorAll('#modes input:checked')].map(i=>i.value);
-  return feeds.filter(f=>(!f.modes.length||f.modes.some(x=>want.includes(x)))&&(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):m.startsWith('t:')?ltype(f.license)===m.slice(2):(f.license||'?')===m))
+  const list=feeds.filter(f=>(!f.modes.length||f.modes.some(x=>want.includes(x)))&&(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):m.startsWith('t:')?ltype(f.license)===m.slice(2):(f.license||'?')===m))
     &&(!cc||cc.includes(f.country))&&(!q||nrm(f.name+' '+f.network+' '+f.city+' '+f.url).includes(q))
     &&($('showInst').checked||!isInst(f)));
+  const out=$('showOld').checked?list:latestOnly(list);
+  $('oldCount').textContent=latestOnly.hidden&&!$('showOld').checked?'('+latestOnly.hidden+' ancienne(s) version(s) masquée(s))':'';
+  return out;
 }
 function card(f){
   const d=document.createElement('label');d.className='card';
   d.innerHTML=`<input type="checkbox"><div style="flex:1;min-width:0"><b></b><div class="net"></div><div class="meta"></div>
-    ${(f.modes.length?f.modes:[]).map(x=>`<span class="tag">${MODE_ICON[x]}</span>`).join('')||'<span class="tag">Mode non précisé</span>'}<span class="tag szt"></span><span class="tag cat"></span><span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(licInfo(f.license)).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.key?'<span class="tag key">clé requise</span>':''}</div>`;
+    ${(f.modes.length?f.modes:[]).map(x=>`<span class="tag">${MODE_ICON[x]}</span>`).join('')||'<span class="tag">Mode non précisé</span>'}${f._older&&!$('showOld').checked?`<span class="tag" title="Version la plus récente">🆕 + ${f._older} ancienne(s)</span>`:''}<span class="tag szt"></span><span class="tag cat"></span><span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(licInfo(f.license)).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.key?'<span class="tag key">clé requise</span>':''}</div>`;
   d.querySelector('b').textContent=f.name;
   d.querySelector('.net').textContent='Réseau : '+(f.network||'—')+' · Ville : '+(f.city||'—');
   const sz=d.querySelector('.szt');paintSize(f,sz);askSize(f,sz);
@@ -1003,6 +1030,8 @@ $('iAll').onclick=async()=>{
 
 try{feeds=JSON.parse(LS('cache2')||'[]').map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url,f.id].join(' '))&&!/gbfs/i.test(f.id+f.url))}catch(e){}
 $('showInst').checked=LS('showInst')==='1';
+$('showOld').checked=LS('showOld')==='1';
+$('showOld').onchange=()=>{SS('showOld',$('showOld').checked?'1':'0');render()};
 $('showInst').onchange=()=>{SS('showInst',$('showInst').checked?'1':'0');render()};
 render();
 loadInstalledSet();
