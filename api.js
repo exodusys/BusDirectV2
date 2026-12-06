@@ -6,7 +6,7 @@ import { tileKey } from './gtfs.js';
 import { decodeTripUpdates } from './rt.js';
 import { withAuth } from './auth.js';
 
-const mem = { infos: new Map(), cfg: null, cfgAt: 0, tiles: new Map(), buckets: new Map(), months: new Map(), rt: new Map(), nb: new Map() };
+const mem = { shapes: new Map(), infos: new Map(), cfg: null, cfgAt: 0, tiles: new Map(), buckets: new Map(), months: new Map(), rt: new Map(), nb: new Map() };
 const lru = (m, k, v, max) => { m.delete(k); m.set(k, v); if (m.size > max) m.delete(m.keys().next().value); return v; };
 
 // ---------- Fuseaux horaires ----------
@@ -47,14 +47,22 @@ async function infos(env) { return (await Promise.all((await config(env)).filter
 const fkey = (I, kind, name) => (I.h ? (I.h[kind]?.[name] ? `idx/${I.id}/o/${I.h[kind][name]}.json` : null) : `idx/${I.id}/${I.v}/${kind}/${name}.json`);
 // Plus de fichiers gardés en mémoire dans le téléphone que dans le Worker ; une seule requête par fichier même si plusieurs calculs le demandent
 const BIG = typeof window !== 'undefined' ? 2 : 1, inflight = new Map();
+// Dalles : mémoire limitée par la taille réelle des fichiers (une dalle de centre-ville peut peser plusieurs Mo)
+const TILE_BUDGET = typeof window !== 'undefined' ? 80e6 : 400e6, tileW = new Map(); let tileTotal = 0;
 async function getJson(env, key, cache, max) {
   if (!key) return null;
-  if (cache.has(key)) return lru(cache, key, cache.get(key), max * BIG);
+  if (cache.has(key)) { const v = cache.get(key); cache.delete(key); cache.set(key, v); return v; }
   let p = inflight.get(key);
-  if (!p) { p = env.BUCKET.get(key).then((o) => (o ? o.json() : null)).finally(() => inflight.delete(key)); inflight.set(key, p); }
-  return lru(cache, key, await p, max * BIG);
+  if (!p) { p = env.BUCKET.get(key).then(async (o) => { if (!o) return [null, 0]; if (!o.text) { const v = await o.json(); return [v, 1e5]; } const t = await o.text(); return [JSON.parse(t), t.length]; }).finally(() => inflight.delete(key)); inflight.set(key, p); }
+  const [v, w] = await p;
+  cache.set(key, v);
+  if (cache === mem.tiles) {
+    tileW.set(key, w); tileTotal += w;
+    while ((tileTotal > TILE_BUDGET || cache.size > 400) && cache.size > 3) { const old = cache.keys().next().value; tileTotal -= tileW.get(old) || 0; tileW.delete(old); cache.delete(old); }
+  } else while (cache.size > max * BIG) cache.delete(cache.keys().next().value);
+  return v;
 }
-const tile = (env, I, k) => (I.tileSet.has(k) ? getJson(env, fkey(I, 't', k), mem.tiles, typeof window !== 'undefined' ? 10 : 80) : null);
+const tile = (env, I, k) => (I.tileSet.has(k) ? getJson(env, fkey(I, 't', k), mem.tiles, 80) : null);
 async function trip(env, I, ti) {
   const b = Math.floor(ti / I.bs), B = await getJson(env, fkey(I, 'b', b), mem.buckets, 60);
   return B ? { tr: B.t[ti - b * I.bs], B } : null;
@@ -173,8 +181,8 @@ function decPoly5(str) {
 async function shapeSlice(env, I, sh, A, Bs, mids) {
   if (sh == null || sh < 0 || !I.shapes) return null;
   const k = fkey(I, 'sh', sh >> 6); if (!k) return null;
-  let pack = mem.tiles.get(k);
-  if (!pack) { const o = await env.BUCKET.get(k); if (!o) return null; pack = await o.json(); lru(mem.tiles, k, pack, 20); }
+  let pack = mem.shapes.get(k);
+  if (!pack) { const o = await env.BUCKET.get(k); if (!o) return null; pack = await o.json(); lru(mem.shapes, k, pack, 40); }
   const enc = pack[sh]; if (!enc) return null;
   const c = decPoly5(enc);
   const near = (s, from) => { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const d = (c[i][0] - s[3]) ** 2 + (c[i][1] - s[2]) ** 2; if (d < bd) { bd = d; bi = i; } } return [bi, bd]; };
@@ -386,8 +394,8 @@ async function plan(env, q) {
       res.itineraries.push({ duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: 1, legs });
     }
     // Deux correspondances (ex. bus → train → bus) : seulement si rien n'a été trouvé avec une seule
-    if (!res.itineraries.length && q.get('maxTransfers') !== '1' && directM < 40e3) { // longs trajets : directement la recherche par étapes
-      const MAXB = 50;
+    if (!res.itineraries.length && q.get('maxTransfers') !== '1') { // bus → train → bus : méthode rapide « rencontre au milieu », aussi pour les longs trajets
+      const MAXB = 80;
       // Heure limite d'arrivée à chaque arrêt proche d'un pôle pour attraper la dernière course
       const LA = new Map();
       for (const [nk, e] of near) for (const { hk, d } of e.list) for (const h of hubs.get(hk)) { const t = h.dep - Math.max(MIN_TR, walkSec(d) * 1000); if (t > (LA.get(nk) ?? 0)) LA.set(nk, t); }
@@ -454,8 +462,8 @@ async function plan(env, q) {
     }
     // Autant de correspondances que nécessaire : recherche par étapes (RAPTOR simplifié, dans le téléphone)
     if (!res.itineraries.length) {
-      let tt = t0;
-      for (let k = 0; k < 3; k++) {
+      let tt = t0; const tR = Date.now();
+      for (let k = 0; k < 3 && Date.now() - tR < 8e3; k++) { // trajets suivants seulement si le premier a été rapide
         const it = await raptor(env, from, to, origins, dests, tt, q.get('maxTransfers') ? +q.get('maxTransfers') : 8);
         if (!it) break;
         res.itineraries.push(it);
@@ -480,6 +488,7 @@ async function pmap(list, fn, conc = 8) {
   return out;
 }
 async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
+  const tStart = Date.now(), BUDGET = 25e3; // au-delà de 25 s, on garde le meilleur trajet déjà trouvé
   const MIN_TR = 120e3, V = 40; // 40 m/s ≈ 144 km/h : borne de vitesse pour élaguer
   const lb = (s, t) => t + (km({ lat: s[2], lon: s[3] }, to) * 1000 / V) * 1000;
   const lab = new Map(); let marked = [], best = null, bestT = Infinity;
@@ -488,7 +497,7 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
     const key = o.I.id + '|' + o.g, t = t0 + (o.d ? walkSec(o.d) * 1000 : 0);
     lab.set(key, { t, I: o.I, g: o.g, k: o.k, s: o.s, par: { kind: 'start', d: o.d || 0 } }); marked.push(key); tryDest(key, t);
   }
-  for (let round = 0; round <= maxTransfers && marked.length; round++) {
+  for (let round = 0; round <= maxTransfers && marked.length && Date.now() - tStart < BUDGET; round++) {
     // les arrêts les plus prometteurs d'abord (heure d'arrivée + distance restante)
     marked = [...new Set(marked)].filter((k) => lb(lab.get(k).s, lab.get(k).t) < bestT).sort((a, b) => lb(lab.get(a).s, lab.get(a).t) - lb(lab.get(b).s, lab.get(b).t)).slice(0, 250);
     const trips = new Map(), next = [];
