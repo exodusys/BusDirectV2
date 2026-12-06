@@ -21,7 +21,7 @@ async function pass(env, feeds, state) {
   await Promise.all(feeds.map(async (f) => {
     const s = (state[f.id] ||= {});
     const last = Math.max(s.tried || 0, 0);
-    if (Date.now() - last < minGap(f) - 5e3) return; // trop tôt pour ce flux
+    if (Date.now() - last < minGap(f) - Math.min(5e3, minGap(f) / 4)) return; // trop tôt pour ce flux
     if (s.backoff && Date.now() < s.backoff) return; // quota dépassé : on attend
     s.tried = Date.now();
     try {
@@ -49,6 +49,11 @@ export async function pollRt(env, { passes = 2, gap = 30e3 } = {}) {
   const feeds = all.slice(0, RT_MAX(env));
   if (!feeds.length) return;
   const state = JSON.parse((await env.CFG.get('rt_state')) || '{}');
+  // Nombre de passages par minute selon le plus petit rafraîchissement choisi (10 s → 6 passages, 30 s → 2, 60 s et plus → 1),
+  // en restant sous la limite de 50 requêtes par exécution du forfait gratuit
+  const minG = Math.min(...feeds.map((f) => minGap(f) / 1000));
+  passes = Math.max(1, Math.min(6, Math.floor(60 / Math.max(10, minG)), Math.floor(46 / Math.max(1, feeds.length * 2))));
+  gap = 60e3 / passes;
   const t0 = Date.now();
   for (let i = 0; i < passes; i++) {
     if (i) await new Promise((r) => setTimeout(r, Math.max(0, t0 + i * gap - Date.now())));

@@ -84,7 +84,7 @@ const H = {
         updated: st[f.id]?.updated || null,
         stat: st[f.id] || null, queued: pending.has(f.id),
         size: f.kind === 'static' ? sizes[f.id] || null : null,
-        rt: f.kind === 'rt' ? { ...(rtState[f.id] || {}), hash: undefined, poll: f.poll !== false } : undefined,
+        rt: f.kind === 'rt' ? { ...(rtState[f.id] || {}), hash: undefined, poll: f.poll !== false, gap: +f.rtGap || 30 } : undefined,
       }));
       return json({ indexer: viaGithub(env) ? 'github' : 'worker', rtPoll: rtState._ || null, feeds: out, lastRun: JSON.parse((await env.CFG.get('lastRun')) || 'null') });
     }
@@ -411,6 +411,7 @@ const H = {
       const id = decodeURIComponent(p.slice(7)), patch = await req.json(), cfg = await getConfig(env), f = cfg.find((x) => x.id === id);
       if (!f) return json({ error: 'introuvable' }, 404);
       for (const k of ['name', 'url', 'headers', 'license', 'attribution', 'country', 'network', 'city', 'modes', 'needsKey', 'authInfo', 'authType', 'authName', 'authPrefix']) if (k in patch) f[k] = patch[k];
+      if ('rtGap' in patch) { const g = Math.round(+patch.rtGap); if (!(g >= 10 && g <= 3600)) return json({ error: 'rafraîchissement entre 10 et 3600 secondes' }, 400); f.rtGap = g; }
       await env.CFG.put('feeds', JSON.stringify(cfg));
       return json({ ok: true, feed: f });
     }

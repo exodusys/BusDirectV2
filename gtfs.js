@@ -249,7 +249,7 @@ async function buildIndexInner(B, f, progress) {
     const h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`;
     HX[kind][name] = h; used.add(key);
     if (have.has(key)) { skipped++; return; }
-    have.add(key); wb += body.length; written++; await B.put(key, body);
+    have.add(key); wb += body.length; written++; await B.put(key, body, { httpMetadata: { contentType: 'application/json', cacheControl: 'public, max-age=31536000, immutable' } });
   };
   const v = Date.now().toString(36), pre = `idx/${f.id}/${v}/`;
   const R = (ri) => routes[ri], H = (hi) => heads[hi];
