@@ -85,7 +85,7 @@ var h=document.head,m1=document.createElement('meta');m1.name='theme-color';m1.c
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-06-near1'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-06-fast1'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -97,7 +97,7 @@ const r2viaWorker=k=>CF_WORKER+'/r2/'+k.split('/').map(encodeURIComponent).join(
    pour ne pas consommer ses requêtes) ; une erreur s'affiche s'il est injoignable (ex. règle CORS absente). */
 // Au plus 10 lectures simultanées (l'adresse r2.dev limite le débit) ; 3 nouvelles tentatives espacées en cas d'échec
 let r2Active=0; const r2Wait=[];
-const r2Slot=()=>new Promise(r=>{ if(r2Active<10){ r2Active++; r() } else r2Wait.push(r) });
+const r2Slot=()=>new Promise(r=>{ if(r2Active<24){ r2Active++; r() } else r2Wait.push(r) });
 const r2Free=()=>{ const n=r2Wait.shift(); if(n) n(); else r2Active-- };
 // Fichiers d'index « o/<empreinte> » : leur contenu ne change jamais → gardés dans le téléphone d'une session à l'autre
 const R2_IMMUTABLE=k=>/\/o\/[0-9a-f]{8,}\.json$/.test(k);
