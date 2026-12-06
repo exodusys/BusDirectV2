@@ -190,6 +190,7 @@ export async function main(B) {
   // Pays choisis dans sources.html (onglet « Adresses & lieux ») ; sinon ceux des sources GTFS installées.
   // Une demande peut viser certains pays seulement (bouton « Préparer » d'un pays).
   const env = withCfg({ BUCKET: B });
+  await env.CFG.put('geo_stop', 'false'); // un arrêt demandé avant le démarrage ne bloque pas cette exécution
   const cfg = JSON.parse((await env.CFG.get('geo')) || '{}'), job = JSON.parse((await env.CFG.get('geo_job')) || '{}');
   await env.CFG.put('geo_job', '{}');
   const fromFeeds = (await getConfig(env)).map((f) => String(f.country || '').toUpperCase());
@@ -199,6 +200,15 @@ export async function main(B) {
   const st = { running: true, startedAt: new Date().toISOString(), countries: list, done: [], errors: {} };
   const status = async (step, cc) => { st.step = step; st.current = cc || null; st.beat = new Date().toISOString(); await env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); };
   let lastP = 0;
+  // Bouton « Arrêter » ou « Retirer » : on interrompt tout de suite, même au milieu d'un pays
+  const watch = setInterval(async () => {
+    if (JSON.parse((await env.CFG.get('geo_stop').catch(() => 'false')) || 'false') !== true) return;
+    clearInterval(watch); console.log('Arrêt demandé : interruption immédiate');
+    try { execFileSync('bash', ['-c', 'docker rm -f $(docker ps -aq --filter name=osrm-) >/dev/null 2>&1 || true; pkill osmium || true']); } catch {}
+    st.running = false; st.step = 'arrêté'; st.endedAt = new Date().toISOString();
+    await env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); await env.CFG.put('geo_stop', 'false').catch(() => {});
+    process.exit(0);
+  }, 4000); watch.unref?.();
   PROG = (pct, what) => { st.cpct = Math.round(pct); st.cstep = what; if (Date.now() - lastP > 5000) { lastP = Date.now(); st.beat = new Date().toISOString(); env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); } };
   // Pays décochés : retirés de R2
   for (const cc of Object.keys(index.countries)) if (!wanted.includes(cc)) { await status(`${cc} : suppression`, cc); await removeCountry(B, cc); delete index.countries[cc]; }
