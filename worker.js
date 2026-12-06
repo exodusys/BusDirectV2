@@ -1,4 +1,5 @@
 import { handleApi } from './api.js';
+import { pollRt, rtCached } from './rtpoll.js';
 import { withAuth } from './auth.js';
 import { getSettings, purgeJson, withCfg, getConfig, getStatus, setStatus, refreshOne, runBatch, emptyTrash, queue, deleteFeeds } from './refresh.js';
 
@@ -64,7 +65,8 @@ const H = {
 
     // Liste publique des sources + attribution (obligatoire en CC BY 4.0)
     if (p === '/feeds' && req.method === 'GET') {
-      const [cfg, st, pend] = await Promise.all([getConfig(env), getStatus(env), env.CFG.get('pending')]);
+      const [cfg, st, pend, rts] = await Promise.all([getConfig(env), getStatus(env), env.CFG.get('pending'), env.CFG.get('rt_state')]);
+      const rtState = JSON.parse(rts || '{}');
       const pending = new Set(JSON.parse(pend || '[]')), sizes = {};
       let cursor;
       do { const l = await env.BUCKET.list({ prefix: 'gtfs/', cursor, limit: 1000 }); l.objects.forEach((o) => (sizes[o.key.slice(5, -4)] = o.size)); cursor = l.truncated ? l.cursor : null; } while (cursor);
@@ -78,8 +80,9 @@ const H = {
         updated: st[f.id]?.updated || null,
         stat: st[f.id] || null, queued: pending.has(f.id),
         size: f.kind === 'static' ? sizes[f.id] || null : null,
+        rt: f.kind === 'rt' ? { ...(rtState[f.id] || {}), hash: undefined, poll: f.poll !== false } : undefined,
       }));
-      return json({ indexer: viaGithub(env) ? 'github' : 'worker', feeds: out, lastRun: JSON.parse((await env.CFG.get('lastRun')) || 'null') });
+      return json({ indexer: viaGithub(env) ? 'github' : 'worker', rtPoll: rtState._ || null, feeds: out, lastRun: JSON.parse((await env.CFG.get('lastRun')) || 'null') });
     }
 
     // GTFS statique depuis R2
@@ -93,14 +96,19 @@ const H = {
 
     // GTFS-RT : proxy avec cache court (20 s)
     if (p.startsWith('/rt/')) {
-      const f = (await getConfig(env)).find((x) => x.id === p.slice(4) && x.kind === 'rt');
+      const id = p.slice(4).replace(/\.pb$/, '');
+      // Copie R2 rafraîchie toutes les 30 s par le cron : le site d'origine n'est pas appelé
+      const c = await rtCached(env, id);
+      if (c) return new Response(c.obj.body, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=15', 'X-BusDirect-Age': String(Math.round((Date.now() - c.at) / 1000)) } });
+      const f = (await getConfig(env)).find((x) => x.id === id && x.kind === 'rt');
       if (!f) return json({ error: 'introuvable' }, 404);
+      // Secours (flux pas encore copié, ou au-delà de la limite de flux suivis) : appel direct avec cache court
       const cache = caches.default;
       let r = await cache.match(req);
       if (!r) {
         const [ru, rh] = withAuth(f);
         const up = await fetch(ru, { headers: rh });
-        r = new Response(up.body, { status: up.status, headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=20' } });
+        r = new Response(up.body, { status: up.status, headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=20', 'X-BusDirect-Age': 'direct' } });
         ctx.waitUntil(cache.put(req, r.clone()));
       }
       return r;
@@ -367,7 +375,9 @@ const H = {
   // Cron : mise à jour automatique
   async scheduled(event, env, ctx) {
     env = withCfg(env);
-    ctx.waitUntil((viaGithub(env) ? Promise.resolve() : emptyTrash(env, 100).catch(() => {})).then(() => (viaGithub(env) ? null : runBatch(env))));
+    const min = new Date(event.scheduledTime || Date.now()).getUTCMinutes();
+    ctx.waitUntil(pollRt(env).catch((e) => console.log('GTFS-RT : ' + e.message))); // chaque minute, 2 passages (0 s et 30 s)
+    if (min % 10 === 0) ctx.waitUntil((viaGithub(env) ? Promise.resolve() : emptyTrash(env, 100).catch(() => {})).then(() => (viaGithub(env) ? null : runBatch(env))));
   },
 };
 

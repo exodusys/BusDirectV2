@@ -1,3 +1,4 @@
+import { rtCached } from './rtpoll.js';
 // API compatible avec le sous-ensemble de MOTIS utilisé par BusDirect, calculée à partir des GTFS / GTFS-RT
 // stockés sur Cloudflare. Index « fmt 3 » : chaque requête ne lit que quelques petits fichiers
 //   meta.json (quelques Ko) · t/<dalle>.json (arrêts + départs d'une zone) · b/<n>.json (256 courses) · c/<mois>.json (calendrier en bits)
@@ -68,6 +69,9 @@ async function realtime(env, cc) {
   const all = {};
   await Promise.all(feeds.map(async (f) => {
     try {
+      // Copie R2 tenue à jour toutes les 30 s par le cron ; appel direct seulement en secours
+      const c = await rtCached(env, f.id);
+      if (c) { Object.assign(all, decodeTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); return; }
       const [u, h] = withAuth(f);
       const r = await fetch(u, { headers: h, cf: { cacheTtl: 20, cacheEverything: true } });
       if (r.ok) Object.assign(all, decodeTripUpdates(new Uint8Array(await r.arrayBuffer())));

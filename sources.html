@@ -905,7 +905,7 @@ async function loadInst(){
     let r; try{r=await fetch(w+'/feeds',{cache:'no-store'})}catch(e){throw new Error('le Worker ne répond pas (réseau ou limite Cloudflare dépassée). Réessaie dans un instant.')}
     const txt=await r.text(); let j;
     try{j=JSON.parse(txt);if(j.error&&!j.feeds)throw new Error(j.error)}catch(e){if(j?.error)throw e;throw new Error(/hello world/i.test(txt)?'le Worker n’est pas encore déployé (il répond « Hello world »)':'réponse inattendue du Worker')}
-    inst=j.feeds||[]; window.INDEXER=j.indexer||'worker'; renderStorage();
+    inst=j.feeds||[]; window.INDEXER=j.indexer||'worker'; window.RTPOLL=j.rtPoll; renderStorage();
     const lr=j.lastRun, wait=inst.filter(f=>f.kind==='static'&&(f.queued||!f.stat)).length, err=inst.filter(f=>/^erreur/.test(f.stat?.status||'')).length;
     $('iSum').textContent=inst.length+' source(s) installée(s) · '+(wait?wait+' en attente (≈ '+Math.max(1,Math.ceil(wait/10))+' min) · ':'')+(err?err+' en erreur · ':'')+'dernier traitement : '+fmtDate(lr?.at);
     renderInst();
@@ -935,6 +935,12 @@ function statusOf(f){
   const n=f.stat.stops!=null?' · '+f.stat.stops+' arrêts, '+f.stat.trips+' courses':'';
   return ['st-ok',f.stat.status+n];
 }
+function rtInfo(f){
+  const r=f.rt||{}, ago=t=>{const s=Math.round((Date.now()-t)/1000);return s<90?s+' s':Math.round(s/60)+' min'};
+  if(r.err&&(!r.at||r.errAt>r.at))return '⚠️ copie impossible : '+r.err;
+  if(r.at)return (Date.now()-r.at<120e3?'⚡':'⏸')+' copié dans R2 il y a '+ago(r.at)+' ('+fmtSize(r.size)+'), toutes les 30 s';
+  return '⏳ pas encore copié'+(window.RTPOLL&&window.RTPOLL.skipped?' (au-delà des '+window.RTPOLL.max+' flux suivis : appel direct)':'');
+}
 function renderInst(){
   const q=nrm($('iq').value), groups={};
   inst.filter(f=>!q||nrm(f.name+' '+f.source+' '+f.id+' '+(f.network||'')+' '+(f.city||'')+' '+(f.stat?.agencies||[]).join(' ')).includes(q)).forEach(f=>(groups[f.country||'?']||=[]).push(f));
@@ -953,7 +959,7 @@ function renderInst(){
         <span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(li).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.headers?'<span class="tag key">clé API</span>':''}
         <div class="net"></div>
         ${f.stat?.running?`<div class="pbar"><i style="width:${f.stat.pct||0}%"></i></div>`:''}
-        <div class="meta"><span class="${sc}"></span>${f.kind==='static'?' · fichier : '+(fmtSize(f.size)||'—')+' · téléchargé : '+fmtDate(f.updated):''}</div>
+        <div class="meta"><span class="${sc}"></span>${f.kind==='rt'?' · '+rtInfo(f):''}${f.kind==='static'?' · fichier : '+(fmtSize(f.size)||'—')+' · téléchargé : '+fmtDate(f.updated):''}</div>
         <div class="acts">${f.kind==='static'?'<button class="sm" data-a="up">Mettre à jour</button><button class="sm" data-a="dl">Télécharger</button>':''}<button class="sm" data-a="ed">Modifier</button><button class="sm" data-a="rm">Supprimer</button></div></div>`;
       d.querySelector('b').textContent=f.name;d.querySelector('.src').textContent=/^r2:/.test(f.source)?'📦 Fichier importé manuellement':f.source;
       const modes=(f.stat?.modes||f.modes||[]).map(x=>MODE_ICON[x]).filter(Boolean).join(' · ');

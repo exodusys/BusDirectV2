@@ -2,9 +2,10 @@ name = "busdirectv2"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 
-# Toutes les 10 min : nettoyage (l’indexation est faite par GitHub Actions)
+# Chaque minute : copie des flux GTFS-RT dans R2 (2 passages : 0 s et 30 s).
+# Toutes les 10 min : nettoyage (l’indexation est faite par GitHub Actions).
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["* * * * *"]
 
 [vars]
 # "github" : indexation par GitHub Actions (forfait Workers gratuit). Mettre "worker" avec le forfait Workers Paid.
@@ -12,6 +13,8 @@ INDEXER = "github"
 # Dépôt où tourne le workflow (pour le lancer dès qu'une source est installée, avec le secret GH_TOKEN)
 GH_REPO = "exodusys/BusDirectV2"
 BATCH = "10"
+# Nombre maximum de flux GTFS-RT copiés toutes les 30 s (10 = reste dans le forfait gratuit)
+RT_MAX = "10"
 
 # Fichiers GTFS, index et configuration
 [[r2_buckets]]
