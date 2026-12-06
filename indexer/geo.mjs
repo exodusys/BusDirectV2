@@ -1,0 +1,183 @@
+// Index de recherche des adresses et lieux (Europe) pour BusDirect, préparé par GitHub Actions et stocké dans R2.
+//  - Suisse : répertoire officiel des adresses de bâtiments (swisstopo, données ouvertes, mention de la source)
+//  - Autres pays : OpenStreetMap (© contributeurs OpenStreetMap, ODbL) via les extraits Geofabrik et osmium
+// Résultat : geo/manifest.json + geo/o/<empreinte>.json (un fichier par début de mot de 3 lettres).
+// L'app télécharge seulement le fichier correspondant au mot tapé : recherche instantanée, sans serveur externe.
+import { spawn, execFileSync } from 'node:child_process';
+import { createWriteStream, existsSync, rmSync, statSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createHash } from 'node:crypto';
+import { withCfg, getConfig } from '../refresh.js';
+
+export const GEOFABRIK = { CH: 'switzerland', LI: 'liechtenstein', DE: 'germany', FR: 'france', IT: 'italy', AT: 'austria', NL: 'netherlands', BE: 'belgium',
+  LU: 'luxembourg', ES: 'spain', PT: 'portugal', GB: 'great-britain', IE: 'ireland-and-northern-ireland', DK: 'denmark', SE: 'sweden', NO: 'norway',
+  FI: 'finland', PL: 'poland', CZ: 'czech-republic', SK: 'slovakia', HU: 'hungary', SI: 'slovenia', HR: 'croatia', RO: 'romania', BG: 'bulgaria',
+  GR: 'greece', EE: 'estonia', LV: 'latvia', LT: 'lithuania', RS: 'serbia', BA: 'bosnia-herzegovina', ME: 'montenegro', MK: 'macedonia', AL: 'albania',
+  UA: 'ukraine', MD: 'moldova', IS: 'iceland', MT: 'malta', CY: 'cyprus', XK: 'kosovo', AD: 'andorra', MC: 'monaco' };
+const SWISSTOPO_CSV = 'https://data.geo.admin.ch/ch.swisstopo.amtliches-gebaeudeadressverzeichnis/amtliches-gebaeudeadressverzeichnis_ch/amtliches-gebaeudeadressverzeichnis_ch_2056.csv.zip';
+const SWISSTOPO_LI = 'https://data.geo.admin.ch/ch.swisstopo.amtliches-gebaeudeadressverzeichnis/amtliches-gebaeudeadressverzeichnis_li/amtliches-gebaeudeadressverzeichnis_li_2056.csv.zip';
+
+export const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss').replace(/[^a-z0-9]+/g, ' ').trim();
+const STOP = new Set('rue de du des la le les chemin che ch avenue av route rte place pl boulevard bd impasse imp allee sentier quai via viale vicolo piazza piazzale della delle dello del di da strada corso weg gasse platz strasse str und et am an der die das den dem im in zum zur auf bei von st ste saint sainte san santa sur sous aux au of the and street road lane ulica calle avenida plaza rua travessa camino carrer'.split(' '));
+// Clés des fichiers : début (3 lettres) de chaque mot significatif du nom et de la localité
+export const keysOf = (...txt) => { const k = new Set(); for (const w of norm(txt.join(' ')).split(' ')) if (w.length >= 3 && !STOP.has(w) && !/^\d+$/.test(w)) k.add(w.slice(0, 3)); return k; };
+
+// MN95 (LV95) → WGS84, formules approchées de swisstopo (précision ~1 m)
+function lv95(E, N) {
+  const y = (E - 2600000) / 1e6, x = (N - 1200000) / 1e6;
+  const lo = 2.6779094 + 4.728982 * y + 0.791484 * y * x + 0.1306 * y * x * x - 0.0436 * y * y * y;
+  const la = 16.9023892 + 3.238272 * x - 0.270978 * y * y - 0.002528 * x * x - 0.0447 * y * y * x - 0.014 * x * x * x;
+  return [(la * 100) / 36, (lo * 100) / 36];
+}
+
+async function download(url, file) {
+  if (existsSync(file)) rmSync(file);
+  const r = await fetch(url, { headers: { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' } });
+  if (!r.ok) throw new Error(url + ' : HTTP ' + r.status);
+  await pipeline(Readable.fromWeb(r.body), createWriteStream(file));
+  console.log(`↓ ${url} (${Math.round(statSync(file).size / 1e6)} Mo)`);
+}
+const lines = (cmd, args) => { const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'inherit'] }); return createInterface({ input: p.stdout, crlfDelay: Infinity }); };
+
+// ---------- Collecte ----------
+const streets = new Map(); // « rue|localité » → { n, z, c, h: [[numéro, lat, lon]] }
+const places = new Map();  // « nom|lat≈|lon≈ » → [nom, détail, lat, lon, poids]
+function addAddr(cc, street, num, loc, la, lo) {
+  if (!street || !Number.isFinite(la) || !Number.isFinite(lo)) return;
+  const k = cc + '|' + street + '|' + loc; let s = streets.get(k);
+  if (!s) streets.set(k, (s = { n: street, z: loc, c: cc, h: [] }));
+  s.h.push([String(num || ''), la, lo]);
+}
+function addPlace(cc, name, detail, la, lo, w) {
+  if (!name || !Number.isFinite(la)) return;
+  const k = name + '|' + la.toFixed(2) + '|' + lo.toFixed(2);
+  const p = places.get(k); if (!p || p[4] < w) places.set(k, [name, detail, la, lo, w, cc]);
+}
+
+async function swisstopo(cc, url) {
+  const f = `/tmp/geo-${cc}.zip`; await download(url, f);
+  let head = null, n = 0; const loc = new Map();
+  for await (const line of lines('unzip', ['-p', f])) {
+    const c = line.split(';');
+    if (!head) { head = Object.fromEntries(c.map((h, i) => [h.trim().toUpperCase().replace(/^﻿/, ''), i])); continue; }
+    const E = +c[head.ADR_EASTING], N = +c[head.ADR_NORTHING]; if (!E || !N) continue;
+    const [la, lo] = lv95(E, N), zl = c[head.ZIP_LABEL] || '', com = c[head.COM_NAME] || '';
+    addAddr(cc, c[head.STN_LABEL], c[head.ADR_NUMBER], zl, la, lo); n++;
+    for (const nm of [zl.replace(/^\d{4}\s+/, ''), com]) if (nm) { const a = loc.get(nm) || [0, 0, 0, zl.slice(0, 4)]; a[0] += la; a[1] += lo; a[2]++; loc.set(nm, a); }
+  }
+  for (const [nm, a] of loc) addPlace(cc, nm, (a[3] ? a[3] + ' · ' : '') + 'localité', a[0] / a[2], a[1] / a[2], 5 + Math.log10(a[2]));
+  rmSync(f); console.log(`${cc} : ${n} adresses officielles (swisstopo)`);
+}
+
+const PLACE_W = { city: 9, town: 8, village: 7, suburb: 6, quarter: 5, neighbourhood: 5, hamlet: 4, locality: 3 };
+async function osm(cc, withAddr) {
+  const f = `/tmp/geo-${cc}.osm.pbf`, g = `/tmp/geo-${cc}-f.osm.pbf`;
+  await download(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`, f);
+  const filters = ['nwr/place=city,town,village,suburb,quarter,neighbourhood,hamlet,locality', 'nwr/railway=station,halt', 'nwr/amenity', 'nwr/tourism', 'nwr/shop', 'nwr/leisure=park,stadium,sports_centre', 'nwr/aeroway=aerodrome,terminal', 'nwr/building=train_station,hospital,university,school'];
+  if (withAddr) filters.push('nwr/addr:housenumber');
+  execFileSync('osmium', ['tags-filter', f, ...filters, '-o', g, '--overwrite'], { stdio: 'inherit' }); rmSync(f);
+  let na = 0, np = 0;
+  for await (let line of lines('osmium', ['export', g, '-f', 'geojsonseq', '-i', 'sparse_file_array,/tmp/geo-nodes', '--overwrite', '-x', 'print_record_separator=false'])) {
+    if (line.charCodeAt(0) === 30) line = line.slice(1);
+    if (!line) continue;
+    let ft; try { ft = JSON.parse(line); } catch { continue; }
+    const t = ft.properties || {}, c = centroid(ft.geometry); if (!c) continue;
+    const [lo, la] = c;
+    if (withAddr && t['addr:housenumber'] && (t['addr:street'] || t['addr:place'])) {
+      addAddr(cc, t['addr:street'] || t['addr:place'], t['addr:housenumber'], [t['addr:postcode'], t['addr:city'] || t['addr:place'] || ''].filter(Boolean).join(' '), la, lo); na++;
+    }
+    const name = t['name:fr'] && cc === 'CH' ? t.name : t.name;
+    if (name) {
+      const kind = t.place || (t.railway ? 'gare' : t.amenity || t.tourism || t.shop || t.leisure || t.aeroway || t.building || '');
+      const w = PLACE_W[t.place] || (t.railway ? 6 : t.aeroway ? 6 : 2);
+      addPlace(cc, name, [kind.replace(/_/g, ' '), t['addr:city'] || ''].filter(Boolean).join(' · '), la, lo, w); np++;
+    }
+  }
+  rmSync(g); console.log(`${cc} : ${na} adresses et ${np} lieux (OpenStreetMap)`);
+}
+function centroid(geo) {
+  if (!geo) return null;
+  if (geo.type === 'Point') return geo.coordinates;
+  let sx = 0, sy = 0, n = 0;
+  const walk = (a) => { if (typeof a[0] === 'number') { sx += a[0]; sy += a[1]; n++; } else a.forEach(walk); };
+  walk(geo.coordinates); return n ? [sx / n, sy / n] : null;
+}
+
+// ---------- Écriture par pays (mise à jour incrémentale : seuls les fichiers modifiés sont envoyés) ----------
+// geo/<CC>/manifest.json + geo/<CC>/o/<empreinte>.json ; geo/index.json résume les pays en ligne
+async function writeCountry(B, cc) {
+  const shards = new Map(), push = (k, e) => { let a = shards.get(k); if (!a) shards.set(k, (a = [])); a.push(e); };
+  for (const s of streets.values()) {
+    s.h.sort((a, b) => (parseInt(a[0]) || 0) - (parseInt(b[0]) || 0) || a[0].localeCompare(b[0]));
+    let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } la /= s.h.length; lo /= s.h.length;
+    const L = Math.round(la * 1e5), O = Math.round(lo * 1e5);
+    const nums = s.h.filter((h) => h[0]).map((h) => h[0].replace(/[|:]/g, '') + ':' + (Math.round(h[1] * 1e5) - L) + ':' + (Math.round(h[2] * 1e5) - O)).join('|');
+    const e = [0, s.n, s.z, L / 1e5, O / 1e5, nums];
+    for (const k of keysOf(s.n)) push(k, e);
+  }
+  for (const p of places.values()) { const e = [1, p[0], p[1], +p[2].toFixed(5), +p[3].toFixed(5), Math.round(p[4] * 10) / 10]; for (const k of keysOf(p[0])) push(k, e); }
+  const pre = `geo/${cc}/o/`, have = new Set(); let cur;
+  do { const l = await B.list({ prefix: pre, cursor: cur, limit: 1000 }); l.objects.forEach((o) => have.add(o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
+  const man = {}, used = new Set(), jobs = [...shards]; let written = 0, bytes = 0, i = 0;
+  await Promise.all([...Array(32)].map(async () => {
+    while (i < jobs.length) {
+      const [k, list] = jobs[i++], body = JSON.stringify(list), h = createHash('sha1').update(body).digest('hex').slice(0, 16), key = pre + h + '.json';
+      man[k] = h; bytes += body.length;
+      if (used.has(key)) continue; used.add(key);
+      if (!have.has(key)) { await B.put(key, body); written++; }
+    }
+  }));
+  await B.put(`geo/${cc}/manifest.json`, JSON.stringify({ at: new Date().toISOString(), shards: man }));
+  const gone = [...have].filter((k) => !used.has(k));
+  for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000));
+  const r = { at: new Date().toISOString(), streets: streets.size, places: places.size, files: shards.size, bytes, written, removed: gone.length };
+  console.log(`${cc} : ${r.streets} rues, ${r.places} lieux, ${r.files} fichiers (${written} écrits, ${gone.length} supprimés)`);
+  streets.clear(); places.clear();
+  return r;
+}
+async function removeCountry(B, cc) {
+  let cur, n = 0;
+  do { const l = await B.list({ prefix: `geo/${cc}/`, cursor: cur, limit: 1000 }); if (l.objects.length) { await B.delete(l.objects.map((o) => o.key)); n += l.objects.length; } cur = l.truncated ? l.cursor : null; } while (cur);
+  console.log(`${cc} : retiré (${n} fichiers supprimés)`);
+}
+
+export async function main(B) {
+  // Pays choisis dans sources.html (onglet « Adresses & lieux ») ; sinon ceux des sources GTFS installées.
+  // Une demande peut viser certains pays seulement (bouton « Préparer » d'un pays).
+  const env = withCfg({ BUCKET: B });
+  const cfg = JSON.parse((await env.CFG.get('geo')) || '{}'), job = JSON.parse((await env.CFG.get('geo_job')) || '{}');
+  await env.CFG.put('geo_job', '{}');
+  const fromFeeds = (await getConfig(env)).map((f) => String(f.country || '').toUpperCase());
+  const wanted = [...new Set(cfg.countries ? cfg.countries : fromFeeds)].filter((c) => GEOFABRIK[c]);
+  const list = (job.only ? job.only.filter((c) => wanted.includes(c)) : wanted);
+  const idxObj = await B.get('geo/index.json'), index = idxObj ? await idxObj.json() : { countries: {} };
+  const st = { running: true, startedAt: new Date().toISOString(), countries: list, done: [], errors: {} };
+  const status = async (step, cc) => { st.step = step; st.current = cc || null; st.beat = new Date().toISOString(); await env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); };
+  // Pays décochés : retirés de R2
+  for (const cc of Object.keys(index.countries)) if (!wanted.includes(cc)) { await status(`${cc} : suppression`, cc); await removeCountry(B, cc); delete index.countries[cc]; }
+  console.log('Pays à préparer : ' + (list.join(', ') || 'aucun'));
+  for (const cc of list) {
+    if (JSON.parse((await env.CFG.get('geo_stop')) || 'false')) { await status('arrêté'); break; }
+    await status(`${cc} : téléchargement et lecture (${st.done.length + 1}/${list.length})`, cc);
+    try {
+      if (cc === 'CH') { await swisstopo('CH', SWISSTOPO_CSV); await osm('CH', false); }
+      else if (cc === 'LI') { await swisstopo('LI', SWISSTOPO_LI); await osm('LI', false); }
+      else await osm(cc, true);
+      await status(`${cc} : écriture des fichiers de recherche`, cc);
+      index.countries[cc] = { ...(await writeCountry(B, cc)), source: cc === 'CH' || cc === 'LI' ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
+      await B.put('geo/index.json', JSON.stringify(index));
+      st.done.push(cc);
+    } catch (e) { console.error(`${cc} : ${e.message}`); st.errors[cc] = e.message; streets.clear(); places.clear(); }
+  }
+  await B.put('geo/index.json', JSON.stringify(index));
+  st.running = false; st.endedAt = new Date().toISOString(); await status('terminé');
+  await env.CFG.put('geo_stop', 'false');
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const { r2Bucket } = await import('./r2.mjs');
+  main(await r2Bucket()).catch((e) => { console.error(e); process.exit(1); });
+}
+export const _test = { addAddr, addPlace, writeCountry, lv95 };
