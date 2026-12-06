@@ -38,3 +38,14 @@ Le forfait gratuit de Cloudflare ne laisse pas assez de calcul au Worker pour in
 4. **Facultatif, démarrage immédiat** : crée un *fine-grained token* GitHub avec la permission *Contents: Read and write* sur ton dépôt, et ajoute-le comme secret `GH_TOKEN` du Worker dans Cloudflare. Le Worker lancera alors le workflow dès que tu installes une source.
 
 Avec le forfait Workers Paid, mets `INDEXER = "worker"` dans `wrangler.toml` pour indexer directement dans le Worker.
+
+## Index des horaires (format 3)
+
+Chaque requête de l'app ne lit que quelques petits fichiers dans R2, au lieu de l'index complet d'une source :
+
+- `idx/<source>/meta.json` : informations générales (quelques Ko) ;
+- `t/<dalle>.json` : arrêts et départs d'une zone d'environ 11 × 7 km ;
+- `b/<n>.json` : 64 courses avec leurs arrêts (détail d'un trajet) ;
+- `c/<mois>.json` : calendrier des services, en bits.
+
+Les sources indexées dans un ancien format sont réindexées automatiquement au prochain passage de l'indexeur, sans nouveau téléchargement.

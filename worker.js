@@ -105,7 +105,9 @@ const H = {
       // Résultat mis en cache 15 min (lister des dizaines de milliers de tuiles dépasse les limites gratuites)
       let c = null;
       try { const cached = await env.BUCKET.get('cfg/storage_cache'); c = cached ? await cached.json() : null; } catch (e) {}
-      if (c && !url.searchParams.has('fresh') && Date.now() - c.at < 15 * 60e3) return json(c, 200, { 'Cache-Control': 'no-store' });
+      // Mesure exacte publiée par GitHub Actions pendant l'indexation (toutes les 10 s)
+      if (c && c.live && Date.now() - c.at < 2 * 60e3) return json(c, 200, { 'Cache-Control': 'no-store' });
+      if (c && !c.live && !url.searchParams.has('fresh') && Date.now() - c.at < 15 * 60e3) return json(c, 200, { 'Cache-Control': 'no-store' });
       try {
       const by = { gtfs: 0, index: 0, config: 0, autre: 0 }, per = {}, perN = {};
       let total = 0, count = 0, cursor, calls = 0, partial = false;
