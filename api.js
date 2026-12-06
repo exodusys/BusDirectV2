@@ -33,19 +33,22 @@ async function info(env, id) {
   if (c && Date.now() - c.at < 120e3) return c.I;
   const o = await env.BUCKET.get(`idx/${id}/meta.json`);
   let I = null;
-  if (o) { I = await o.json(); if (I.fmt !== 3 && I.fmt !== 4) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+  if (o) { I = await o.json(); if (![3, 4, 5].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
   mem.infos.set(id, { at: Date.now(), I });
   return I;
 }
 async function infos(env) { return (await Promise.all((await config(env)).filter((f) => f.kind === 'static').map((f) => info(env, f.id)))).filter(Boolean); }
+// Emplacement d'un fichier d'index : par empreinte de contenu (format 5) ou par dossier de version (formats 3-4)
+const fkey = (I, kind, name) => (I.h ? (I.h[kind]?.[name] ? `idx/${I.id}/o/${I.h[kind][name]}.json` : null) : `idx/${I.id}/${I.v}/${kind}/${name}.json`);
 async function getJson(env, key, cache, max) {
+  if (!key) return null;
   if (cache.has(key)) return lru(cache, key, cache.get(key), max);
   const o = await env.BUCKET.get(key);
   return lru(cache, key, o ? await o.json() : null, max);
 }
-const tile = (env, I, k) => (I.tileSet.has(k) ? getJson(env, `idx/${I.id}/${I.v}/t/${k}.json`, mem.tiles, 80) : null);
+const tile = (env, I, k) => (I.tileSet.has(k) ? getJson(env, fkey(I, 't', k), mem.tiles, 80) : null);
 async function trip(env, I, ti) {
-  const b = Math.floor(ti / I.bs), B = await getJson(env, `idx/${I.id}/${I.v}/b/${b}.json`, mem.buckets, 60);
+  const b = Math.floor(ti / I.bs), B = await getJson(env, fkey(I, 'b', b), mem.buckets, 60);
   return B ? { tr: B.t[ti - b * I.bs], B } : null;
 }
 // Calendrier : bits des services actifs pour un jour
@@ -53,7 +56,7 @@ const unb64 = (s) => { const bin = atob(s), u = new Uint8Array(bin.length); for 
 async function dayBits(env, I, ymd) {
   const ym = String(ymd).slice(0, 6);
   if (!I.months.includes(ym)) return null;
-  const m = await getJson(env, `idx/${I.id}/${I.v}/c/${ym}.json`, mem.months, 24);
+  const m = await getJson(env, fkey(I, 'c', ym), mem.months, 24);
   const dd = String(ymd).slice(6), v = m && m[dd];
   if (!v) return null;
   if (typeof v === 'string') m[dd] = unb64(v);
@@ -133,7 +136,7 @@ function decPoly5(str) {
 }
 async function shapeSlice(env, I, sh, A, Bs, mids) {
   if (sh == null || sh < 0 || !I.shapes) return null;
-  const k = `idx/${I.id}/${I.v}/sh/${sh >> 6}.json`;
+  const k = fkey(I, 'sh', sh >> 6); if (!k) return null;
   let pack = mem.tiles.get(k);
   if (!pack) { const o = await env.BUCKET.get(k); if (!o) return null; pack = await o.json(); mem.tiles.set(k, pack); }
   const enc = pack[sh]; if (!enc) return null;
@@ -209,7 +212,7 @@ async function neighbors(env, I, g, s, budget) {
   const ck = I.id + I.v + '|' + g;
   if (mem.nb.has(ck)) return mem.nb.get(ck);
   // Budget de dalles par requête : la recherche de correspondances ne lit jamais trop de fichiers
-  if (budget) { const p = { lat: s[2], lon: s[3] }, miss = (await infos(env)).reduce((n, J) => n + tilesAround(J, p, 200).filter((k) => !mem.tiles.has(`idx/${J.id}/${J.v}/t/${k}.json`)).length, 0);
+  if (budget) { const p = { lat: s[2], lon: s[3] }, miss = (await infos(env)).reduce((n, J) => n + tilesAround(J, p, 200).filter((k) => !mem.tiles.has(fkey(J, 't', k))).length, 0);
     if (miss > budget.tiles) return []; budget.tiles -= miss; }
   return lru(mem.nb, ck, await nearStops(env, { lat: s[2], lon: s[3] }, 200, 30), 3000);
 }

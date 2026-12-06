@@ -230,7 +230,18 @@ async function buildIndexInner(B, f, progress) {
   }
 
   await progress(75, 'Écriture de l’index');
-  let wb = 0; // octets écrits (affichage en direct du stockage)
+  let wb = 0, skipped = 0, written = 0; // octets écrits (affichage en direct du stockage), fichiers inchangés non renvoyés
+  // Mise à jour incrémentale : chaque fichier est rangé sous l'empreinte de son contenu (idx/<id>/o/<empreinte>.json).
+  // Un fichier identique à la version précédente a la même empreinte : il n'est pas renvoyé.
+  const have = new Set(); { let cur; do { const l = await B.list({ prefix: `idx/${f.id}/o/`, cursor: cur, limit: 1000 }); l.objects.forEach((o) => have.add(o.key)); cur = l.truncated ? l.cursor : null; } while (cur); }
+  const HX = { t: {}, b: {}, c: {}, sh: {} }, used = new Set();
+  const putObj = async (kind, name, body) => {
+    const d = new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(body)));
+    const h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`;
+    HX[kind][name] = h; used.add(key);
+    if (have.has(key)) { skipped++; return; }
+    have.add(key); wb += body.length; written++; await B.put(key, body);
+  };
   const v = Date.now().toString(36), pre = `idx/${f.id}/${v}/`;
   const R = (ri) => routes[ri], H = (hi) => heads[hi];
   // Les fichiers sont construits au moment de l'envoi : la mémoire reste faible
@@ -244,7 +255,7 @@ async function buildIndexInner(B, f, progress) {
       t.r[tr[1]] ||= R(tr[1]); if (!(tr[3] in t.h)) t.h[tr[3]] = H(tr[3]);
     }
     for (const arr of Object.values(t.d)) arr.sort((y, z) => y[0] - z[0]);
-    const body = JSON.stringify(t); wb += body.length; return B.put(pre + 't/' + tileKeys[x] + '.json', body);
+    return putObj('t', tileKeys[x], JSON.stringify(t));
   });
   for (let b = 0; b * BUCKET_SIZE < nT; b++) jobs.push(() => {
     const out = { t: [], s: {}, r: {}, h: {} };
@@ -254,14 +265,14 @@ async function buildIndexInner(B, f, progress) {
       out.t.push([tr[0], tr[1], tr[2], tr[3], st, tr[4] >= 0 && shapes[tr[4]] ? tr[4] : -1]);
       out.r[tr[1]] ||= R(tr[1]); if (!(tr[3] in out.h)) out.h[tr[3]] = H(tr[3]);
     }
-    const body = JSON.stringify(out); wb += body.length; return B.put(pre + 'b/' + b + '.json', body);
+    return putObj('b', b, JSON.stringify(out));
   });
   for (let b = 0; b * 64 < shapes.length; b++) jobs.push(() => {
     const o = {}; for (let i = b * 64; i < Math.min(shapes.length, (b + 1) * 64); i++) if (shapes[i]) o[i] = shapes[i];
     if (!Object.keys(o).length) return null;
-    const body = JSON.stringify(o); wb += body.length; return B.put(pre + 'sh/' + b + '.json', body);
+    return putObj('sh', b, JSON.stringify(o));
   });
-  for (const [ym, days] of Object.entries(months)) jobs.push(() => { const body = JSON.stringify(days); wb += body.length; return B.put(pre + 'c/' + ym + '.json', body); });
+  for (const [ym, days] of Object.entries(months)) jobs.push(() => putObj('c', ym, JSON.stringify(days)));
   const tiles = Object.fromEntries(tileKeys.map((k, x) => [k, stopsOfTile[x].length > 0]).filter((e) => e[1]));
   const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? (+process.env.UPLOAD_PAR || 48) : 4; // envois simultanés (8 sur GitHub : chaque dalle est construite en mémoire)
   let n = 0, next = 0, stop = false, reporting = false, lastAt = Date.now();
@@ -271,7 +282,7 @@ async function buildIndexInner(B, f, progress) {
       await jobs[next++](); n++;
       if (!reporting && Date.now() - lastAt > 3000) {
         reporting = true; lastAt = Date.now();
-        try { await progress(75 + Math.round((n / total) * 24), 'Écriture de l’index (' + n + '/' + total + ')', { n, b: wb }); }
+        try { await progress(75 + Math.round((n / total) * 24), 'Écriture de l’index (' + n + '/' + total + (skipped ? ', ' + skipped + ' inchangés' : '') + ')', { n: written, b: wb }); }
         catch (e) { stop = true; throw e; } finally { reporting = false; }
       }
     }
@@ -281,27 +292,31 @@ async function buildIndexInner(B, f, progress) {
   if (failed) throw failed.reason;
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 4, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 5, h: HX, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
   const old = await B.get(`idx/${f.id}/meta.json`);
   await B.put(`idx/${f.id}/meta.json`, JSON.stringify(meta));
 
-  // Nettoyage de l'ancienne version
+  // Suppression des fichiers qui n'existent plus (après le passage au nouvel index : l'app n'est jamais sans index complet)
+  const gone = [...have].filter((k) => !used.has(k));
+  for (let i = 0; i < gone.length; i += 1000) await B.delete(gone.slice(i, i + 1000));
+  // Anciens index par dossier de version (formats précédents)
   if (old) {
-    const ov = (await old.json()).v;
+    const ov = (await old.json().catch(() => ({}))).v;
     let cursor;
-    do {
+    if (ov) do {
       const l = await B.list({ prefix: `idx/${f.id}/${ov}/`, cursor });
       if (l.objects.length) await B.delete(l.objects.map((o) => o.key));
       cursor = l.truncated ? l.cursor : null;
     } while (cursor);
   }
+  console.log(`${f.id} : ${written} fichier(s) écrit(s), ${skipped} inchangé(s), ${gone.length} supprimé(s)`);
   // Modes réellement présents (route_type) et réseaux (agences)
   const M = (t) => (t === 0 || t === 1 || (t >= 400 && t < 500) || (t >= 900 && t < 1000) ? 'tram' : t === 2 || t === 7 || t === 12 || (t >= 100 && t < 200) || t === 1400 ? 'train' : t === 4 || (t >= 1000 && t < 1300) ? 'bateau' : t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'bus' : 'autre');
   const modes = [...new Set(routes.map((r) => M(r[2])))];
-  return { stops: stops.length, trips: trips.length, stopTimes: N, tiles: Object.keys(tiles).length, modes, agencies: Object.values(agencies).filter(Boolean).slice(0, 10) };
+  return { written, unchanged: skipped, removed: gone.length, stops: stops.length, trips: trips.length, stopTimes: N, tiles: Object.keys(tiles).length, modes, agencies: Object.values(agencies).filter(Boolean).slice(0, 10) };
 }
 
 // Fichier de recherche des arrêts (lu directement par l'app, sans calcul dans le Worker) :

@@ -102,9 +102,11 @@ const H = {
     if (p.startsWith('/r2/')) {
       const key = decodeURIComponent(p.slice(4));
       if (!/^(idx\/[^/]+\/.+\.json|rt\/[^/]+\.pb)$/.test(key) || key.includes('..')) return json({ error: 'interdit' }, 403);
-      const obj = await env.BUCKET.get(key);
+      const inm = req.headers.get('If-None-Match');
+      const obj = await env.BUCKET.get(key, inm ? { onlyIf: { etagDoesNotMatch: inm.replace(/^W\//, '').replace(/"/g, '') } } : undefined);
       if (!obj) return json({ error: 'introuvable' }, 404);
-      const versioned = /^idx\/[^/]+\/[a-z0-9]+\/(t|b|c|sh)\//.test(key); // contenu jamais modifié (nouveau dossier à chaque indexation)
+      if (!('body' in obj) || !obj.body) return new Response(null, { status: 304, headers: { ...CORS, ETag: obj.httpEtag } }); // inchangé (meta.json)
+      const versioned = /^idx\/[^/]+\/(o\/|[a-z0-9]+\/(t|b|c|sh)\/)/.test(key); // contenu jamais modifié (nouveau dossier à chaque indexation)
       return new Response(obj.body, { headers: { ...CORS, 'Access-Control-Expose-Headers': 'X-At, ETag',
         'Content-Type': key.endsWith('.pb') ? 'application/x-protobuf' : 'application/json', ETag: obj.httpEtag,
         'Cache-Control': versioned ? 'public, max-age=604800, immutable' : key.startsWith('rt/') ? 'public, max-age=10' : 'public, max-age=60',
