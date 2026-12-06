@@ -58,6 +58,16 @@ const progressOf = (env, f) => async (pct, step) => {
 };
 async function refreshInner(env, f, force) {
   const prog = progressOf(env, f);
+  // Fichier importé à la main : déjà dans R2, on l'indexe seulement
+  if (f.uploaded) {
+    if (!(await env.BUCKET.head('gtfs/' + f.id + '.zip'))) return { id: f.id, status: 'erreur fichier importé introuvable dans R2' };
+    const m = JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}');
+    if (!force && m.indexed && (await env.BUCKET.head(`idx/${f.id}/meta.json`))) return { id: f.id, status: 'inchangé' };
+    await prog(30, 'Indexation du fichier importé');
+    const stats = await buildIndex(env.BUCKET, f, prog);
+    await env.CFG.put('meta:' + f.id, JSON.stringify({ indexed: true, updated: m.updated || new Date().toISOString() }));
+    return { id: f.id, status: 'indexé (fichier importé)', ...stats };
+  }
   await prog(5, 'Téléchargement du fichier');
   if (/gbfs|gbfs\.json|free_bike|station_information/i.test(f.id + ' ' + f.url)) return { id: f.id, status: 'ignorée : ce n’est pas un GTFS (vélos / GBFS)' };
   const metaKey = 'meta:' + f.id;

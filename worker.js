@@ -67,7 +67,7 @@ const H = {
         license: f.license, attribution: f.attribution, source: f.url,
         needsKey: !!f.needsKey, hasKey: !!((f.auth && f.auth.value) || f.headers), keyOk: f.auth?.ok ?? null, keyAt: f.auth?.at || null,
         authInfo: f.authInfo || '', authType: f.auth?.type || f.authType || '', authName: f.auth?.name || f.authName || '', authPrefix: f.auth?.prefix ?? f.authPrefix ?? '',
-        network: f.network, city: f.city, modes: f.modes, licenseUrl: f.licenseUrl,
+        network: f.network, city: f.city, modes: f.modes, uploaded: !!f.uploaded, licenseUrl: f.licenseUrl,
         url: f.kind === 'static' ? `${url.origin}/gtfs/${f.id}.zip` : `${url.origin}/rt/${f.id}`,
         updated: st[f.id]?.updated || null,
         stat: st[f.id] || null, queued: pending.has(f.id),
@@ -138,6 +138,28 @@ const H = {
         if (ids.length) { await queue(env, ids); kick(env, ctx); }
       }
       return json({ ok: true, deleted, done: !more, cursor: more ? cursor : null });
+    }
+
+    // Import manuel d'un fichier GTFS (.zip) envoyé depuis sources.html
+    if (p.startsWith('/upload/') && req.method === 'PUT') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      const id = decodeURIComponent(p.slice(8)).replace(/[^\w-]/g, '_').slice(0, 90);
+      const len = +req.headers.get('Content-Length') || 0;
+      if (!len) return json({ error: 'fichier vide ou taille inconnue' }, 400);
+      if (len > 100e6) return json({ error: 'fichier trop gros (max. 100 Mo via le Worker)' }, 413);
+      const q = url.searchParams;
+      await env.BUCKET.put('gtfs/' + id + '.zip', req.body, { httpMetadata: { contentType: 'application/zip' } });
+      // Vérifie que c'est bien un zip (signature « PK »)
+      const head = await env.BUCKET.get('gtfs/' + id + '.zip', { range: { offset: 0, length: 4 } });
+      const sig = new Uint8Array(await head.arrayBuffer());
+      if (sig[0] !== 0x50 || sig[1] !== 0x4b) { await env.BUCKET.delete(['gtfs/' + id + '.zip']); return json({ error: 'ce fichier n’est pas un zip' }, 400); }
+      const feed = { id, kind: 'static', uploaded: true, url: 'r2://gtfs/' + id + '.zip', name: q.get('name') || id, country: (q.get('country') || '').toUpperCase(),
+        city: q.get('city') || '', network: q.get('network') || '', license: q.get('license') || '', attribution: q.get('attribution') || q.get('network') || q.get('name') || '' };
+      const cfg = (await getConfig(env)).filter((f) => f.id !== id); cfg.push(feed);
+      await env.CFG.put('feeds', JSON.stringify(cfg));
+      await env.CFG.put('meta:' + id, JSON.stringify({ updated: new Date().toISOString() }));
+      await setStatus(env, id, null); await queue(env, [id]); kick(env, ctx);
+      return json({ ok: true, id, size: len });
     }
 
     // Workflow GitHub : état en cours

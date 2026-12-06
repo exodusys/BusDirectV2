@@ -130,6 +130,20 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <input id="gzurl" style="width:100%" placeholder="https://…/feeds.json">
     <div class="row" style="margin-top:8px"><button id="wsave">Enregistrer</button><button id="wstat">État du Worker</button></div>
   </details>
+  <details id="manual">
+    <summary style="padding:10px 12px">➕ Ajouter une source manuellement</summary>
+    <div style="padding:0 12px 12px">
+      <div class="row"><input id="mName" placeholder="Nom (ex. TPG Genève)" style="flex:1;min-width:160px"><select id="mCountry"></select></div>
+      <div class="row"><input id="mNet" placeholder="Réseau / opérateur" style="flex:1;min-width:120px"><input id="mCity" placeholder="Ville" style="flex:1;min-width:100px"><select id="mLic"></select></div>
+      <h3 style="font-size:14px;margin:12px 0 4px">Par adresse (URL)</h3>
+      <div class="row"><input id="mUrl" placeholder="https://…/gtfs.zip ou flux GTFS-RT" style="flex:1;min-width:180px">
+        <select id="mKind"><option value="static">GTFS (.zip)</option><option value="rt">GTFS-RT</option></select><button class="pri" id="mAddUrl">Installer</button></div>
+      <h3 style="font-size:14px;margin:12px 0 4px">Depuis un fichier .zip de ton appareil</h3>
+      <div class="row"><input id="mFile" type="file" accept=".zip,application/zip" style="flex:1;min-width:180px"><button class="pri" id="mUpload">Importer</button></div>
+      <div class="pbar" id="mBar" style="display:none"><i style="width:0%"></i></div>
+      <p class="meta" id="mMsg">Fichier de 100 Mo au maximum. Il est envoyé sur Cloudflare R2 puis indexé comme les autres sources.</p>
+    </div>
+  </details>
   <details id="licbox">
     <summary style="padding:10px 12px">Licences trouvées et leurs limites</summary>
     <div id="liclist" style="padding:0 12px 12px"><p class="meta">Charge un catalogue pour voir les licences.</p></div>
@@ -752,6 +766,42 @@ $('sync').onclick=async()=>{
 };
 $('wstat').onclick=async()=>{try{const r=await fetch(LS('wurl')+'/feeds');log(JSON.stringify(await r.json(),null,1))}catch(e){log('Erreur : '+e.message)}};
 
+// ---------- Ajout manuel (adresse ou fichier .zip) ----------
+$('mCountry').innerHTML='<option value="">Pays…</option>'+EU.map(c=>`<option value="${c}">${flag(c)} ${cname(c)}</option>`).join('');
+$('mLic').innerHTML='<option value="">Licence inconnue</option>'+Object.entries(LIC).map(([k,v])=>`<option value="${k}">${v.n}</option>`).join('');
+const manualMeta=()=>({name:$('mName').value.trim(),country:$('mCountry').value,network:$('mNet').value.trim(),city:$('mCity').value.trim(),license:$('mLic').value});
+const mMsg=t=>{$('mMsg').textContent=t;log(t)};
+$('mAddUrl').onclick=async()=>{
+  const m=manualMeta(), url=$('mUrl').value.trim(), w=LS('wurl'), t=LS('wtok');
+  if(!/^https?:\/\//.test(url))return mMsg('Indique une adresse qui commence par https://');
+  if(!w||!t)return mMsg('Configure l’URL du Worker et le jeton dans les réglages.');
+  const f={...m,name:m.name||url.split('/').pop(),url,kind:$('mKind').value,id:safeId('man-'+(m.country||'xx')+'-'+(m.name||url)),attribution:m.network||m.name,modes:detectModes(m.name+' '+m.network)};
+  try{
+    const r=await fetch(w+'/feeds',{method:'POST',headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify([f])});
+    const j=await r.json().catch(()=>({}));
+    mMsg(r.ok?'✅ « '+f.name+' » installée. Indexation en cours (onglet Installées).':'❌ Erreur '+r.status+' : '+(j.error||''));
+    if(r.ok){$('mUrl').value='';loadInstalledSet()}
+  }catch(e){mMsg('❌ '+e.message)}
+};
+$('mUpload').onclick=()=>{
+  const file=$('mFile').files[0], m=manualMeta(), w=LS('wurl'), t=LS('wtok');
+  if(!file)return mMsg('Choisis d’abord un fichier .zip.');
+  if(file.size>100e6)return mMsg('Fichier trop gros ('+fmtMo(file.size)+') : 100 Mo au maximum par le Worker.');
+  if(!w||!t)return mMsg('Configure l’URL du Worker et le jeton dans les réglages.');
+  const name=m.name||file.name.replace(/\.zip$/i,''), id=safeId('up-'+(m.country||'xx')+'-'+name);
+  const q=new URLSearchParams({...m,name,attribution:m.network||name});
+  const x=new XMLHttpRequest(), bar=$('mBar'), i=bar.querySelector('i');
+  bar.style.display='block';i.style.width='0%';mMsg('Envoi de '+file.name+' ('+fmtMo(file.size)+')…');
+  x.open('PUT',w+'/upload/'+encodeURIComponent(id)+'?'+q);
+  x.setRequestHeader('Authorization','Bearer '+t);x.setRequestHeader('Content-Type','application/zip');
+  x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(e.loaded/e.total*100);i.style.width=p+'%';$('mMsg').textContent='Envoi… '+p+' %'}};
+  x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch(e){}
+    if(x.status===200){i.style.width='100%';mMsg('✅ « '+name+' » importé ('+fmtMo(j.size)+'). Indexation en cours (onglet Installées).');$('mFile').value='';loadInstalledSet()}
+    else mMsg('❌ Erreur '+x.status+' : '+(j.error||'envoi refusé'))};
+  x.onerror=()=>mMsg('❌ Envoi interrompu (réseau).');
+  x.send(file);
+};
+
 // ---------- Onglet « Installées » ----------
 let inst=[], iTimer=null, iOpen=new Set();
 const auth=()=>({'Authorization':'Bearer '+LS('wtok')});
@@ -840,7 +890,7 @@ function renderInst(){
         ${f.stat?.running?`<div class="pbar"><i style="width:${f.stat.pct||0}%"></i></div>`:''}
         <div class="meta"><span class="${sc}"></span>${f.kind==='static'?' · fichier : '+(fmtSize(f.size)||'—')+' · téléchargé : '+fmtDate(f.updated):''}</div>
         <div class="acts">${f.kind==='static'?'<button class="sm" data-a="up">Mettre à jour</button><button class="sm" data-a="dl">Télécharger</button>':''}<button class="sm" data-a="ed">Modifier</button><button class="sm" data-a="rm">Supprimer</button></div></div>`;
-      d.querySelector('b').textContent=f.name;d.querySelector('.src').textContent=f.source;
+      d.querySelector('b').textContent=f.name;d.querySelector('.src').textContent=/^r2:/.test(f.source)?'📦 Fichier importé manuellement':f.source;
       const modes=(f.stat?.modes||f.modes||[]).map(x=>MODE_ICON[x]).filter(Boolean).join(' · ');
       d.querySelector('.net').textContent='Réseau : '+((f.stat?.agencies||[]).slice(0,4).join(', ')||f.network||'—')+' · Ville : '+(f.city||'—')+(modes?' · '+modes:'');
       d.querySelector('.lic').textContent=li.n;d.querySelector('.lic').title=li.d;d.querySelector('.'+sc).textContent=st;
