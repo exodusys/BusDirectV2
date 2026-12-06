@@ -85,7 +85,7 @@ var h=document.head,m1=document.createElement('meta');m1.name='theme-color';m1.c
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-06-rapide2'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-06-cap400'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -548,7 +548,7 @@ function withFinalWalk(list,orig,stop,fw){
 const f0=window.fetch.bind(window);
 let localApiP=null;
 function localApi(){
-  return localApiP||=import('./api.js').then(m=>{
+  return localApiP||=import('./api.js?v='+BD_BUILD).then(m=>{
     const get=async(k)=>{ const r=await r2fetch(k); if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
       return { json:()=>r.json(), text:()=>r.text(), arrayBuffer:()=>r.arrayBuffer(), body:r.body, httpEtag:r.headers.get('ETag'),
         customMetadata:{ at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } };
