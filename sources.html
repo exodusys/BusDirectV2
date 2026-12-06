@@ -917,7 +917,7 @@ function renderGeoCC(){
   $('geoCC').querySelectorAll('input[data-cc]').forEach(i=>i.onchange=()=>{ i.checked?geoSel.add(i.dataset.cc):geoSel.delete(i.dataset.cc); renderGeoCC(); saveGeoCfg() });
   $('geoCC').querySelectorAll('[data-t]').forEach(i=>i.onchange=()=>{ const c=i.dataset.c, t=new Set(typesOf(c)); i.checked?t.add(i.dataset.t):t.delete(i.dataset.t); geoTypes[c]=GEO_T.map(x=>x[0]).filter(x=>t.has(x)); if(geoTypes[c].length) geoSel.add(c); renderGeoCC(); saveGeoCfg() });
   $('geoCC').querySelectorAll('[data-run]').forEach(b=>b.onclick=()=>{ geoSel.add(b.dataset.run); geoGo([b.dataset.run]) });
-  $('geoCC').querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{ if(!confirm('Retirer '+GEO_CC[b.dataset.rm]+' de la base d’adresses ?'))return; geoSel.delete(b.dataset.rm); geoGo([]) });
+  $('geoCC').querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{ if(!confirm('Retirer '+GEO_CC[b.dataset.rm]+' de la base d’adresses ?'))return; geoSel.delete(b.dataset.rm); fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}).catch(()=>{}).finally(()=>geoGo([])) });
 }
 async function saveGeoCfg(){ try{ return await fetch(LS('wurl')+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({countries:[...geoSel],types:geoTypes})}) }catch(e){ return {ok:false,status:e.message} } }
 async function geoGo(only){
@@ -935,7 +935,7 @@ $('geoQ').oninput=()=>geoData&&renderGeoCC();
 $('geoFeeds').onclick=()=>{ geoSel=new Set(geoData?.feedCountries||[]); renderGeoCC() };
 $('geoNone').onclick=()=>{ geoSel=new Set(); renderGeoCC() };
 $('geoRun').onclick=()=>geoGo(null);
-$('geoStop').onclick=async()=>{ try{ const r=await fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}); log(r.ok?'⏹ Arrêt demandé : la préparation s’arrête après le pays en cours, puis écrit ce qui est prêt.':'Erreur '+r.status) }catch(e){ log('Erreur : '+e.message) } };
+$('geoStop').onclick=async()=>{ try{ const r=await fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}); log(r.ok?'⏹ Arrêt demandé : l’importation en cours s’interrompt dans les secondes qui suivent.':'Erreur '+r.status); setTimeout(loadGeo,6000) }catch(e){ log('Erreur : '+e.message) } };
 const fmtSize=b=>b==null?'':b>1e6?(b/1e6).toFixed(1).replace('.',',')+' Mo':Math.round(b/1e3)+' Ko';
 const fmtDate=d=>d?new Date(d).toLocaleString('fr-CH',{dateStyle:'short',timeStyle:'short'}):'jamais';
 async function loadStorage(){
