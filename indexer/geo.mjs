@@ -19,6 +19,10 @@ export const GEOFABRIK = { CH: 'switzerland', LI: 'liechtenstein', DE: 'germany'
 const SWISSTOPO_CSV = 'https://data.geo.admin.ch/ch.swisstopo.amtliches-gebaeudeadressverzeichnis/amtliches-gebaeudeadressverzeichnis_ch/amtliches-gebaeudeadressverzeichnis_ch_2056.csv.zip';
 const SWISSTOPO_LI = 'https://data.geo.admin.ch/ch.swisstopo.amtliches-gebaeudeadressverzeichnis/amtliches-gebaeudeadressverzeichnis_li/amtliches-gebaeudeadressverzeichnis_li_2056.csv.zip';
 
+// Outil externe lancé sans bloquer : le bouton « Arrêter » peut l'interrompre à tout moment
+const KIDS = new Set();
+const run = (cmd, args) => new Promise((res, rej) => { const ch = spawn(cmd, args, { stdio: 'inherit' }); KIDS.add(ch);
+  ch.on('exit', (c, sig) => { KIDS.delete(ch); c === 0 ? res() : rej(new Error(`${cmd} interrompu (${sig || c})`)); }); ch.on('error', (e) => { KIDS.delete(ch); rej(e); }); });
 export const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss').replace(/[^a-z0-9]+/g, ' ').trim();
 const STOP = new Set('rue de du des la le les chemin che ch avenue av route rte place pl boulevard bd impasse imp allee sentier quai via viale vicolo piazza piazzale della delle dello del di da strada corso weg gasse platz strasse str und et am an der die das den dem im in zum zur auf bei von st ste saint sainte san santa sur sous aux au of the and street road lane ulica calle avenida plaza rua travessa camino carrer'.split(' '));
 // Clés des fichiers : début (3 lettres) de chaque mot significatif du nom et de la localité
@@ -92,7 +96,7 @@ async function osm(cc, withAddr) {
   if (!filters.length) return;
   PROG.base = 20; PROG.span = 30; await pbf(cc, f);
   PROG(52, 'filtrage OpenStreetMap');
-  execFileSync('osmium', ['tags-filter', f, ...filters, '-o', g, '--overwrite'], { stdio: 'inherit' });
+  await run('osmium', ['tags-filter', f, ...filters, '-o', g, '--overwrite']);
   PROG(62, 'lecture des lieux, POI et arrêts');
   let na = 0, np = 0, nr = 0;
   for await (let line of lines('osmium', ['export', g, '-f', 'geojsonseq', '-i', 'sparse_file_array,/tmp/geo-nodes', '--overwrite', '-x', 'print_record_separator=false'])) {
@@ -120,7 +124,7 @@ async function osmColors(cc) {
   const f = `/tmp/geo-${cc}.osm.pbf`, g = `/tmp/geo-${cc}-r.osm.pbf`;
   PROG.base = 20; PROG.span = 30; await pbf(cc, f);
   PROG(85, 'couleurs des lignes');
-  execFileSync('osmium', ['tags-filter', f, 'r/route=bus,trolleybus,tram,subway,train,light_rail,monorail,ferry,funicular,aerialway', '-R', '-o', g, '--overwrite'], { stdio: 'inherit' });
+  await run('osmium', ['tags-filter', f, 'r/route=bus,trolleybus,tram,subway,train,light_rail,monorail,ferry,funicular,aerialway', '-R', '-o', g, '--overwrite']);
   const dec = (v) => v.replace(/%([0-9a-f]+)%/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
   const seen = new Map();
   for await (const line of lines('osmium', ['cat', g, '-f', 'opl'])) {
@@ -204,6 +208,7 @@ export async function main(B) {
   const watch = setInterval(async () => {
     if (JSON.parse((await env.CFG.get('geo_stop').catch(() => 'false')) || 'false') !== true) return;
     clearInterval(watch); console.log('Arrêt demandé : interruption immédiate');
+    for (const ch of KIDS) try { ch.kill('SIGKILL'); } catch {}
     try { execFileSync('bash', ['-c', 'docker rm -f $(docker ps -aq --filter name=osrm-) >/dev/null 2>&1 || true; pkill osmium || true']); } catch {}
     st.running = false; st.step = 'arrêté'; st.endedAt = new Date().toISOString();
     await env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); await env.CFG.put('geo_stop', 'false').catch(() => {});
