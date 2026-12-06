@@ -320,7 +320,7 @@ async function plan(env, q) {
     j2 = await (await planAt(env, q2)).json().catch(() => null);
     if (j2 && (j2.itineraries || []).length) break;
   }
-  if (!j2 || !(j2.itineraries || []).length) return r;
+  if (!j2 || !(j2.itineraries || []).length) { if (j2?.debug) { j.debug = { ce_soir: j.debug, demain_8h30: j2.debug }; return json(j); } return r; }
   j2.nextDay = true; j2.direct = j.direct || [];
   return json(j2);
 }
