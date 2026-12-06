@@ -302,7 +302,7 @@ function enrich(f){
 
 // ---------- Clés API : sites connus ----------
 const KEY_SITES=[
-  [/opentransportdata\.swiss/,{url:'https://api-manager.opentransportdata.swiss/',type:'header',name:'Authorization',prefix:'Bearer ',label:'opentransportdata.swiss (Suisse)'}],
+  [/api\.opentransportdata\.swiss|api-manager\.opentransportdata/,{url:'https://api-manager.opentransportdata.swiss/',type:'header',name:'Authorization',prefix:'Bearer ',label:'opentransportdata.swiss (Suisse)'}],
   [/bus-data\.dft\.gov\.uk/,{url:'https://data.bus-data.dft.gov.uk/account/signup/',type:'query',name:'api_key',label:'Bus Open Data Service (Royaume-Uni)'}],
   [/trafiklab|samtrafiken/,{url:'https://developer.trafiklab.se/',type:'query',name:'key',label:'Trafiklab (Suède)'}],
   [/digitransit\.fi/,{url:'https://portal-api.digitransit.fi/',type:'header',name:'digitransit-subscription-key',label:'Digitransit (Finlande)'}],
@@ -853,7 +853,7 @@ async function loadInst(){
     $('iSum').textContent=inst.length+' source(s) installée(s) · '+(wait?wait+' en attente (≈ '+Math.max(1,Math.ceil(wait/10))+' min) · ':'')+(err?err+' en erreur · ':'')+'dernier traitement : '+fmtDate(lr?.at);
     renderInst();
     const sts=inst.filter(f=>f.kind==='static'), tot=sts.length, ok=sts.filter(f=>f.stat&&!f.stat.running&&!/^erreur/.test(f.stat.status||'')&&!f.queued).length,
-      er=sts.filter(f=>/^erreur/.test(f.stat?.status||'')&&!f.queued).length, run=sts.filter(f=>f.stat?.running&&Date.now()-new Date(f.stat.beat||f.stat.startedAt)<10*60e3);
+      er=sts.filter(f=>/^erreur/.test(f.stat?.status||'')&&!f.queued).length, run=sts.filter(f=>f.stat?.running&&(f.stat.beat?Date.now()-new Date(f.stat.beat)<10*60e3:Date.now()-new Date(f.stat.startedAt)<60*60e3));
     $('prog').style.display=tot?'flex':'none';
     if(tot){
       $('progOk').style.width=(ok/tot*100)+'%';$('progErr').style.width=(er/tot*100)+'%';
@@ -867,7 +867,7 @@ async function loadInst(){
 }
 function statusOf(f){
   if(f.kind==='rt')return ['st-ok','Flux temps réel relayé en direct'];
-  if(f.stat?.running&&Date.now()-new Date(f.stat.beat||f.stat.startedAt)>10*60e3)return ['st-err','Interrompue pendant « '+(f.stat.step||'')+' » ('+(f.stat.by==='github'?'exécution GitHub arrêtée ou expirée':'limite Cloudflare du Worker')+') — nouvel essai automatique'];
+  if(f.stat?.running&&(f.stat.beat?Date.now()-new Date(f.stat.beat)>10*60e3:Date.now()-new Date(f.stat.startedAt)>60*60e3))return ['st-err','Interrompue pendant « '+(f.stat.step||'')+' » ('+(f.stat.by==='github'?'exécution GitHub arrêtée ou expirée':f.stat.by==='worker'?'limite Cloudflare du Worker':'plus de nouvelles de l’indexeur')+') — nouvel essai automatique'];
   if(f.stat?.running)return ['st-wait','⏳ '+(f.stat.step||'En cours')+' ('+(f.stat.pct||0)+' %)'];
   if(f.queued||!f.stat)return ['st-wait',window.INDEXER==='github'?'En file d’attente (indexation par GitHub Actions)…':'En file d’attente (environ 10 sources traitées par minute)…'];
   if(/^erreur/.test(f.stat.status))return ['st-err',f.stat.status];

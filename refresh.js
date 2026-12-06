@@ -126,7 +126,7 @@ export async function runBatch(env, opt = {}) {
   const now = Date.now(), byId = new Map(feeds.map((f) => [f.id, f]));
   const todo = [...new Set([...pending.filter((id) => byId.has(id)),
     ...feeds.filter((f) => !st[f.id]).map((f) => f.id),
-    ...feeds.filter((f) => st[f.id]?.running && now - +new Date(st[f.id].beat || st[f.id].startedAt) > 10 * 60e3).map((f) => f.id), // interrompues (plus de nouvelles depuis 10 min)
+    ...feeds.filter((f) => st[f.id]?.running && (st[f.id].beat ? now - +new Date(st[f.id].beat) > 10 * 60e3 : now - +new Date(st[f.id].startedAt) > 60 * 60e3)).map((f) => f.id), // interrompues (plus de nouvelles depuis 10 min)
     ...feeds.filter((f) => st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
   const lot = todo.slice(0, BATCH), res = [];
   const done = [], PAR = opt.parallel || 1; let next = 0; // plusieurs sources à la fois sur GitHub
