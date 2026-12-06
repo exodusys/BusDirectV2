@@ -1,4 +1,4 @@
-export const INDEX_FMT = 5; // format de l'index (changer ce nombre provoque une réindexation)
+export const INDEX_FMT = 6; // format de l'index (changer ce nombre provoque une réindexation)
 // Logique de téléchargement / indexation, partagée par le Worker et par GitHub Actions.
 import { buildSearch, buildIndex } from './gtfs.js';
 import { withAuth } from './auth.js';
@@ -177,7 +177,7 @@ export async function emptyTrash(env, max = 400) {
 export async function purgeJson(env) {
   let deleted = 0, after;
   for (;;) {
-    const l = await env.BUCKET.list({ startAfter: after, limit: 1000 });
+    const l = await env.BUCKET.list({ prefix: 'idx/', startAfter: after, limit: 1000 });
     const all = l.objects.map((o) => o.key), keys = all.filter((k) => k.endsWith('.json'));
     if (keys.length) { await env.BUCKET.delete(keys); deleted += keys.length; }
     if (!l.truncated || !all.length) break; after = all[all.length - 1];

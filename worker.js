@@ -1,4 +1,5 @@
 import { handleApi } from './api.js';
+import { routed } from './bucket.js';
 import { pollRt, rtCached, isPolled } from './rtpoll.js';
 import { withAuth } from './auth.js';
 import { getSettings, purgeJson, withCfg, getConfig, getStatus, setStatus, refreshOne, runBatch, emptyTrash, queue, deleteFeeds } from './refresh.js';
@@ -56,6 +57,9 @@ const cleanup = (env, ctx) => {
   ctx.waitUntil(emptyTrash(env, viaGithub(env) ? 6 : 40).catch(() => {}));
   if (viaGithub(env)) kick(env, ctx);
 };
+
+// Compartiment public (binding PUB) : index, adresses et temps réel, lus directement par l'app
+const withPub = (env) => (env.PUB && !env.__routed ? { ...env, BUCKET: routed(env.BUCKET, env.PUB), __routed: true } : env);
 
 const H = {
   async route(req, env, ctx) {
@@ -144,7 +148,7 @@ const H = {
     // Configuration publique des sources (sans clés API)
     if (p === '/pubcfg') {
       const cfg = (await getConfig(env)).map(({ auth, headers, ...f }) => f);
-      return json(cfg, 200, { 'Cache-Control': 'public, max-age=60' });
+      return json(cfg, 200, { 'Cache-Control': 'public, max-age=60', 'X-Public-Base': env.PUBLIC_URL || '', 'Access-Control-Expose-Headers': 'X-Public-Base' });
     }
 
     // GTFS statique depuis R2
@@ -220,6 +224,8 @@ const H = {
 
     // Suppression de tous les fichiers .json de R2 (index), par paquets pour rester dans les limites
     // Réglages (fréquence de mise à jour automatique)
+    // Adresse publique du compartiment (lecture directe par l'app, sans passer par le Worker)
+    if (p === '/public') return json({ base: env.PUBLIC_URL || '' }, 200, { 'Cache-Control': 'public, max-age=300' });
     if (p === '/settings') {
       if (req.method === 'GET') return json(await getSettings(env), 200, { 'Cache-Control': 'no-store' });
       if (req.method === 'PUT') {
@@ -452,8 +458,8 @@ const H = {
 export default {
   async fetch(req, env, ctx) {
     // Toute erreur renvoie du JSON avec CORS (sinon le navigateur affiche « Load failed »)
-    try { return await H.route(req, withCfg(env), ctx); }
+    try { return await H.route(req, withCfg(withPub(env)), ctx); }
     catch (e) { return json({ error: 'Erreur du Worker : ' + e.message }, 500); }
   },
-  scheduled: (e, env, ctx) => H.scheduled(e, env, ctx),
+  scheduled: (e, env, ctx) => H.scheduled(e, withPub(env), ctx),
 };

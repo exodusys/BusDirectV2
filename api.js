@@ -36,7 +36,7 @@ async function info(env, id) {
   const load = () => { let p = infoP.get(id); if (!p) { p = (async () => {
     const o = await env.BUCKET.get(`idx/${id}/meta.json`);
     let I = null;
-    if (o) { I = await o.json(); if (![3, 4, 5].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+    if (o) { I = await o.json(); if (![3, 4, 5, 6].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
     mem.infos.set(id, { at: Date.now(), I }); return I;
   })().finally(() => infoP.delete(id)); infoP.set(id, p); } return p; };
   if (c) { if (Date.now() - c.at > 120e3) load().catch(() => {}); return c.I; }
@@ -262,15 +262,34 @@ async function neighbors(env, I, g, s, budget) {
     if (miss > budget.tiles) return []; budget.tiles -= miss; }
   return lru(mem.nb, ck, await nearStops(env, { lat: s[2], lon: s[3] }, 200, 30), 3000);
 }
-// Départs d'un arrêt entre t0 et t1 (lit une dalle + le calendrier de 3 jours)
+// Passages d'un arrêt (format 6 : fichier binaire par arrêt, 7 entiers par passage) — mémoire limitée par la taille
+const DEP_BUDGET = typeof window !== 'undefined' ? 40e6 : 300e6, depMem = new Map(), depInflight = new Map(); let depTotal = 0;
+const b64i32 = (b) => { if (typeof Buffer !== 'undefined' && typeof window === 'undefined') { const u = new Uint8Array(Buffer.from(b, 'base64')); return new Int32Array(u.buffer, 0, u.byteLength >> 2); }
+  const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Int32Array(u.buffer); };
+async function stopDeps(env, I, g, T) {
+  if (!(I.fmt >= 6)) { const l = T?.d?.[g]; if (!l) return null; const a = new Int32Array(l.length * 7); l.forEach((e, j) => { for (let c = 0; c < 7; c++) a[j * 7 + c] = e[c]; }); return a; }
+  const key = fkey(I, 'd', g); if (!key) return null;
+  if (depMem.has(key)) { const v = depMem.get(key); depMem.delete(key); depMem.set(key, v); return v; }
+  let p = depInflight.get(key);
+  if (!p) { p = env.BUCKET.get(key).then(async (o) => (o ? b64i32(o.text ? await o.text() : JSON.stringify(await o.json())) : null)).finally(() => depInflight.delete(key)); depInflight.set(key, p); }
+  const a = await p; if (!a) return null;
+  if (!depMem.has(key)) { depMem.set(key, a); depTotal += a.byteLength; while (depTotal > DEP_BUDGET && depMem.size > 2) { const k0 = depMem.keys().next().value; depTotal -= depMem.get(k0).byteLength; depMem.delete(k0); } }
+  return a;
+}
+// Départs d'un arrêt entre t0 et t1 (dalle + passages de l'arrêt + calendrier de 3 jours)
 async function departures(env, ref, t0, t1, withLast = false) {
-  const { I, g, k } = ref, T = await tile(env, I, k), list = T?.d[g] || [], out = [];
-  if (!list.length) return out;
-  const y = localYmd(I.tz, t0);
+  const { I, g, k } = ref, T = await tile(env, I, k), out = [];
+  if (!T) return out;
+  const a = await stopDeps(env, I, g, T); if (!a || !a.length) return out;
+  const n = a.length / 7, y = localYmd(I.tz, t0);
   for (const ymd of [addDays(y, -1), y, addDays(y, 1)]) {
     const base = dayBase(I.tz, ymd), bits = await dayBits(env, I, ymd); if (!bits) continue;
     const lo = (t0 - base) / 1000, hi = (t1 - base) / 1000;
-    for (const e of list) { if (e[0] < lo) continue; if (e[0] > hi) break; if ((withLast || !e[6]) && on(bits, e[3])) out.push({ ms: base + e[0] * 1000, e, ymd, T }); }
+    let L = 0, R = n; while (L < R) { const m = (L + R) >> 1; if (a[m * 7] < lo) L = m + 1; else R = m; } // recherche dichotomique
+    for (let j = L; j < n; j++) {
+      const o = j * 7; if (a[o] > hi) break;
+      if ((withLast || !a[o + 6]) && on(bits, a[o + 3])) out.push({ ms: base + a[o] * 1000, e: [a[o], a[o + 1], a[o + 2], a[o + 3], a[o + 4], a[o + 5], a[o + 6]], ymd, T });
+    }
   }
   return out.sort((a, b) => a.ms - b.ms);
 }
@@ -504,8 +523,9 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
     // Les gares (arrêts desservis par des trains) passent devant : c'est là qu'on change pour aller loin
     marked = [...new Set(marked)].filter((k) => lb(lab.get(k).s, lab.get(k).t) < bestT);
     const mt = await pmap(marked, (k) => tile(env, lab.get(k).I, lab.get(k).k));
-    const railStop = new Map(marked.map((k, i) => { const T = mt[i], L = lab.get(k), d = T?.d?.[L.g] || [];
-      let r = false; for (let j = 0; j < d.length && j < 400 && !r; j++) { const ty = T.r?.[d[j][4]]?.[2]; r = ty === 2 || (ty >= 100 && ty < 200); } return [k, r]; }));
+    const md = await pmap(marked, (k, i) => stopDeps(env, lab.get(k).I, lab.get(k).g, mt[i]).catch(() => null));
+    const railStop = new Map(marked.map((k, i) => { const T = mt[i], d = md[i];
+      let r = false; if (d && T) for (let j = 0; j < d.length / 7 && j < 400 && !r; j++) { const ty = T.r?.[d[j * 7 + 4]]?.[2]; r = ty === 2 || (ty >= 100 && ty < 200); } return [k, r]; }));
     const score = (k) => lb(lab.get(k).s, lab.get(k).t) - (railStop.get(k) ? 40 * 60e3 : 0);
     marked.sort((a, b) => score(a) - score(b)); marked = marked.slice(0, 120);
     const trips = new Map(), next = [];

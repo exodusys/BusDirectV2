@@ -85,6 +85,11 @@ var h=document.head,m1=document.createElement('meta');m1.name='theme-color';m1.c
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
+/* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
+   (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
+let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
+fetch(CF_WORKER+'/public').then(r=>r.ok?r.json():null).then(j=>{ if(j&&j.base!==undefined){ R2_PUBLIC=String(j.base||'').replace(/\/$/,''); try{localStorage.setItem('bd_r2_public',R2_PUBLIC)}catch{} } }).catch(()=>{});
+const r2url=k=>(R2_PUBLIC?R2_PUBLIC+'/':CF_WORKER+'/r2/')+k.split('/').map(encodeURIComponent).join('/');
 const PLAN_VERSIONS = ['v5','v4','v3','v2','v1'];
 
  
@@ -381,7 +386,7 @@ async function geocodeGTFS(text){
    Un seul petit fichier par pays et par début de mot (3 lettres) est téléchargé, puis gardé par le navigateur. */
 const GEO_STOP=new Set('rue de du des la le les chemin che ch avenue av route rte place pl boulevard bd impasse imp allee sentier quai via viale vicolo piazza piazzale della delle dello del di da strada corso weg gasse platz strasse str und et am an der die das den dem im in zum zur auf bei von st ste saint sainte san santa sur sous aux au of the and street road lane ulica calle avenida plaza rua travessa camino carrer'.split(' '));
 const geoMem={idx:null,at:0,man:{},shard:new Map()};
-const r2json=async k=>{ const r=await f0(CF_WORKER+'/r2/'+k); if(!r.ok) return null; return r.json() };
+const r2json=async k=>{ const r=await f0(r2url(k)); if(!r.ok) return null; return r.json() };
 async function geoIndex(){ if(!geoMem.idx||Date.now()-geoMem.at>3600e3){ geoMem.idx=(await r2json('geo/index.json'))||{countries:{}}; geoMem.at=Date.now(); geoMem.man={} } return geoMem.idx }
 async function geocodeGeo(text){
   const q=snrm(text); if(!q) return [];
@@ -515,9 +520,9 @@ const f0=window.fetch.bind(window);
 let localApiP=null;
 function localApi(){
   return localApiP||=import('./api.js').then(m=>{
-    const get=async(k)=>{ const r=await f0(CF_WORKER+'/r2/'+k.split('/').map(encodeURIComponent).join('/')); if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
+    const get=async(k)=>{ const r=await f0(r2url(k)); if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
       return { json:()=>r.json(), text:()=>r.text(), arrayBuffer:()=>r.arrayBuffer(), body:r.body, httpEtag:r.headers.get('ETag'),
-        customMetadata:{ at:r.headers.get('X-At')||'' } } };
+        customMetadata:{ at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } };
     const env={ BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } },
       CFG:{ get:async k=>{ if(k!=='feeds') return null; const r=await f0(CF_WORKER+'/pubcfg'); return r.ok?r.text():'[]' }, put:async()=>{} } };
     const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; return run;
@@ -1228,8 +1233,8 @@ const OSMCOL={rows:null,loading:null};
 function loadOsmColors(){
   if(OSMCOL.rows||OSMCOL.loading) return;
   OSMCOL.loading=(async()=>{ try{
-    const r=await f0(CF_WORKER+'/r2/geo/index.json'); const ix=r.ok?await r.json():{countries:{}};
-    const all=[]; await Promise.all(Object.entries(ix.countries||{}).filter(([,x])=>x.colors).map(async([cc])=>{ const q=await f0(CF_WORKER+'/r2/geo/'+cc+'/colors.json'); if(q.ok) all.push(...await q.json()) }));
+    const r=await f0(r2url('geo/index.json')); const ix=r.ok?await r.json():{countries:{}};
+    const all=[]; await Promise.all(Object.entries(ix.countries||{}).filter(([,x])=>x.colors).map(async([cc])=>{ const q=await f0(r2url('geo/'+cc+'/colors.json')); if(q.ok) all.push(...await q.json()) }));
     const m=new Map(); for(const row of all){ const k=String(row[0]).toLowerCase().replace(/\s+/g,''); (m.get(k)||m.set(k,[]).get(k)).push(row) }
     OSMCOL.rows=m; refreshColorsUI();
   }catch(e){ OSMCOL.rows=new Map() } })();
