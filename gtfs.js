@@ -132,11 +132,27 @@ async function buildIndexInner(B, f, progress) {
 
   const svcs = [], svIdx = {}, heads = [], hIdx = {}, trips = [], tIdx = new Map();
   const si = (s) => (svIdx[s] ??= svcs.push(s) - 1), hi = (h) => (hIdx[h] ??= heads.push(h) - 1);
+  const shIdx = new Map(); let nSh = 0; // shape_id → numéro (tracés réels, shapes.txt)
   await read('trips.txt', (r, c) => {
     const ri = rIdx[r[c.route_id]]; if (ri == null) return;
     tIdx.set(r[c.trip_id], trips.length);
-    trips.push([r[c.trip_id], ri, si(r[c.service_id]), hi(r[c.trip_headsign] || '')]);
+    const sh = c.shape_id != null && r[c.shape_id] ? (shIdx.get(r[c.shape_id]) ?? (shIdx.set(r[c.shape_id], nSh), nSh++)) : -1;
+    trips.push([r[c.trip_id], ri, si(r[c.service_id]), hi(r[c.trip_headsign] || ''), sh]);
   });
+
+  // Tracés (shapes.txt) : simplifiés (≈ 4 m) et encodés, rangés par paquets de 64 tracés
+  const shapes = new Array(nSh).fill(null);
+  if (nSh && ents['shapes.txt']) {
+    await progress(45, 'Lecture des tracés (shapes)');
+    let cur = null, pts = [];
+    const flush = () => { if (cur != null && pts.length > 1) { pts.sort((a, b) => a[0] - b[0]); const prev = shapes[cur]; shapes[cur] = encPoly5(simplify(pts.map((p) => [p[2], p[1]]), 0.00004)); if (prev) shapes[cur] = prev; } pts = []; };
+    await read('shapes.txt', (r, c) => {
+      const k = shIdx.get(r[c.shape_id]); if (k == null) return;
+      if (k !== cur) { flush(); cur = k; }
+      pts.push([+r[c.shape_pt_sequence] || 0, +r[c.shape_pt_lat], +r[c.shape_pt_lon]]);
+    });
+    flush();
+  }
 
   // Horaires d'arrêt rangés dans des tableaux typés (≈ 20 octets par ligne au lieu de ≈ 150) :
   // indispensable pour les gros flux nationaux (dizaines de millions de lignes)
@@ -235,14 +251,19 @@ async function buildIndexInner(B, f, progress) {
     for (let t = b * BUCKET_SIZE; t < Math.min(nT, (b + 1) * BUCKET_SIZE); t++) {
       const st = [], tr = trips[t];
       for (let k = start[t]; k < start[t + 1]; k++) { const i = ord[k], s = cS[i]; st.push([s, cA[i], cD[i], cQ[i]]); out.s[s] ||= [...stops[s], tileKeys[stopTile[s]]]; }
-      out.t.push([tr[0], tr[1], tr[2], tr[3], st]);
+      out.t.push([tr[0], tr[1], tr[2], tr[3], st, tr[4] >= 0 && shapes[tr[4]] ? tr[4] : -1]);
       out.r[tr[1]] ||= R(tr[1]); if (!(tr[3] in out.h)) out.h[tr[3]] = H(tr[3]);
     }
     const body = JSON.stringify(out); wb += body.length; return B.put(pre + 'b/' + b + '.json', body);
   });
+  for (let b = 0; b * 64 < shapes.length; b++) jobs.push(() => {
+    const o = {}; for (let i = b * 64; i < Math.min(shapes.length, (b + 1) * 64); i++) if (shapes[i]) o[i] = shapes[i];
+    if (!Object.keys(o).length) return null;
+    const body = JSON.stringify(o); wb += body.length; return B.put(pre + 'sh/' + b + '.json', body);
+  });
   for (const [ym, days] of Object.entries(months)) jobs.push(() => { const body = JSON.stringify(days); wb += body.length; return B.put(pre + 'c/' + ym + '.json', body); });
   const tiles = Object.fromEntries(tileKeys.map((k, x) => [k, stopsOfTile[x].length > 0]).filter((e) => e[1]));
-  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? 8 : 4; // envois simultanés (8 sur GitHub : chaque dalle est construite en mémoire)
+  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? (+process.env.UPLOAD_PAR || 48) : 4; // envois simultanés (8 sur GitHub : chaque dalle est construite en mémoire)
   let n = 0, next = 0, stop = false, reporting = false, lastAt = Date.now();
   // Progression signalée par les envois eux-mêmes (toutes les 3 s au plus) ; une erreur ou une annulation arrête tout
   const worker = async () => {
@@ -260,7 +281,7 @@ async function buildIndexInner(B, f, progress) {
   if (failed) throw failed.reason;
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 3, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 4, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
@@ -302,4 +323,28 @@ export async function buildSearch(B, f) {
   const s = [...groups.values()].flat().map((x) => x.slice(0, 5));
   await B.put('idx/' + f.id + '/search.json', JSON.stringify({ f: f.id, c: f.country || '', n: f.name || '', at: new Date().toISOString(), s }), { httpMetadata: { contentType: 'application/json' } });
   return s.length;
+}
+
+// Douglas-Peucker (coordonnées [lon, lat], tolérance en degrés)
+function simplify(p, tol) {
+  if (p.length < 3) return p;
+  const keep = new Uint8Array(p.length); keep[0] = keep[p.length - 1] = 1;
+  const st = [[0, p.length - 1]];
+  while (st.length) {
+    const [a, b] = st.pop(); let md = 0, mi = -1;
+    const [ax, ay] = p[a], [bx, by] = p[b], dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+    for (let i = a + 1; i < b; i++) {
+      const [x, y] = p[i]; let t = L ? ((x - ax) * dx + (y - ay) * dy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = ax + t * dx - x, ey = ay + t * dy - y, d = ex * ex + ey * ey;
+      if (d > md) { md = d; mi = i; }
+    }
+    if (mi > 0 && md > tol * tol) { keep[mi] = 1; st.push([a, mi], [mi, b]); }
+  }
+  return p.filter((_, i) => keep[i]);
+}
+function encPoly5(coords) {
+  let out = '', pl = 0, pn = 0;
+  const enc = (v) => { v = v < 0 ? ~(v << 1) : v << 1; let s = ''; while (v >= 0x20) { s += String.fromCharCode((0x20 | (v & 0x1f)) + 63); v >>= 5; } return s + String.fromCharCode(v + 63); };
+  for (const [lon, lat] of coords) { const a = Math.round(lat * 1e5), b = Math.round(lon * 1e5); out += enc(a - pl) + enc(b - pn); pl = a; pn = b; }
+  return out;
 }

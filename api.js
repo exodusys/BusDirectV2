@@ -33,7 +33,7 @@ async function info(env, id) {
   if (c && Date.now() - c.at < 120e3) return c.I;
   const o = await env.BUCKET.get(`idx/${id}/meta.json`);
   let I = null;
-  if (o) { I = await o.json(); if (I.fmt !== 3) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+  if (o) { I = await o.json(); if (I.fmt !== 3 && I.fmt !== 4) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
   mem.infos.set(id, { at: Date.now(), I });
   return I;
 }
@@ -124,6 +124,28 @@ function encPoly(coords, prec = 6) {
   for (const [lon, lat] of coords) { const a = Math.round(lat * f), b = Math.round(lon * f); out += enc(a - pl) + enc(b - pn); pl = a; pn = b; }
   return out;
 }
+// Tracé réel (shapes.txt) entre deux arrêts ; null si absent (on relie alors les arrêts en ligne droite)
+function decPoly5(str) {
+  const out = []; let i = 0, la = 0, lo = 0;
+  const dec = () => { let r = 0, sh = 0, b; do { b = str.charCodeAt(i++) - 63; r |= (b & 0x1f) << sh; sh += 5; } while (b >= 0x20); return r & 1 ? ~(r >> 1) : r >> 1; };
+  while (i < str.length) { la += dec(); lo += dec(); out.push([lo / 1e5, la / 1e5]); }
+  return out;
+}
+async function shapeSlice(env, I, sh, A, Bs, mids) {
+  if (sh == null || sh < 0 || !I.shapes) return null;
+  const k = `idx/${I.id}/${I.v}/sh/${sh >> 6}.json`;
+  let pack = mem.tiles.get(k);
+  if (!pack) { const o = await env.BUCKET.get(k); if (!o) return null; pack = await o.json(); mem.tiles.set(k, pack); }
+  const enc = pack[sh]; if (!enc) return null;
+  const c = decPoly5(enc);
+  const near = (s, from) => { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const d = (c[i][0] - s[3]) ** 2 + (c[i][1] - s[2]) ** 2; if (d < bd) { bd = d; bi = i; } } return [bi, bd]; };
+  // On avance le long du tracé arrêt par arrêt (un tracé peut repasser par le même endroit)
+  let [a, da] = near(A, 0), p = a;
+  for (const m of mids) p = near(m, p)[0];
+  const [b, db] = near(Bs, p);
+  if (b <= a || da > 1e-6 || db > 1e-6) return null; // arrêt à plus de ~100 m du tracé : tracé douteux
+  return [[A[3], A[2]], ...c.slice(a, b + 1), [Bs[3], Bs[2]]];
+}
 async function transitLeg(env, I, ti, ymd, i0, i1) {
   const { tr, B } = await trip(env, I, ti), st = tr[4], base = dayBase(I.tz, ymd);
   const live = applyRt((await realtime(env, I.country))[tr[0]], st, base, B);
@@ -138,7 +160,7 @@ async function transitLeg(env, I, ti, ymd, i0, i1) {
     agencyName: I.agencies?.[r[5]] || Object.values(I.agencies || {})[0] || '', headsign: B.h[tr[3]] || S(st.length - 1)[1],
     tripId: `${I.id}|${ti}|${ymd}`,
     intermediateStops: st.slice(i0 + 1, i1).map((_, k) => P(i0 + 1 + k)),
-    legGeometry: { points: encPoly(st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])), precision: 6 },
+    legGeometry: { points: encPoly((await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]]))) || st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])), precision: 6 },
     source: I.attribution || I.name,
   };
 }

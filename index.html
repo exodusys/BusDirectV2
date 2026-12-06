@@ -1059,7 +1059,7 @@ function osmWant(l){
 }
 const norm2=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');
 const OSM_EPS=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.private.coffee/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-async function overpassRace(q){ // interroge tous les miroirs en parallèle, garde le premier qui répond
+async function overpassRace(q){ return null; // OpenStreetMap / Overpass désactivé : quais, voies, positions et marche viennent uniquement des fichiers GTFS
   const ctl=new AbortController();
   try{ return await Promise.any(OSM_EPS.map(ep=>fetch(ep,{method:'POST',signal:ctl.signal,body:'data='+encodeURIComponent(q),headers:{'Content-Type':'application/x-www-form-urlencoded'}})
       .then(r=>{if(!r.ok)throw 0;return r.json()}).then(j=>{ctl.abort();return j.elements}))) }
@@ -3239,19 +3239,7 @@ async function walkRouteOSM(me,stop){
   if(!res){ const els2=await osmWalkArea(me,stop,false); if(els2?.length) res=osmWalkGraph(els2,me,stop,true)||osmWalkGraph(els2,me,stop,false) }
   osmWalkCache.set(k,res); if(res) walkPersistSet(k,res); return res;
 }
-async function walkRoute(me,stop){ // itinéraire piéton : trottoirs OpenStreetMap pour les trajets courts, sinon Transitous, sinon ligne droite
-  try{ const g=await Promise.race([walkRouteOSM(me,stop).catch(()=>null),new Promise(r=>setTimeout(()=>r('slow'),6000))]); if(g&&g!=='slow'&&g.length>1) return g }catch{}    
-  try{
-    for(const v of PLAN_VERSIONS){
-       
-      const to=stop.stopId?encodeURIComponent(stop.stopId):`${stop.lat},${stop.lon}`;
-      const r=await fetch(`${API}/${v}/plan?fromPlace=${me[1]},${me[0]}&toPlace=${to}&directModes=WALK&maxDirectTime=5400&numItineraries=1&detailedTransfers=true&pedestrianProfile=FOOT`);
-      if(!r.ok) continue; const d=await r.json();
-      const w=(d.direct||[]).find(x=>x.legs.every(l=>l.mode==='WALK'))||(d.itineraries||[]).find(x=>x.legs.every(l=>l.mode==='WALK'));
-      if(w){ drawStairs('walk',w.legs); return w.legs.flatMap(legCoords); }
-      break;
-    }
-  }catch{}
+async function walkRoute(me,stop){ // marche : ligne directe vers l'arrêt (position de l'arrêt / du quai donnée par le fichier GTFS)
   return [me,[stop.lon,stop.lat]];
 }
 function onOrient(e){
