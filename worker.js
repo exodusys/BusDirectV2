@@ -101,16 +101,44 @@ const H = {
     // Fichiers d'index et copies GTFS-RT transmis tels quels (le calcul des trajets se fait dans le téléphone)
     if (p.startsWith('/r2/')) {
       const key = decodeURIComponent(p.slice(4));
-      if (!/^(idx\/[^/]+\/.+\.json|rt\/[^/]+\.pb)$/.test(key) || key.includes('..')) return json({ error: 'interdit' }, 403);
+      if (!/^(idx\/[^/]+\/.+\.json|rt\/[^/]+\.pb|geo\/(index|[A-Z]{2}\/manifest|[A-Z]{2}\/o\/[0-9a-f]+)\.json)$/.test(key) || key.includes('..')) return json({ error: 'interdit' }, 403);
       const inm = req.headers.get('If-None-Match');
       const obj = await env.BUCKET.get(key, inm ? { onlyIf: { etagDoesNotMatch: inm.replace(/^W\//, '').replace(/"/g, '') } } : undefined);
       if (!obj) return json({ error: 'introuvable' }, 404);
       if (!('body' in obj) || !obj.body) return new Response(null, { status: 304, headers: { ...CORS, ETag: obj.httpEtag } }); // inchangé (meta.json)
-      const versioned = /^idx\/[^/]+\/(o\/|[a-z0-9]+\/(t|b|c|sh)\/)/.test(key); // contenu jamais modifié (nouveau dossier à chaque indexation)
+      const versioned = /^(idx\/[^/]+\/(o\/|[a-z0-9]+\/(t|b|c|sh)\/)|geo\/[A-Z]{2}\/o\/)/.test(key); // contenu jamais modifié (nouveau dossier à chaque indexation)
       return new Response(obj.body, { headers: { ...CORS, 'Access-Control-Expose-Headers': 'X-At, ETag',
         'Content-Type': key.endsWith('.pb') ? 'application/x-protobuf' : 'application/json', ETag: obj.httpEtag,
         'Cache-Control': versioned ? 'public, max-age=604800, immutable' : key.startsWith('rt/') ? 'public, max-age=10' : 'public, max-age=60',
         'X-At': obj.customMetadata?.at || '' } });
+    }
+    // Base d'adresses, lieux et POI (préparée par GitHub Actions)
+    if (p === '/geo' && req.method === 'GET') {
+      const [c, st, ix] = await Promise.all([env.CFG.get('geo'), env.CFG.get('geo_status'), env.BUCKET.get('geo/index.json')]);
+      const cfg = JSON.parse(c || '{}'), feedCC = [...new Set((await getConfig(env)).map((f) => String(f.country || '').toUpperCase()).filter(Boolean))];
+      return json({ countries: cfg.countries || null, feedCountries: feedCC, status: JSON.parse(st || 'null'), index: ix ? await ix.json() : { countries: {} } }, 200, { 'Cache-Control': 'no-store' });
+    }
+    if (p === '/geo' && req.method === 'PUT') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      const b = await req.json().catch(() => ({}));
+      const countries = [...new Set((b.countries || []).map((c) => String(c).toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))];
+      await env.CFG.put('geo', JSON.stringify({ countries }));
+      return json({ ok: true, countries });
+    }
+    if (p === '/geo/run' && req.method === 'POST') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      if (!env.GH_TOKEN || !env.GH_REPO) return json({ error: 'secret GH_TOKEN ou variable GH_REPO manquant' }, 400);
+      await env.CFG.put('geo_stop', 'false');
+      const body = await req.json().catch(() => ({}));
+      await env.CFG.put('geo_job', JSON.stringify(Array.isArray(body.only) ? { only: body.only.map((x) => String(x).toUpperCase()) } : {}));
+      const r = await fetch(`https://api.github.com/repos/${env.GH_REPO}/dispatches`, { method: 'POST',
+        headers: { Authorization: 'Bearer ' + env.GH_TOKEN, Accept: 'application/vnd.github+json', 'User-Agent': 'BusDirect', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event_type: 'busdirect-geo' }) });
+      return json({ ok: r.ok, status: r.status }, r.ok ? 200 : 502);
+    }
+    if (p === '/geo/stop' && req.method === 'POST') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      await env.CFG.put('geo_stop', 'true'); return json({ ok: true });
     }
     // Configuration publique des sources (sans clés API)
     if (p === '/pubcfg') {

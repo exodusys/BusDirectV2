@@ -33,7 +33,8 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
 .ok{background:#22c55e33}.no{background:#ef444440}.wa{background:#f59e0b44}
 .tag.lic{cursor:help}
 #tabs{display:flex;gap:6px}#tabs button{flex:1}#tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
-body.inst header,body.inst #catHead,body.inst #catMain,body.inst #bar{display:none}body:not(.inst) #instMain{display:none}
+body.inst header,body.inst #catHead,body.inst #catMain,body.inst #bar,body.geo header,body.geo #catHead,body.geo #catMain,body.geo #bar{display:none}body:not(.inst) #instMain{display:none}body:not(.geo) #geoMain{display:none}
+#geoCC{display:flex;flex-direction:column;gap:6px;margin:8px 0}.geo-row{padding:9px 11px;border-radius:12px;background:var(--card2)}.geo-row label{display:flex;gap:8px;align-items:center;font-size:15px}
 .st-ok{color:#22c55e}.st-err{color:#ef4444}.st-wait{color:#f59e0b}
 .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .sbar i{transition:width .4s}.sbar{height:12px;border-radius:99px;background:#8883;overflow:hidden;display:flex;margin:8px 0 4px}.sbar i{display:block;height:100%}
@@ -55,7 +56,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
 <body>
 <div id="top">
   <h1>Sources GTFS / GTFS‑RT (Europe)</h1>
-  <div id="tabs"><button id="tabCat" class="on">Catalogues</button><button id="tabInst">Installées sur Cloudflare</button></div>
+  <div id="tabs"><button id="tabCat" class="on">Catalogues</button><button id="tabInst">Installées sur Cloudflare</button><button id="tabGeo">Adresses &amp; lieux</button></div>
 </div>
 <header>
   <div id="catHead">
@@ -116,6 +117,22 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <p class="meta" id="ghRun"></p>
     <p class="meta" id="iSum"></p>
     <div id="iList"><p class="meta">Chargement…</p></div>
+  </section>
+  <section id="geoMain">
+    <div class="card" style="display:block">
+      <b>🏠 Base d’adresses, lieux et POI</b>
+      <div class="meta" style="margin-top:4px">Recherche des adresses, villes, quartiers, gares et lieux (POI) dans l’onglet Parcours de l’app, <b>sans serveur externe</b> : GitHub Actions prépare les fichiers, R2 les stocke, le téléphone cherche dedans. Utilisable commercialement (mention des sources affichée dans l’app).</div>
+      <div class="meta" style="margin-top:6px">Sources : 🇨🇭 🇱🇮 répertoire officiel des adresses de bâtiments (swisstopo) + lieux OpenStreetMap · autres pays : OpenStreetMap (© contributeurs OpenStreetMap, ODbL), extraits Geofabrik.</div>
+    </div>
+    <div class="card" style="display:block" id="geoState"><b>État</b><div class="meta">Chargement…</div></div>
+    <div class="card" style="display:block">
+      <b>Pays à inclure</b>
+      <div class="meta">Par défaut : les pays de tes sources GTFS installées. Les gros pays (Allemagne, France, Italie…) prennent chacun 30 à 90 min de préparation et plusieurs centaines de Mo dans R2.</div>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="sm" id="geoFeeds">Pays de mes sources</button><button class="sm" id="geoNone">Aucun</button><input id="geoQ" placeholder="Filtrer les pays…" style="flex:1;min-width:120px"></div>
+      <div id="geoCC"></div>
+      <div class="row" style="flex-wrap:wrap"><button class="pri" id="geoRun">💾 Préparer tous les pays cochés</button><button id="geoStop" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter</button></div>
+      <div class="meta" style="margin-top:6px">Mise à jour automatique chaque lundi. Un pays décoché est retiré de R2 à la prochaine préparation. Seuls les fichiers modifiés sont réécrits.</div>
+    </div>
   </section>
   <div id="catMain">
   <details id="settings">
@@ -234,6 +251,7 @@ function ltype(id){
 const usable=(i,mode)=>mode==='@com'?i.com===1&&!i.nd:mode==='@closed'?i.com===1&&!i.nd&&!i.sa:true;
 const $=id=>document.getElementById(id);
 const LS=k=>{try{return localStorage.getItem('bdsrc_'+k)||''}catch(e){return ''}};
+const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const SS=(k,v)=>{try{localStorage.setItem('bdsrc_'+k,v)}catch(e){}};
 const log=m=>{
   if(/\b401\b/.test(m)&&!log.shown){log.shown=1;m+='\n→ Jeton refusé par le Worker. Ouvre « Réglages » et colle le bon jeton : la valeur du secret ADMIN_TOKEN si tu en as créé un dans Cloudflare, sinon le jeton du premier appareil qui a synchronisé. Pour repartir de zéro : supprime l’objet cfg/admin_token dans le bucket R2 busdirect-gtfs, puis réessaie.';}
@@ -846,10 +864,64 @@ $('mUpload').onclick=()=>{
 let inst=[], iTimer=null, iOpen=new Set();
 const auth=()=>({'Authorization':'Bearer '+LS('wtok')});
 function showTab(i){
-  document.body.classList.toggle('inst',!!i);$('tabInst').classList.toggle('on',!!i);$('tabCat').classList.toggle('on',!i);
-  SS('tab',i?'inst':'cat');if(i)loadInst();else{clearTimeout(iTimer);loadInstalledSet()}
+  const t=i==='geo'?'geo':i?'inst':'cat';
+  document.body.classList.toggle('inst',t==='inst');document.body.classList.toggle('geo',t==='geo');
+  $('tabInst').classList.toggle('on',t==='inst');$('tabCat').classList.toggle('on',t==='cat');$('tabGeo').classList.toggle('on',t==='geo');
+  SS('tab',t);clearTimeout(iTimer);clearTimeout(gTimer);
+  if(t==='inst')loadInst();else if(t==='geo')loadGeo();else loadInstalledSet();
 }
-$('tabCat').onclick=()=>showTab(false);$('tabInst').onclick=()=>showTab(true);
+$('tabCat').onclick=()=>showTab(false);$('tabInst').onclick=()=>showTab(true);$('tabGeo').onclick=()=>showTab('geo');
+// ---------- Onglet « Adresses & lieux » ----------
+const GEO_CC={CH:'Suisse',LI:'Liechtenstein',FR:'France',DE:'Allemagne',IT:'Italie',AT:'Autriche',BE:'Belgique',NL:'Pays-Bas',LU:'Luxembourg',ES:'Espagne',PT:'Portugal',GB:'Royaume-Uni',IE:'Irlande',DK:'Danemark',SE:'Suède',NO:'Norvège',FI:'Finlande',PL:'Pologne',CZ:'Tchéquie',SK:'Slovaquie',HU:'Hongrie',SI:'Slovénie',HR:'Croatie',RO:'Roumanie',BG:'Bulgarie',GR:'Grèce',EE:'Estonie',LV:'Lettonie',LT:'Lituanie',RS:'Serbie',BA:'Bosnie-Herzégovine',ME:'Monténégro',MK:'Macédoine du Nord',AL:'Albanie',XK:'Kosovo',UA:'Ukraine',MD:'Moldavie',IS:'Islande',MT:'Malte',CY:'Chypre',AD:'Andorre',MC:'Monaco'};
+const flagOf=cc=>String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65));
+let gTimer=null, geoSel=null, geoData=null;
+const fmtMo2=b=>!b?'0 Mo':b>1e9?(b/1e9).toFixed(2).replace('.',',')+' Go':(b/1e6).toFixed(1).replace('.',',')+' Mo';
+async function loadGeo(){
+  clearTimeout(gTimer); const w=LS('wurl'); if(!w)return;
+  try{
+    const j=geoData=await (await fetch(w+'/geo',{cache:'no-store'})).json();
+    if(!geoSel) geoSel=new Set(j.countries||j.feedCountries||[]);
+    const st=j.status, ix=j.index?.countries||{}, run=st&&st.running&&Date.now()-new Date(st.beat||st.startedAt)<20*60e3;
+    const on=Object.keys(ix), tot=on.reduce((n,c)=>n+(ix[c].bytes||0),0);
+    $('geoState').innerHTML=`<b>État</b>
+      <div style="font-size:15px;margin-top:4px">${on.length?`${on.map(flagOf).join(' ')} ${on.length} pays en ligne · ${fmtMo2(tot)}`:'Aucun pays en ligne'}</div>
+      ${run?`<div class="pbar"><i style="width:${st.countries.length?Math.round(st.done.length/st.countries.length*100):0}%"></i></div><div class="meta">⏳ ${esc(st.step||'')}</div>`:''}
+      ${st&&st.running&&!run?'<div class="meta st-err">⚠️ Préparation interrompue (plus de nouvelles depuis 20 min) : relance le pays concerné.</div>':''}`;
+    renderGeoCC();
+    if(run) gTimer=setTimeout(loadGeo,15000);
+  }catch(e){ $('geoState').innerHTML='<b>État</b><div class="meta">⚠️ Worker injoignable : '+esc(e.message)+'</div>' }
+}
+function renderGeoCC(){
+  const q=nrm($('geoQ').value), feed=new Set(geoData?.feedCountries||[]), ix=geoData?.index?.countries||{}, st=geoData?.status;
+  const run=st&&st.running&&Date.now()-new Date(st.beat||st.startedAt)<20*60e3;
+  $('geoCC').innerHTML=Object.entries(GEO_CC).filter(([c,n])=>!q||nrm(n+' '+c).includes(q))
+    .sort((a,b)=>(!!ix[b[0]]-!!ix[a[0]])||(geoSel.has(b[0])-geoSel.has(a[0]))||(feed.has(b[0])-feed.has(a[0]))||a[1].localeCompare(b[1],'fr'))
+    .map(([c,n])=>{ const x=ix[c], busy=run&&st.current===c, queued=run&&st.countries.includes(c)&&!st.done.includes(c)&&!busy, err=st?.errors?.[c];
+      const state=busy?`<span class="st-wait">⏳ ${esc(st.step.replace(c+' : ',''))}</span>`:queued?'<span class="st-wait">en attente</span>':err?`<span class="st-err">⚠️ ${esc(err)}</span>`
+        :x?`<span class="st-ok">● en ligne</span> · ${x.streets.toLocaleString('fr-CH')} rues · ${x.places.toLocaleString('fr-CH')} lieux et POI · ${fmtMo2(x.bytes)} · ${fmtDate(x.at)} · ${esc(x.source||'')}`
+        :geoSel.has(c)?'<span class="st-wait">pas encore préparé</span>':'non inclus';
+      return `<div class="geo-row"><label><input type="checkbox" data-cc="${c}" ${geoSel.has(c)?'checked':''}> <b>${flagOf(c)} ${n}</b>${feed.has(c)?' <small class="meta">(source GTFS)</small>':''}</label>
+        <div class="meta">${state}</div>
+        <div class="acts"><button class="sm" data-run="${c}">${x?'🔄 Mettre à jour':'⬇️ Préparer'}</button>${x?`<button class="sm" data-rm="${c}">🗑️ Retirer</button>`:''}</div></div>` }).join('');
+  $('geoCC').querySelectorAll('input').forEach(i=>i.onchange=()=>{ i.checked?geoSel.add(i.dataset.cc):geoSel.delete(i.dataset.cc) });
+  $('geoCC').querySelectorAll('[data-run]').forEach(b=>b.onclick=()=>{ geoSel.add(b.dataset.run); geoGo([b.dataset.run]) });
+  $('geoCC').querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{ if(!confirm('Retirer '+GEO_CC[b.dataset.rm]+' de la base d’adresses ?'))return; geoSel.delete(b.dataset.rm); geoGo([]) });
+}
+async function geoGo(only){
+  const w=LS('wurl'), cc=[...geoSel];
+  try{
+    let r=await fetch(w+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({countries:cc})});
+    if(!r.ok){ log('Erreur '+r.status+' (jeton ?)'); return }
+    r=await fetch(w+'/geo/run',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify(only?{only}:{})}); const j=await r.json().catch(()=>({}));
+    log(r.ok?'🏠 '+(only&&only.length?'Préparation de '+only.map(c=>GEO_CC[c]).join(', '):only?'Retrait':'Préparation de tous les pays cochés')+' lancée sur GitHub Actions (démarre dans une minute environ).':'Erreur : '+(j.error||r.status));
+    setTimeout(loadGeo,5000);
+  }catch(e){ log('Erreur : '+e.message) }
+}
+$('geoQ').oninput=()=>geoData&&renderGeoCC();
+$('geoFeeds').onclick=()=>{ geoSel=new Set(geoData?.feedCountries||[]); renderGeoCC() };
+$('geoNone').onclick=()=>{ geoSel=new Set(); renderGeoCC() };
+$('geoRun').onclick=()=>geoGo(null);
+$('geoStop').onclick=async()=>{ try{ const r=await fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}); log(r.ok?'⏹ Arrêt demandé : la préparation s’arrête après le pays en cours, puis écrit ce qui est prêt.':'Erreur '+r.status) }catch(e){ log('Erreur : '+e.message) } };
 const fmtSize=b=>b==null?'':b>1e6?(b/1e6).toFixed(1).replace('.',',')+' Mo':Math.round(b/1e3)+' Ko';
 const fmtDate=d=>d?new Date(d).toLocaleString('fr-CH',{dateStyle:'short',timeStyle:'short'}):'jamais';
 async function loadStorage(){
@@ -1082,7 +1154,7 @@ $('showOld').onchange=()=>{SS('showOld',$('showOld').checked?'1':'0');render()};
 $('showInst').onchange=()=>{SS('showInst',$('showInst').checked?'1':'0');render()};
 render();
 loadInstalledSet();
-if(LS('tab')==='inst')showTab(true);
+if(LS('tab')==='inst')showTab(true); else if(LS('tab')==='geo')showTab('geo');
 </script>
 </body>
 </html>

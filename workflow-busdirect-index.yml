@@ -1,19 +1,24 @@
-# Indexation des GTFS BusDirect (gratuit, sans les limites du forfait Workers gratuit)
+# Indexation des GTFS BusDirect + base d'adresses, lieux et POI (gratuit, sans les limites du forfait Workers gratuit)
 name: BusDirect – indexation GTFS
 
 on:
   schedule:
-    - cron: '17 * * * *'        # chaque heure
+    - cron: '17 * * * *'        # chaque heure : horaires GTFS
+    - cron: '41 2 * * 1'        # chaque lundi : adresses, lieux et POI
   workflow_dispatch:             # bouton « Run workflow »
+    inputs:
+      what:
+        description: 'gtfs ou adresses'
+        default: 'gtfs'
   repository_dispatch:
-    types: [busdirect-index]     # déclenché par le Worker quand tu installes des sources
-
-concurrency:
-  group: busdirect-index
-  cancel-in-progress: false
+    types: [busdirect-index, busdirect-geo]   # déclenché par le Worker (sources.html)
 
 jobs:
   index:
+    if: github.event.action != 'busdirect-geo' && github.event.schedule != '41 2 * * 1' && github.event.inputs.what != 'adresses'
+    concurrency:
+      group: busdirect-index
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 330
     steps:
@@ -31,3 +36,27 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: busdirect-gtfs
           PARALLEL: 4   # sources indexées en même temps
+
+  geo:
+    if: github.event.action == 'busdirect-geo' || github.event.schedule == '41 2 * * 1' || github.event.inputs.what == 'adresses'
+    concurrency:
+      group: busdirect-geo
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Installer osmium et le client R2
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool unzip
+          npm install --no-save --no-package-lock @aws-sdk/client-s3
+      - name: Préparer les adresses, lieux et POI
+        run: node --max-old-space-size=12000 indexer/geo.mjs
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: busdirect-gtfs
