@@ -3317,7 +3317,7 @@ async function updateCoverage(force){
       if(!isNewCountry&&!newFiles.length) continue;
       added.push({cc,flag:ccFlag(cc),name:ccName(cc),items:namesByCC[cc].slice(0,8),newCountry:isNewCountry});
     }
-    S.cov={at:Date.now(),codes:Object.keys(byCC),files:byCC,added:added.length?added:(S.cov.added||[]),addedAt:added.length?Date.now():(S.cov.addedAt||null),extra:[]};
+    S.cov={list:S.cov.list,sig:S.cov.sig,at:Date.now(),codes:Object.keys(byCC),files:byCC,added:added.length?added:(S.cov.added||[]),addedAt:added.length?Date.now():(S.cov.addedAt||null),extra:[]};
     store.set('cov',S.cov); $('#countryList')&&($('#countryList').innerHTML=''); if($('#infoView')?.classList.contains('open')) renderInfoSources();
   }catch{ S.cov.err=Date.now() }
   renderCovStat();
