@@ -69,6 +69,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <option value="transitous">Transitous</option>
       <option value="mdb">Mobility Database</option>
       <option value="transitland">Transitland</option>
+      <option value="eu">data.europa.eu – portail européen</option>
       <option value="community">Catalogue communautaire (~28 000 flux)</option>
       <option value="gtfszone">gtfs.zone (URL JSON)</option>
     </select>
@@ -473,6 +474,38 @@ async function loadCommunity(){
       url:r[cU],kind:/gtfs-?rt|\.pb$|realtime/i.test(r[cU])?'rt':'static',license:lic(r[cL]),attribution:r[cN]||''})).filter(f=>/^https?:/.test(f.url));
 }
 
+// data.europa.eu : portail officiel européen (moissonne les portails nationaux), API de recherche piveau
+async function loadEuropa(){
+  const cc=countryCodes(), out=[], seen=new Set();
+  const txt=v=>!v?'':typeof v==='string'?v:v.fr||v.en||v.de||Object.values(v)[0]||'';
+  const first=v=>Array.isArray(v)?v[0]:v;
+  for(const q of ['gtfs','gtfs-rt','general transit feed specification']){
+    for(let page=0;page<20;page++){
+      let j;
+      try{j=JSON.parse(await getText(`https://data.europa.eu/api/hub/search/search?q=${encodeURIComponent(q)}&filter=dataset&limit=100&page=${page}`))}
+      catch(e){if(page===0)log('⚠ data.europa.eu ('+q+') : '+e.message);break}
+      const res=j.result?.results||j.results||[];
+      for(const d of res){
+        const c=String(d.country?.id||d.catalog?.country?.id||d.spatial?.[0]?.id||'').toUpperCase().replace(/^GB$/,'GB');
+        if(!EU.includes(c)||(cc&&!cc.includes(c)))continue;
+        const title=txt(d.title), pub=txt(d.publisher?.name)||txt(d.publisher);
+        for(const x of d.distributions||[]){
+          const fmt=String(x.format?.id||x.format?.label||x.format||'').toUpperCase(), dt=txt(x.title)+' '+txt(x.description);
+          const url=first(x.download_url)||first(x.access_url); if(!url||!/^https?:/.test(url))continue;
+          const isRt=/GTFS[-_ ]?RT|PROTOBUF|REALTIME/.test(fmt)||/gtfs[-_ ]?rt|realtime|\.pb(\?|$)/i.test(url+' '+dt);
+          const isGtfs=isRt||/GTFS/.test(fmt)||/gtfs/i.test(url+' '+dt)||(/ZIP/.test(fmt)&&/gtfs/i.test(title));
+          if(!isGtfs||seen.has(url))continue; seen.add(url);
+          out.push({cat:'data.europa.eu',country:c,id:safeId('eu-'+(x.id||url)),name:title+(dt.trim()&&!dt.includes(title)?' – '+txt(x.title):''),
+            url,kind:isRt?'rt':'static',license:lic(x.license?.id||x.license?.resource||x.license?.label||d.license),
+            licenseUrl:x.license?.resource||'',attribution:pub||title,network:pub,city:txt(d.spatial?.[0]?.label)||''});
+        }
+      }
+      if(res.length<100)break;
+    }
+  }
+  return out;
+}
+
 // Allemagne et Pays-Bas : flux nationaux agrégés
 async function loadNap(){
   const de={cat:'Flux nationaux',country:'DE',license:'CC-BY-4.0',attribution:'GTFS.DE / DELFI e.V.',network:'Tous les réseaux allemands',city:'Allemagne entière'};
@@ -488,7 +521,7 @@ async function loadNap(){
 }
 // Tous les catalogues, sans doublons (même URL ou même nom dans le même pays)
 async function loadAll(){
-  const order=[['Sélection vérifiée',loadCurated],['opendata.swiss',loadSwiss],['transport.data.gouv.fr',loadFrance],['Flux nationaux',loadNap],['Mobility Database',loadMdb],['Transitous',loadTransitous]];
+  const order=[['Sélection vérifiée',loadCurated],['opendata.swiss',loadSwiss],['transport.data.gouv.fr',loadFrance],['Flux nationaux',loadNap],['Mobility Database',loadMdb],['data.europa.eu',loadEuropa],['Transitous',loadTransitous]];
   if(LS('tlkey')&&countryCodes())order.push(['Transitland',loadTransitland]);
   if(LS('gzurl'))order.push(['gtfs.zone',loadGtfsZone]);
   const res=await Promise.all(order.map(async([n,fn])=>{try{const r=await fn();log(n+' : '+r.length+' source(s)');return r}catch(e){log('⚠ '+n+' : '+e.message);return []}}));
@@ -676,7 +709,7 @@ const count=()=>{const ni=feeds.filter(isInst).length;$('count').textContent=sel
 $('load').onclick=async()=>{
   SS('src',$('src').value);$('log').textContent='';log('Chargement…');
   try{
-    const fn={curated:loadCurated,community:loadCommunity,all:loadAll,fr:loadFrance,nap:loadNap,ch:loadSwiss,transitous:loadTransitous,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
+    const fn={eu:loadEuropa,curated:loadCurated,community:loadCommunity,all:loadAll,fr:loadFrance,nap:loadNap,ch:loadSwiss,transitous:loadTransitous,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
     const raw=await fn(), got=raw.map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url,f.id].join(' '))&&!/gbfs/i.test(f.id+f.url));
     if(raw.length>got.length)log((raw.length-got.length)+' source(s) écartée(s) : vélos, trottinettes, autopartage, avions, taxis…');
     // Fusion : on garde les sources des autres catalogues déjà chargées
