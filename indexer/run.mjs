@@ -1,5 +1,5 @@
 // Indexation des GTFS par GitHub Actions : traite toute la file d'attente (sans les limites du Worker).
-import { withCfg, runBatch, emptyTrash } from '../refresh.js';
+import { withCfg, runBatch, emptyTrash, housekeeping } from '../refresh.js';
 
 // Mesure exacte et en direct de R2 : une liste complète au départ (pas de limite sur GitHub),
 // puis chaque écriture / suppression met le total à jour ; publié toutes les 10 s pour sources.html.
@@ -47,9 +47,14 @@ export async function main(rawBucket, maxMs = 5 * 3600e3) {
 async function run(BUCKET, maxMs) {
   const env = withCfg({ BUCKET, INDEXER_RUN: 'github' });
   await env.CFG.put('lock', '0'); // une seule exécution à la fois (groupe de concurrence GitHub)
-  await emptyTrash(env, 5000);
-  const res = await runBatch(env, { batch: 100000, maxMs, by: 'github', parallel: +process.env.PARALLEL || 4 });
-  await emptyTrash(env, 5000); // fichiers des sources supprimées pendant l'exécution
+  await housekeeping(env, console.log);
+  // Pendant une longue indexation, les suppressions demandées depuis sources.html sont faites toutes les 30 s
+  let busy = false;
+  const hk = setInterval(async () => { if (busy) return; busy = true; try { await housekeeping(env, console.log); } catch (e) { console.warn('Ménage : ' + e.message); } finally { busy = false; } }, 30000);
+  let res;
+  try { res = await runBatch(env, { batch: 100000, maxMs, by: 'github', parallel: +process.env.PARALLEL || 4 }); }
+  finally { clearInterval(hk); while (busy) await new Promise((r) => setTimeout(r, 500)); }
+  await housekeeping(env, console.log); // suppressions demandées pendant l'exécution
   for (const r of res) console.log(`${r.id} : ${r.status}${r.stops != null ? ` (${r.stops} arrêts, ${r.trips} courses)` : ''}`);
   console.log(`${res.length} source(s) traitée(s).`);
   return res;
