@@ -148,7 +148,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const hm = d => new Date(d).toLocaleTimeString('fr-CH',{hour:'2-digit',minute:'2-digit'});
 const mins = s => Math.round(s/60);
-function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2200)}
+function toast(t){ try{ console.info('[BusDirect] '+t) }catch{} } // messages éphémères (pop-up) désactivés
 const MODE_ICON = {BUS:'🚌',TRAM:'🚋',SUBWAY:'🚇',METRO:'🚇',RAIL:'🚆',REGIONAL_RAIL:'🚆',REGIONAL_FAST_RAIL:'🚆',HIGHSPEED_RAIL:'🚄',LONG_DISTANCE:'🚄',NIGHT_RAIL:'🚆',SUBURBAN:'🚈',COACH:'🚍',FERRY:'⛴️',AIRPLANE:'✈️',FUNICULAR:'🚞',AERIAL_LIFT:'🚡',WALK:'🚶',BIKE:'🚲',CAR:'🚗'};
 const TYPE_ICON = {STOP:'🚏',ADDRESS:'🏠',PLACE:'📍'};
 
@@ -582,7 +582,6 @@ async function nextDepartures(dest,from,onMore){
     if(from&&from.name) l=l.map(it=>{ const w=it.legs?.[0]; if(w&&w.mode==='WALK'&&/^start$/i.test(w.from?.name||'')) return {...it,legs:[{...w,from:{...w.from,name:from.name}},...it.legs.slice(1)]}; return it });
     return l };
   const d=await plan(dest,planTime,null,from,true);    
-  if(d&&d.nextDay) try{ toast('Plus de trajet ce soir : voici les premiers trajets de demain') }catch{}
   const onlyStop=its=>{ if(dest.type!=='STOP'||S.settings.nearestOnly===false||dest===origDest) return its||[];    
     const nm=norm2?.(dest.name)||String(dest.name).toLowerCase();
     return (its||[]).filter(it=>{ const lt=[...it.legs].reverse().find(l=>l.mode!=='WALK'); if(!lt) return false;
