@@ -103,6 +103,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <button id="iRefresh">Actualiser</button>
       <button class="pri" id="iAll">Tout mettre à jour</button>
       <button id="iStop" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter</button>
+      <button id="iPubTest" title="Vérifier que l’app peut lire le compartiment public R2 (règle CORS)">🔍 Tester R2 public</button>
       <button id="iPurge" title="Supprimer les index, copies temps réel et fichiers orphelins de R2" style="border-color:#ef4444;color:#ef4444">🗑️ Nettoyer</button>
       <label class="meta" style="display:flex;align-items:center;gap:6px">🔄 Mise à jour auto
         <select id="iFreq"><option value="1">toutes les heures</option><option value="3">toutes les 3 h</option><option value="6">toutes les 6 h</option><option value="12">toutes les 12 h</option><option value="24">chaque jour</option><option value="72">tous les 3 jours</option><option value="168">chaque semaine</option><option value="720">chaque mois</option><option value="0">jamais (manuel)</option></select></label>
@@ -1150,6 +1151,17 @@ $('iFreq').onchange=async()=>{
   const h=+$('iFreq').value;
   try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({updateHours:h})});const j=await r.json().catch(()=>({}));
     log(r.ok?'🔄 Mise à jour automatique : '+$('iFreq').selectedOptions[0].text+(h?'. Une source n’est retéléchargée que si son fichier a changé.':'. Utilise « Tout mettre à jour » ou « Mettre à jour » sur une source.'):'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)}
+};
+$('iPubTest').onclick=async()=>{
+  try{
+    const j=await (await fetch(LS('wurl')+'/public',{cache:'no-store'})).json(), base=String(j.base||'').replace(/\/$/,'');
+    if(!base){ log('ℹ️ Aucun compartiment public configuré (PUBLIC_URL vide dans wrangler.toml) : l’app lit via le Worker.'); return }
+    const id=(inst.find(f=>f.kind==='static')||{}).id, key=id?'idx/'+encodeURIComponent(id)+'/meta.json':'geo/index.json';
+    const t0=Date.now(); let r;
+    try{ r=await fetch(base+'/'+key+'?test='+Date.now(),{method:'HEAD',mode:'cors',cache:'no-store'}) }
+    catch(e){ log('❌ '+base+' : lecture refusée par le navigateur ('+e.message+'). La règle CORS de busdirect-public est absente ou incorrecte (origine attendue : '+location.origin+').'); return }
+    log((r.ok?'✅ Compartiment public lisible':'⚠️ Compartiment public joignable mais réponse HTTP '+r.status+(r.status===404?' (fichier pas encore créé : normal pendant une réindexation)':''))+' — CORS OK · '+(Date.now()-t0)+' ms · '+base);
+  }catch(e){ log('Erreur : '+e.message) }
 };
 $('iRefresh').onclick=loadInst;$('iq').oninput=renderInst;
 $('iAll').onclick=async()=>{

@@ -85,7 +85,7 @@ var h=document.head,m1=document.createElement('meta');m1.name='theme-color';m1.c
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-06-r2pub2'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-06-r2pub3'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -95,10 +95,22 @@ const r2url=k=>(R2_PUBLIC?R2_PUBLIC+'/':CF_WORKER+'/r2/')+k.split('/').map(encod
 const r2viaWorker=k=>CF_WORKER+'/r2/'+k.split('/').map(encodeURIComponent).join('/');
 /* Lecture d'un fichier R2 : uniquement le compartiment public quand il est configuré (jamais de repli sur le Worker,
    pour ne pas consommer ses requêtes) ; une erreur s'affiche s'il est injoignable (ex. règle CORS absente). */
+// Au plus 6 lectures simultanées (l'adresse r2.dev limite le débit) ; 3 nouvelles tentatives espacées en cas d'échec
+let r2Active=0; const r2Wait=[];
+const r2Slot=()=>new Promise(r=>{ if(r2Active<6){ r2Active++; r() } else r2Wait.push(r) });
+const r2Free=()=>{ const n=r2Wait.shift(); if(n) n(); else r2Active-- };
 async function r2fetch(k){
-  if(R2_PUBLIC){ try{ return await f0(r2url(k),{mode:'cors',credentials:'omit'}) }catch(e){ throw new Error('compartiment public R2 injoignable ('+e.message+') : vérifie sa règle CORS') } }
-  return f0(r2viaWorker(k));
+  if(!R2_PUBLIC) return f0(r2viaWorker(k));
+  let lastErr;
+  for(let a=0;a<4;a++){
+    await r2Slot();
+    try{ const r=await f0(r2url(k),{mode:'cors',credentials:'omit'}); if(r.status===429||r.status>=500){ lastErr=new Error('HTTP '+r.status) } else return r }
+    catch(e){ lastErr=e } finally{ r2Free() }
+    await new Promise(r=>setTimeout(r,400*(a+1)*(a+1)));
+  }
+  throw new Error('compartiment public R2 injoignable ('+(lastErr&&lastErr.message)+') : règle CORS absente ou limite de débit de l’adresse r2.dev');
 }
+
 const PLAN_VERSIONS = ['v5','v4','v3','v2','v1'];
 
  
