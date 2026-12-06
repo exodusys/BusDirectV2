@@ -450,6 +450,16 @@ async function plan(env, q) {
         res.itineraries.push({ duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: 2, legs });
       }
     }
+    // Autant de correspondances que nécessaire : recherche par étapes (RAPTOR simplifié, dans le téléphone)
+    if (!res.itineraries.length) {
+      let tt = t0;
+      for (let k = 0; k < 3; k++) {
+        const it = await raptor(env, from, to, origins, dests, tt, q.get('maxTransfers') ? +q.get('maxTransfers') : 8);
+        if (!it) break;
+        res.itineraries.push(it);
+        const ft = it.legs.find((l) => l.mode !== 'WALK'); tt = +new Date(ft.scheduledStartTime || ft.startTime) - (ft.from && it.legs[0].mode === 'WALK' ? it.legs[0].duration * 1000 : 0) + 60e3;
+      }
+    }
     const directs = res.itineraries.filter((i) => !i.transfers);
     res.itineraries = res.itineraries.filter((i) => !i.transfers || !directs.some((d) => d.startTime >= i.startTime && d.endTime <= i.endTime))
       .sort((a, b) => new Date(a.startTime) - new Date(b.startTime)).slice(0, n);
@@ -457,6 +467,74 @@ async function plan(env, q) {
   const last = res.itineraries.at(-1);
   if (last) res.nextPageCursor = iso(+new Date(last.legs.find((l) => l.mode !== 'WALK').scheduledStartTime) + 60e3);
   return json(res);
+}
+
+// Recherche à correspondances multiples : à chaque étape, on prend les courses au départ des arrêts atteints
+// et on note l'heure d'arrivée la plus tôt à chaque arrêt. Les arrêts trop loin pour battre le meilleur trajet sont ignorés.
+async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
+  const MIN_TR = 120e3, V = 40; // 40 m/s ≈ 144 km/h : borne de vitesse pour élaguer
+  const lb = (s, t) => t + (km({ lat: s[2], lon: s[3] }, to) * 1000 / V) * 1000;
+  const lab = new Map(); let marked = [], best = null, bestT = Infinity;
+  const tryDest = (key, t) => { const d = dests.get(key); if (!d) return; const at = t + walkSec(d.d) * 1000; if (at < bestT) { bestT = at; best = { key, d }; } };
+  for (const o of origins) {
+    const key = o.I.id + '|' + o.g, t = t0 + (o.d ? walkSec(o.d) * 1000 : 0);
+    lab.set(key, { t, I: o.I, g: o.g, k: o.k, s: o.s, par: { kind: 'start', d: o.d || 0 } }); marked.push(key); tryDest(key, t);
+  }
+  for (let round = 0; round <= maxTransfers && marked.length; round++) {
+    // les arrêts les plus prometteurs d'abord (heure d'arrivée + distance restante)
+    marked = [...new Set(marked)].filter((k) => lb(lab.get(k).s, lab.get(k).t) < bestT).sort((a, b) => lb(lab.get(a).s, lab.get(a).t) - lb(lab.get(b).s, lab.get(b).t)).slice(0, 120);
+    const trips = new Map(), next = [];
+    for (const key of marked) {
+      const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR);
+      const deps = await departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + 60 * 60e3);
+      for (const x of deps.slice(0, 40)) {
+        const tk = L.I.id + '|' + x.e[1] + '|' + x.ymd, cur = trips.get(tk);
+        if (!cur || x.e[2] < cur.bp) trips.set(tk, { I: L.I, ti: x.e[1], ymd: x.ymd, bp: x.e[2], from: key });
+      }
+    }
+    for (const tr of trips.values()) {
+      const t = await trip(env, tr.I, tr.ti); if (!t) continue;
+      const base = dayBase(tr.I.tz, tr.ymd), st = t.tr[4];
+      for (let p = tr.bp + 1; p < st.length; p++) {
+        const g = st[p][0], s = t.B.s[g]; if (!s) continue;
+        const at = base + st[p][1] * 1000, key = tr.I.id + '|' + g, cur = lab.get(key);
+        if (at >= bestT || lb(s, at) >= bestT) continue;
+        if (!cur || at < cur.t) {
+          lab.set(key, { t: at, I: tr.I, g, k: s[5], s, par: { kind: 'trip', I: tr.I, ti: tr.ti, ymd: tr.ymd, bp: tr.bp, ap: p, from: tr.from } });
+          next.push(key); tryDest(key, at);
+        }
+      }
+    }
+    // Correspondances à pied (moins de 250 m, même dalle)
+    for (const key of [...new Set(next)]) {
+      const L = lab.get(key), T = await tile(env, L.I, L.k); if (!T) continue;
+      for (const [g2, s2] of Object.entries(T.s)) {
+        const d = km({ lat: L.s[2], lon: L.s[3] }, { lat: s2[2], lon: s2[3] }) * 1000; if (d > 250 || +g2 === L.g) continue;
+        const k2 = L.I.id + '|' + g2, at = L.t + walkSec(d) * 1000, cur = lab.get(k2);
+        if (!cur || at < cur.t) { lab.set(k2, { t: at, I: L.I, g: +g2, k: L.k, s: s2, par: { kind: 'walk', from: key, d } }); next.push(k2); tryDest(k2, at); }
+      }
+    }
+    marked = next;
+  }
+  if (!best) return null;
+  // Reconstitution du trajet
+  const chain = []; for (let k = best.key; k; ) { const L = lab.get(k); chain.unshift({ key: k, L }); if (L.par.kind === 'start') break; k = L.par.from; }
+  const legs = []; let prevTo = null;
+  const first = chain[0].L;
+  for (const { L } of chain) {
+    if (L.par.kind === 'trip') {
+      const leg = await transitLeg(env, L.par.I, L.par.ti, L.par.ymd, L.par.bp, L.par.ap);
+      if (leg.from.cancelled) return null;
+      if (!legs.length && first.par.d > 30) legs.push(walkLeg(from, { ...leg.from }, +new Date(leg.startTime) - walkSec(first.par.d) * 1000));
+      if (prevTo && km(prevTo, leg.from) * 1000 > 30) legs.push(walkLeg({ ...prevTo }, { ...leg.from }, +new Date(prevTo.arrival)));
+      legs.push(leg); prevTo = leg.to;
+    }
+  }
+  if (!legs.length) return null;
+  if (best.d.d > 30) legs.push(walkLeg({ ...prevTo }, to, +new Date(prevTo.arrival)));
+  const tl = legs.filter((l) => l.mode !== 'WALK');
+  const st = legs[0].startTime, en = legs[legs.length - 1].endTime;
+  return { duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: Math.max(0, tl.length - 1), legs };
 }
 
 async function stoptimes(env, q) {
