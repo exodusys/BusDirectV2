@@ -307,6 +307,10 @@ async function plan(env, q) {
   const j = await r.clone().json().catch(() => null);
   if (!j || j.error || (j.itineraries || []).length) return r;
   const t = +new Date(q.get('time') || Date.now()), I = (await infos(env))[0], tz = I?.tz || 'Europe/Zurich';
+  // Aucun horaire installé ne couvre cette date (ex. horaire 2026 après le changement d'horaire de décembre) : on le dit clairement
+  const all = await infos(env), day = localYmd(tz, t);
+  const covered = (await Promise.all(all.map((x) => dayBits(env, x, day).catch(() => null)))).some(Boolean);
+  if (all.length && !covered) { j.noData = { date: day, months: [...new Set(all.flatMap((x) => x.months || []))].sort() }; return json(j); }
   const ymd = localYmd(tz, t), hour = (t - dayBase(tz, ymd)) / 3600e3;
   if (hour < 15) return r; // en journée, « aucun trajet » reste la vraie réponse
   // lendemain à 4 h 30, puis 6 h 30 et 8 h 30 si rien (heure locale), fenêtre de 2 h à chaque fois
@@ -342,6 +346,7 @@ async function planAt(env, q) {
   const dests = new Map();
   for (const d of await nearStops(env, to, postMax === 0 ? 30 : radius(to, postMax), 20)) dests.set(refKey(d), d);
   if (to.ref) dests.set(refKey(to.ref), to.ref);
+  const dbg = res.debug = { origins: origins.length, dests: dests.size }; // diagnostic affiché si aucun trajet
   if (!origins.length || !dests.size) return json(res);
 
   // Courses qui passent par un arrêt d'arrivée (lu dans les dalles d'arrivée : aucun paquet de courses à charger)
@@ -421,6 +426,7 @@ async function planAt(env, q) {
         }
       }
     }
+    dbg.reach = reach.size; dbg.hubs = hubs.size; dbg.firstTrips = firstArr.length; dbg.t1 = Date.now() - T0;
     const found = [...bestBy.values()];
     for (const { c, best } of found.sort((a, b) => a.best.sc - b.best.sc).slice(0, n)) {
       const { o, dep } = c, { x, r, p } = best;
@@ -508,7 +514,7 @@ async function planAt(env, q) {
     if (!res.itineraries.length && Date.now() - T0 < 30e3) {
       let tt = t0; const tR = Date.now();
       for (let k = 0; k < 3 && Date.now() - tR < 8e3; k++) { // trajets suivants seulement si le premier a été rapide
-        const it = await raptor(env, from, to, origins, dests, tt, q.get('maxTransfers') ? Math.max(4, +q.get('maxTransfers')) : 8, Math.max(5e3, 40e3 - (Date.now() - T0)));
+        const it = await raptor(env, from, to, origins, dests, tt, null, null, dbg, q.get('maxTransfers') ? Math.max(4, +q.get('maxTransfers')) : 8, Math.max(5e3, 40e3 - (Date.now() - T0)));
         if (!it) break;
         res.itineraries.push(it);
         const ft = it.legs.find((l) => l.mode !== 'WALK'); tt = +new Date(ft.scheduledStartTime || ft.startTime) - (ft.from && it.legs[0].mode === 'WALK' ? it.legs[0].duration * 1000 : 0) + 60e3;
@@ -531,7 +537,7 @@ async function pmap(list, fn, conc = 8) {
   await Promise.all([...Array(Math.min(conc, list.length))].map(async () => { while (i < list.length) { const j = i++; out[j] = await fn(list[j], j); } }));
   return out;
 }
-async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8, BUDGET = 25e3) {
+async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTransfers = 8, BUDGET = 25e3) {
   const tStart = Date.now(); // au-delà de 25 s, on garde le meilleur trajet déjà trouvé
   const MIN_TR = 120e3, V = 40; // 40 m/s ≈ 144 km/h : borne de vitesse pour élaguer
   const lb = (s, t) => t + (km({ lat: s[2], lon: s[3] }, to) * 1000 / V) * 1000;
@@ -541,7 +547,9 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8, BUDGE
     const key = o.I.id + '|' + o.g, t = t0 + (o.d ? walkSec(o.d) * 1000 : 0);
     lab.set(key, { t, I: o.I, g: o.g, k: o.k, s: o.s, par: { kind: 'start', d: o.d || 0 } }); marked.push(key); tryDest(key, t);
   }
+  dbg.rounds = []; 
   for (let round = 0; round <= maxTransfers && marked.length && Date.now() - tStart < BUDGET; round++) {
+    dbg.rounds.push({ marked: marked.length, ms: Date.now() - tStart });
     // les arrêts les plus prometteurs d'abord (heure d'arrivée + distance restante)
     // De proche en proche : on repart des arrêts d'arrivée les plus proches de la destination
     // Les gares (arrêts desservis par des trains) passent devant : c'est là qu'on change pour aller loin
@@ -563,7 +571,8 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8, BUDGE
       }
     }
     const isRailTr = (tr) => { const ty = tr.ty; return ty === 2 || (ty >= 100 && ty < 200); };
-    const trList = [...trips.values()].sort((a, b) => isRailTr(b) - isRailTr(a)).slice(0, 70), loaded = await pmap(trList, (tr) => trip(env, tr.I, tr.ti).catch(() => null));
+    const trList = [...trips.values()].sort((a, b) => isRailTr(b) - isRailTr(a)).slice(0, 70); dbg.rounds.at(-1).trips = trips.size; dbg.rounds.at(-1).rail = trList.filter(isRailTr).length;
+    const loaded_ = null; const loaded = await pmap(trList, (tr) => trip(env, tr.I, tr.ti).catch(() => null));
     for (const [ti_, tr] of trList.entries()) {
       const t = loaded[ti_]; if (!t) continue;
       const base = dayBase(tr.I.tz, tr.ymd), st = t.tr[4], sb = t.B.s[st[tr.bp][0]];
@@ -596,6 +605,7 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8, BUDGE
     }
     marked = next;
   }
+  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET;
   if (!best) return null;
   // Reconstitution du trajet
   const chain = []; for (let k = best.key; k; ) { const L = lab.get(k); chain.unshift({ key: k, L }); if (L.par.kind === 'start') break; k = L.par.from; }

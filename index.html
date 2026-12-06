@@ -582,6 +582,7 @@ async function nextDepartures(dest,from,onMore){
     if(from&&from.name) l=l.map(it=>{ const w=it.legs?.[0]; if(w&&w.mode==='WALK'&&/^start$/i.test(w.from?.name||'')) return {...it,legs:[{...w,from:{...w.from,name:from.name}},...it.legs.slice(1)]}; return it });
     return l };
   const d=await plan(dest,planTime,null,from,true);    
+  window.__noData=d&&d.noData||null; window.__dbg=d&&d.debug||null;
   const onlyStop=its=>{ if(dest.type!=='STOP'||S.settings.nearestOnly===false||dest===origDest) return its||[];    
     const nm=norm2?.(dest.name)||String(dest.name).toLowerCase();
     return (its||[]).filter(it=>{ const lt=[...it.legs].reverse().find(l=>l.mode!=='WALK'); if(!lt) return false;
@@ -896,7 +897,8 @@ async function loadJourneys(force){ lastListLoad=Date.now();
     if(first&&loadedFor!==pairKey) await colorsBeforeRender(data); else prefetchColors(data);
     if(first||!listCur) listCur=data._cur||null;    
     lastJourneys=mergeRefresh(lastJourneys,data); loadedFor=pairKey;
-    if(!data.length){box.innerHTML='<div class="card glass empty">Aucun départ à proximité.</div>';return}
+    if(!data.length){ const nd=window.__noData;
+      box.innerHTML=nd?`<div class="card glass empty">Aucun horaire installé pour le ${String(nd.date).slice(6)}.${String(nd.date).slice(4,6)}.${String(nd.date).slice(0,4)}.<div style="font-size:12.5px;opacity:.75;margin-top:8px">Les horaires installés couvrent ${nd.months.length?'de '+nd.months[0].slice(4)+'.'+nd.months[0].slice(0,4)+' à '+nd.months.at(-1).slice(4)+'.'+nd.months.at(-1).slice(0,4):'—'}. Installe l’horaire de la période suivante dans la page des sources (ex. « Horaire suisse ${(+String(nd.date).slice(4,6)===12&&+String(nd.date).slice(6)>=10)?+String(nd.date).slice(0,4)+1:String(nd.date).slice(0,4)} »).</div></div>`:'<div class="card glass empty">Aucun départ à proximité.'+(window.__dbg?'<div style="font-size:11px;opacity:.6;margin-top:8px;word-break:break-all">Diagnostic : '+esc(JSON.stringify(window.__dbg))+' · '+BD_BUILD+'</div>':'')+'</div>';return}
     setListTitle();
     renderJourneyList(); { const liveCandidates=lastJourneys.filter(it=>(it.legs||[]).some(l=>l.mode!=='WALK'&&l.tripId&&+new Date(l.startTime)<=Date.now()+30*60000&&+new Date(l.endTime)>Date.now()-30*60000)).slice(0,5); Promise.all(liveCandidates.map(liveRefreshIt)).then(r=>{ if(r.some(Boolean)&&gen===jGen) renderJourneyList() }) }    
   }catch(e){
