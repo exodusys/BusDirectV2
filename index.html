@@ -1064,7 +1064,7 @@ async function overpassRace(q){ // interroge tous les miroirs en parallèle, gar
       .then(r=>{if(!r.ok)throw 0;return r.json()}).then(j=>{ctl.abort();return j.elements}))) }
   catch{ return null }
 }
-async function osmFetch(){
+async function osmFetch(){ return; // couleurs OSM désactivées
   if(!osmQueue.size) return;
    
   const groups={}; [...osmQueue.entries()].forEach(([k,l])=>{const g=Math.round(l.from.lat*5)+'_'+Math.round(l.from.lon*5);(groups[g]=groups[g]||[]).push([k,l])});
@@ -1088,10 +1088,10 @@ async function osmFetchGroup(batch){
   osmSave(); refreshColorsUI();
 }
  
-function prefetchColors(list){ (list||[]).forEach(it=>it.legs.forEach(l=>{ if(l.mode!=='WALK'&&l.from) lineColor(l) })) }
+function prefetchColors(list){} // couleurs : fichiers GTFS uniquement (plus de recherche OpenStreetMap)
  
 /* Couleurs des lignes : demandées dès l'arrivée des parcours ; l'affichage attend (au plus 1,2 s) les requêtes déjà en cours. */
-async function colorsBeforeRender(list){
+async function colorsBeforeRender(list){ return;
   prefetchColors(list); clearTimeout(osmTimer);
   const ps=[...osmInflight]; if(osmQueue.size) ps.push(osmFetch());
   if(!ps.length) return;
@@ -1158,11 +1158,10 @@ function refreshColorsUI(){clearTimeout(colT);colT=setTimeout(()=>{
   }
 },40)}
 function lineColor(l){
-  if(l&&l.from&&l.mode!=='WALK'){const o=OSMC.m[osmKey(l)]; if(o){const bg=cssColor(o[0]);return [bg,cssColor(o[1])||textOn(bg)]}
-    const ak=aliasKey(l), oa=ak&&OSMC.a[ak]; if(oa){const bg=cssColor(oa[0]);return [bg,cssColor(oa[1])||textOn(bg)]}
-    osmWant(l)}
-  if(l.routeColor&&l.routeColor.toLowerCase()!=='ffffff') return ['#'+l.routeColor, l.routeTextColor?'#'+l.routeTextColor:'#fff'];
-  return MODE_COLOR[l.mode]||['#636e80','#fff'];
+  // Couleur de la ligne : uniquement route_color / route_text_color du fichier GTFS
+  const bg=l&&l.routeColor&&/^[0-9a-f]{6}$/i.test(l.routeColor)?'#'+l.routeColor:null;
+  if(bg) return [bg, l.routeTextColor&&/^[0-9a-f]{6}$/i.test(l.routeTextColor)&&l.routeTextColor.toLowerCase()!==l.routeColor.toLowerCase()?'#'+l.routeTextColor:textOn(bg)];
+  return MODE_COLOR[l&&l.mode]||['#636e80','#fff']; // le fichier GTFS n'indique pas de couleur
 }
 function badge(l,size){const [bg,fg]=lineColor(l);const rail=/RAIL|LONG|SUBURBAN/.test(l.mode);
   return `<span class="lb ${size}${rail?' rail':''}" style="background:${bg};color:${fg}">${esc(l.routeShortName||l.displayName||'?')}</span>`}
