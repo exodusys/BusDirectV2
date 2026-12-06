@@ -281,8 +281,10 @@ async function departures(env, ref, t0, t1, withLast = false) {
   const { I, g, k } = ref, T = await tile(env, I, k), out = [];
   if (!T) return out;
   const a = await stopDeps(env, I, g, T); if (!a || !a.length) return out;
-  const n = a.length / 7, y = localYmd(I.tz, t0);
-  for (const ymd of [addDays(y, -1), y, addDays(y, 1)]) {
+  const n = a.length / 7, y = localYmd(I.tz, t0), b0 = dayBase(I.tz, y);
+  // veille seulement tôt le matin (courses après minuit, heures > 24:00) ; lendemain seulement si la période dépasse minuit
+  const days = [...(t0 - b0 < 6 * 3600e3 ? [addDays(y, -1)] : []), y, ...(t1 > dayBase(I.tz, addDays(y, 1)) ? [addDays(y, 1)] : [])];
+  for (const ymd of days) {
     const base = dayBase(I.tz, ymd), bits = await dayBits(env, I, ymd); if (!bits) continue;
     const lo = (t0 - base) / 1000, hi = (t1 - base) / 1000;
     let L = 0, R = n; while (L < R) { const m = (L + R) >> 1; if (a[m * 7] < lo) L = m + 1; else R = m; } // recherche dichotomique
@@ -298,7 +300,27 @@ async function departures(env, ref, t0, t1, withLast = false) {
 const json = (d, s = 200, h = {}) => new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', ...h } });
 const refKey = (r) => r.I.id + '|' + r.g;
 
+// Comme les apps des CFF : s'il n'y a plus rien ce soir (ni dans les prochaines heures), les premiers trajets du lendemain
 async function plan(env, q) {
+  const r = await planAt(env, q);
+  if (q.get('pageCursor') || q.get('arriveBy') === 'true') return r;
+  const j = await r.clone().json().catch(() => null);
+  if (!j || j.error || (j.itineraries || []).length) return r;
+  const t = +new Date(q.get('time') || Date.now()), I = (await infos(env))[0], tz = I?.tz || 'Europe/Zurich';
+  const ymd = localYmd(tz, t), hour = (t - dayBase(tz, ymd)) / 3600e3;
+  if (hour < 15) return r; // en journée, « aucun trajet » reste la vraie réponse
+  // lendemain à 4 h 30, puis 6 h 30 et 8 h 30 si rien (heure locale), fenêtre de 2 h à chaque fois
+  let j2 = null;
+  for (const h of [4.5, 6.5, 8.5]) {
+    const q2 = new URLSearchParams(q); q2.set('time', new Date(dayBase(tz, addDays(ymd, 1)) + h * 3600e3).toISOString()); q2.set('searchWindow', '7200');
+    j2 = await (await planAt(env, q2)).json().catch(() => null);
+    if (j2 && (j2.itineraries || []).length) break;
+  }
+  if (!j2 || !(j2.itineraries || []).length) return r;
+  j2.nextDay = true; j2.direct = j.direct || [];
+  return json(j2);
+}
+async function planAt(env, q) {
   const T0 = Date.now(); // durée maximale du calcul : on s'arrête toujours avec ce qui a été trouvé
   const from = await parsePlace(env, q.get('fromPlace')), to = await parsePlace(env, q.get('toPlace'));
   if (!from || !to) return json({ error: 'lieu inconnu' }, 400);

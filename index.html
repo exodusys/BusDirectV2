@@ -85,7 +85,7 @@ var h=document.head,m1=document.createElement('meta');m1.name='theme-color';m1.c
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-06-rapide'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-06-rapide2'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -95,11 +95,19 @@ const r2url=k=>(R2_PUBLIC?R2_PUBLIC+'/':CF_WORKER+'/r2/')+k.split('/').map(encod
 const r2viaWorker=k=>CF_WORKER+'/r2/'+k.split('/').map(encodeURIComponent).join('/');
 /* Lecture d'un fichier R2 : uniquement le compartiment public quand il est configuré (jamais de repli sur le Worker,
    pour ne pas consommer ses requêtes) ; une erreur s'affiche s'il est injoignable (ex. règle CORS absente). */
-// Au plus 6 lectures simultanées (l'adresse r2.dev limite le débit) ; 3 nouvelles tentatives espacées en cas d'échec
+// Au plus 10 lectures simultanées (l'adresse r2.dev limite le débit) ; 3 nouvelles tentatives espacées en cas d'échec
 let r2Active=0; const r2Wait=[];
-const r2Slot=()=>new Promise(r=>{ if(r2Active<6){ r2Active++; r() } else r2Wait.push(r) });
+const r2Slot=()=>new Promise(r=>{ if(r2Active<10){ r2Active++; r() } else r2Wait.push(r) });
 const r2Free=()=>{ const n=r2Wait.shift(); if(n) n(); else r2Active-- };
+// Fichiers d'index « o/<empreinte> » : leur contenu ne change jamais → gardés dans le téléphone d'une session à l'autre
+const R2_IMMUTABLE=k=>/\/o\/[0-9a-f]{8,}\.json$/.test(k);
+let r2CacheP=null; const r2Cache=()=>r2CacheP||(r2CacheP=(self.caches?caches.open('bd-r2-v1'):Promise.resolve(null)).catch(()=>null));
 async function r2fetch(k){
+  if(R2_IMMUTABLE(k)){ const c=await r2Cache(); if(c){ const hit=await c.match(k).catch(()=>null); if(hit) return hit;
+    const r=await r2fetchNet(k); if(r&&r.ok) c.put(k,r.clone()).catch(()=>{}); return r } }
+  return r2fetchNet(k);
+}
+async function r2fetchNet(k){
   if(!R2_PUBLIC) return f0(r2viaWorker(k));
   let lastErr;
   for(let a=0;a<4;a++){
@@ -574,6 +582,7 @@ async function nextDepartures(dest,from,onMore){
     if(from&&from.name) l=l.map(it=>{ const w=it.legs?.[0]; if(w&&w.mode==='WALK'&&/^start$/i.test(w.from?.name||'')) return {...it,legs:[{...w,from:{...w.from,name:from.name}},...it.legs.slice(1)]}; return it });
     return l };
   const d=await plan(dest,planTime,null,from,true);    
+  if(d&&d.nextDay) try{ toast('Plus de trajet ce soir : voici les premiers trajets de demain') }catch{}
   const onlyStop=its=>{ if(dest.type!=='STOP'||S.settings.nearestOnly===false||dest===origDest) return its||[];    
     const nm=norm2?.(dest.name)||String(dest.name).toLowerCase();
     return (its||[]).filter(it=>{ const lt=[...it.legs].reverse().find(l=>l.mode!=='WALK'); if(!lt) return false;
