@@ -344,12 +344,12 @@ async function geocode(env, q) {
   const words = nrm(text).split(' ').filter(Boolean), seen = new Set(), stops = [];
   for (const M of await allMetas(env)) M.stops.forEach((s, i) => {
     const n = nrm(s[1]); if (!words.every((w) => n.includes(w))) return;
-    const k = n + '|' + s[2].toFixed(3) + s[3].toFixed(3); if (seen.has(k)) return; seen.add(k);
-    const score = (n.startsWith(words[0]) ? 0 : 1) + (near ? km(near, { lat: s[2], lon: s[3] }) / 50 : 0);
-    stops.push({ type: 'STOP', id: sid(M, i), name: s[1], lat: s[2], lon: s[3], score });
+    const k = n + '|' + s[2].toFixed(2) + s[3].toFixed(2); if (seen.has(k)) return; seen.add(k); // un seul résultat par station (~1 km)
+    const score = (n === words.join(' ') ? -1 : n.startsWith(words[0]) ? 0 : 1) + (near ? km(near, { lat: s[2], lon: s[3] }) / 50 : 0);
+    stops.push({ type: 'STOP', id: sid(M, i), name: s[1], lat: s[2], lon: s[3], score, source: 'gtfs', areas: [{ name: M.name || '', default: true }] });
   });
   stops.sort((a, b) => a.score - b.score);
-  let out = stops.slice(0, 8);
+  let out = stops.slice(0, 15);
   if (q.get('type') !== 'STOP') {
     // Adresses et lieux : Nominatim (OpenStreetMap)
     try {

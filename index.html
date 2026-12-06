@@ -66,7 +66,7 @@ var h=document.head,m1=document.createElement('meta');m1.name='theme-color';m1.c
   <section class="view" id="v-suivis"><div class="row suivis-head"><h2>Suivis</h2><span class="suivis-keep muted">Conservés jusqu'à<br>30 min après l'arrivée</span></div><div id="tracked"></div></section>
 
   
-  <section class="view" id="v-parcours"><h2>Parcours</h2><div class="search glass"><span>🔎</span><input id="q" placeholder="Arrêt, adresse ou lieu…" autocomplete="off"></div><div class="results glass" id="results" style="display:none"></div><h3>Mes destinations</h3><div class="card glass" id="destList"></div></section>
+  <section class="view" id="v-parcours"><h2>Parcours</h2><div class="search glass"><span>🔎</span><input id="q" placeholder="Arrêt (GTFS), adresse ou lieu…" autocomplete="off"></div><div class="results glass" id="results" style="display:none"></div><h3>Mes destinations</h3><div class="card glass" id="destList"></div></section>
 
   
   <section class="view" id="v-tickets"><h2>Tickets</h2><div class="card glass"><div class="row between"><div><b id="regionName">Région</b><div class="muted" style="font-size:12px">Ticket SMS selon ta position</div></div><button class="btn ghost sm" onclick="locate(true)">📍</button></div></div><h3>Tickets disponibles</h3><div class="card glass" id="smsList"></div><h3>Autres régions</h3><div class="card glass" id="smsOther"></div><p class="muted" style="font-size:12px;margin:6px">Tarifs et mots-clés indicatifs : vérifie auprès de l'opérateur avant l'envoi. Le ticket SMS est facturé sur ta facture mobile (abonnement suisse requis).</p></section>
@@ -497,10 +497,13 @@ $('#q').addEventListener('input',e=>{
   qTimer=setTimeout(async()=>{
     const box=$('#results'); box.style.display='block'; box.innerHTML='<div class="spin"></div>';
     try{
-      let res=await geocode(v); if(pos) res=res.map(r=>({...r,_km:kmDist([r.lon,r.lat],[pos.lon,pos.lat])})).sort((a,b)=>a._km-b._km);    
-      res=res.slice(0,10);
-      if(!res.length){box.innerHTML='<div class="empty">Aucun résultat</div>';return}
-      box.innerHTML=res.map((r,i)=>`<div class="res" data-i="${i}"><div class="ic">${TYPE_ICON[r.type]||'📍'}</div><div style="flex:1"><div class="n">${esc(r.name)}${resDetail(r)?` <span class="nd">· ${esc(resDetail(r))}</span>`:''}</div><div class="a">${esc([String(r.zip||'').split(';')[0],...(r.areas||[]).filter(a=>a.default||a.matched).map(a=>a.name).slice(0,2)].filter(Boolean).join(' ')||r.type)}${r._km!=null?` · ${r._km<1?Math.round(r._km*1000)+' m':r._km.toFixed(1)+' km'}`:''}</div></div><span>＋</span></div>`).join('');
+      let res=await geocode(v); if(pos) res=res.map(r=>({...r,_km:kmDist([r.lon,r.lat],[pos.lon,pos.lat])}));
+      // Arrêts des fichiers GTFS d'abord (les plus proches en premier), puis adresses et lieux
+      const byKm=(a,b)=>(a._km??0)-(b._km??0), stopsR=res.filter(r=>r.type==='STOP').sort(byKm).slice(0,10), others=res.filter(r=>r.type!=='STOP').sort(byKm).slice(0,5);
+      res=[...stopsR,...others];
+      if(!res.length){box.innerHTML='<div class="empty">Aucun arrêt ni lieu trouvé</div>';return}
+      const head=(t)=>`<div class="muted" style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;padding:8px 6px 2px">${t}</div>`;
+      box.innerHTML=res.map((r,i)=>(i===0&&stopsR.length?head('🚏 Arrêts (horaires GTFS)'):'')+(i===stopsR.length&&others.length?head('📍 Adresses et lieux'):'')+`<div class="res" data-i="${i}"><div class="ic">${TYPE_ICON[r.type]||'📍'}</div><div style="flex:1"><div class="n">${esc(r.name)}${resDetail(r)?` <span class="nd">· ${esc(resDetail(r))}</span>`:''}</div><div class="a">${esc([String(r.zip||'').split(';')[0],...(r.areas||[]).filter(a=>a.default||a.matched).map(a=>a.name).slice(0,2)].filter(Boolean).join(' ')||r.type)}${r._km!=null?` · ${r._km<1?Math.round(r._km*1000)+' m':r._km.toFixed(1)+' km'}`:''}</div></div><span>＋</span></div>`).join('');
       box.querySelectorAll('.res').forEach(el=>el.onclick=()=>addDest(res[+el.dataset.i]));
     }catch{box.innerHTML='<div class="empty">Recherche indisponible</div>'}
   },300);
