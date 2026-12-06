@@ -514,7 +514,7 @@ async function planAt(env, q) {
     if (!res.itineraries.length && Date.now() - T0 < 30e3) {
       let tt = t0; const tR = Date.now();
       for (let k = 0; k < 3 && Date.now() - tR < 8e3; k++) { // trajets suivants seulement si le premier a été rapide
-        const it = await raptor(env, from, to, origins, dests, tt, null, null, dbg, q.get('maxTransfers') ? Math.max(4, +q.get('maxTransfers')) : 8, Math.max(5e3, 40e3 - (Date.now() - T0)));
+        const it = await raptor(env, from, to, origins, dests, tt, reach, null, dbg, q.get('maxTransfers') ? Math.max(4, +q.get('maxTransfers')) : 8, Math.max(5e3, 40e3 - (Date.now() - T0)));
         if (!it) break;
         res.itineraries.push(it);
         const ft = it.legs.find((l) => l.mode !== 'WALK'); tt = +new Date(ft.scheduledStartTime || ft.startTime) - (ft.from && it.legs[0].mode === 'WALK' ? it.legs[0].duration * 1000 : 0) + 60e3;
@@ -579,6 +579,14 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
       const t = loaded[ti_]; if (!t) continue;
       const base = dayBase(tr.I.tz, tr.ymd), st = t.tr[4], sb = t.B.s[st[tr.bp][0]];
       const dBoard = sb ? km({ lat: sb[2], lon: sb[3] }, to) : Infinity;
+      // course qui dessert un arrêt d'arrivée plus loin : on la termine directement (aucune élagage)
+      const rr = _a && _a.get(tr.I.id + '|' + tr.ti + '|' + tr.ymd);
+      if (rr && rr.pos > tr.bp && st[rr.pos]) {
+        const g = st[rr.pos][0], s = t.B.s[g], at = base + st[rr.pos][1] * 1000, key = tr.I.id + '|' + g, cur = lab.get(key);
+        if (s && (!cur || at < cur.t)) { lab.set(key, { t: at, I: tr.I, g, k: s[5], s, par: { kind: 'trip', I: tr.I, ti: tr.ti, ymd: tr.ymd, bp: tr.bp, ap: rr.pos, from: tr.from } }); }
+        const L2 = lab.get(key), fin = L2.t + walkSec(rr.d.d) * 1000;
+        if (fin < bestT) { bestT = fin; best = { key, d: rr.d }; }
+      }
       for (let p = tr.bp + 1; p < st.length; p++) {
         const g = st[p][0], s = t.B.s[g]; if (!s) continue;
         const at = base + st[p][1] * 1000, key = tr.I.id + '|' + g, cur = lab.get(key);
@@ -594,12 +602,12 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     // Correspondances à pied (moins de 250 m, même dalle)
     // Correspondances à pied (moins de 250 m, y compris dans la dalle voisine)
     const nx = [...new Set(next)];
-    const nTiles = await pmap(nx, async (key) => { const L = lab.get(key); return Promise.all(tilesAround(L.I, { lat: L.s[2], lon: L.s[3] }, 250).map(async (k) => [k, await tile(env, L.I, k)])); });
+    const nTiles = await pmap(nx, async (key) => { const L = lab.get(key); return Promise.all(tilesAround(L.I, { lat: L.s[2], lon: L.s[3] }, 400).map(async (k) => [k, await tile(env, L.I, k)])); });
     for (const [ni, key] of nx.entries()) {
       const L = lab.get(key);
       for (const [k, T] of nTiles[ni]) { if (!T) continue;
         for (const [g2, s2] of Object.entries(T.s)) {
-          const d = km({ lat: L.s[2], lon: L.s[3] }, { lat: s2[2], lon: s2[3] }) * 1000; if (d > 250 || +g2 === L.g) continue;
+          const d = km({ lat: L.s[2], lon: L.s[3] }, { lat: s2[2], lon: s2[3] }) * 1000; if (d > 400 || +g2 === L.g) continue;
           const k2 = L.I.id + '|' + g2, at = L.t + walkSec(d) * 1000, cur = lab.get(k2);
           if (!cur || at < cur.t) { lab.set(k2, { t: at, I: L.I, g: +g2, k, s: s2, par: { kind: 'walk', from: key, d } }); next.push(k2); tryDest(k2, at); }
         }
@@ -607,7 +615,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     }
     marked = next;
   }
-  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'cap400';
+  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'reach1';
   if (!best) return null;
   // Reconstitution du trajet
   const chain = []; for (let k = best.key; k; ) { const L = lab.get(k); chain.unshift({ key: k, L }); if (L.par.kind === 'start') break; k = L.par.from; }
