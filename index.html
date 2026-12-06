@@ -492,9 +492,12 @@ function localApi(){
         customMetadata:{ at:r.headers.get('X-At')||'' } } };
     const env={ BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } },
       CFG:{ get:async k=>{ if(k!=='feeds') return null; const r=await f0(CF_WORKER+'/pubcfg'); return r.ok?r.text():'[]' }, put:async()=>{} } };
-    return (path,q)=>m.handleApi(env,path,q);
+    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; return run;
   }).catch(e=>{ localApiP=null; throw e });
 }
+// Préchauffage : liste des sources, index et temps réel chargés dès l'ouverture, puis toutes les 30 s seulement quand une liste ou la carte est ouverte (le flux suisse pèse plusieurs Mo)
+setTimeout(()=>localApi().then(r=>r.warm()).catch(()=>{}),300);
+setInterval(()=>{ if(document.visibilityState==='visible'&&(document.body.classList.contains('list-page')||document.getElementById('mapView')?.classList.contains('open'))) localApi().then(r=>r.warm()).catch(()=>{}) },30000);
 window.fetch=async(u,o={})=>{
   if(typeof u==='string'&&u.startsWith(API+'/')){
     try{ const url=new URL(u), run=await localApi(); return await run(url.pathname.replace(/^.*?\/api\//,'/api/'),url.searchParams) }

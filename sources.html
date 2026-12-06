@@ -440,7 +440,7 @@ async function loadFrance(){
 // Sélection vérifiée : flux nationaux et grandes villes avec adresse de téléchargement directe
 const CURATED=[
  // Suisse
- ['CH','Suisse – horaire complet (copie geOps de opentransportdata.swiss)','https://gtfs.geops.ch/dl/gtfs_complete.zip','static','opentransportdata.swiss','opentransportdata.swiss / geOps','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau']],
+ ['CH','Suisse – horaire geOps (converti du HAFAS : sans temps réel ni tracés)','https://gtfs.geops.ch/dl/gtfs_complete.zip','static','opentransportdata.swiss','opentransportdata.swiss / geOps','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau']],
  ['CH','Suisse – temps réel retards (GTFS-RT)','https://api.opentransportdata.swiss/la/gtfs-rt','rt','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau'],{key:1,authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer '}],
  ['CH','Suisse – perturbations (GTFS-RT Service Alerts)','https://api.opentransportdata.swiss/la/gtfs-sa','rt','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau'],{key:1,authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer '}],
  // Europe : flux nationaux

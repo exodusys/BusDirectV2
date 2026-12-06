@@ -23,28 +23,36 @@ function localYmd(tz, ms) { const d = new Date(ms + tzOff(tz, ms)); return d.get
 function addDays(ymd, n) { const [y, m, d] = ymdParts(ymd); const t = new Date(Date.UTC(y, m - 1, d + n)); return t.getUTCFullYear() * 10000 + (t.getUTCMonth() + 1) * 100 + t.getUTCDate(); }
 
 // ---------- Chargement à la demande ----------
+// Liste des sources et fichiers meta : la version en mémoire sert tout de suite, la mise à jour se fait en arrière-plan
+let cfgP = null;
 async function config(env) {
-  if (mem.cfg && Date.now() - mem.cfgAt < 30e3) return mem.cfg;
-  mem.cfg = JSON.parse((await env.CFG.get('feeds')) || '[]'); mem.cfgAt = Date.now();
-  return mem.cfg;
+  const load = () => (cfgP ||= env.CFG.get('feeds').then((t) => { mem.cfg = JSON.parse(t || '[]'); mem.cfgAt = Date.now(); return mem.cfg; }).finally(() => (cfgP = null)));
+  if (mem.cfg) { if (Date.now() - mem.cfgAt > 30e3) load().catch(() => {}); return mem.cfg; }
+  return load();
 }
+const infoP = new Map();
 async function info(env, id) {
   const c = mem.infos.get(id);
-  if (c && Date.now() - c.at < 120e3) return c.I;
-  const o = await env.BUCKET.get(`idx/${id}/meta.json`);
-  let I = null;
-  if (o) { I = await o.json(); if (![3, 4, 5].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
-  mem.infos.set(id, { at: Date.now(), I });
-  return I;
+  const load = () => { let p = infoP.get(id); if (!p) { p = (async () => {
+    const o = await env.BUCKET.get(`idx/${id}/meta.json`);
+    let I = null;
+    if (o) { I = await o.json(); if (![3, 4, 5].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+    mem.infos.set(id, { at: Date.now(), I }); return I;
+  })().finally(() => infoP.delete(id)); infoP.set(id, p); } return p; };
+  if (c) { if (Date.now() - c.at > 120e3) load().catch(() => {}); return c.I; }
+  return load();
 }
 async function infos(env) { return (await Promise.all((await config(env)).filter((f) => f.kind === 'static').map((f) => info(env, f.id)))).filter(Boolean); }
 // Emplacement d'un fichier d'index : par empreinte de contenu (format 5) ou par dossier de version (formats 3-4)
 const fkey = (I, kind, name) => (I.h ? (I.h[kind]?.[name] ? `idx/${I.id}/o/${I.h[kind][name]}.json` : null) : `idx/${I.id}/${I.v}/${kind}/${name}.json`);
+// Plus de fichiers gardés en mémoire dans le téléphone que dans le Worker ; une seule requête par fichier même si plusieurs calculs le demandent
+const BIG = typeof window !== 'undefined' ? 6 : 1, inflight = new Map();
 async function getJson(env, key, cache, max) {
   if (!key) return null;
-  if (cache.has(key)) return lru(cache, key, cache.get(key), max);
-  const o = await env.BUCKET.get(key);
-  return lru(cache, key, o ? await o.json() : null, max);
+  if (cache.has(key)) return lru(cache, key, cache.get(key), max * BIG);
+  let p = inflight.get(key);
+  if (!p) { p = env.BUCKET.get(key).then((o) => (o ? o.json() : null)).finally(() => inflight.delete(key)); inflight.set(key, p); }
+  return lru(cache, key, await p, max * BIG);
 }
 const tile = (env, I, k) => (I.tileSet.has(k) ? getJson(env, fkey(I, 't', k), mem.tiles, 80) : null);
 async function trip(env, I, ti) {
@@ -65,9 +73,18 @@ async function dayBits(env, I, ymd) {
 const on = (bits, si) => !!bits && !!(bits[si >> 3] & (1 << (si & 7)));
 
 // ---------- Temps réel ----------
+// Temps réel : jamais bloquant plus de 2,5 s ; données récentes réutilisées (flux mis à jour toutes les 30 s),
+// rafraîchies en arrière-plan pendant que l'horaire s'affiche
+const rtInflight = new Map();
 async function realtime(env, cc) {
-  const c = mem.rt.get(cc || '');
-  if (c && Date.now() - c.at < 20e3) return c.data;
+  const key = cc || '', c = mem.rt.get(key), age = c ? Date.now() - c.at : Infinity;
+  if (age < 30e3) return c.data;
+  let p = rtInflight.get(key);
+  if (!p) { p = realtimeLoad(env, cc).finally(() => rtInflight.delete(key)); rtInflight.set(key, p); }
+  if (c && age < 5 * 60e3) return c.data; // ancienne copie tout de suite, la nouvelle arrive pour la prochaine liste
+  return Promise.race([p, new Promise((r) => setTimeout(() => r({}), 2500))]);
+}
+async function realtimeLoad(env, cc) {
   const feeds = (await config(env)).filter((f) => f.kind === 'rt' && (!cc || !f.country || f.country === cc) && !/gtfs-sa|alert/i.test(f.url)).slice(0, 6);
   const all = {};
   await Promise.all(feeds.map(async (f) => {
@@ -448,6 +465,11 @@ async function reverse(env, q) {
   return json((await nearStops(env, { lat: la, lon: lo }, 1500, 10)).map((r) => ({ type: 'STOP', id: sid(r.I, r.g, r.k), name: r.s[1], lat: r.s[2], lon: r.s[3] })));
 }
 
+// Préchauffage : index et temps réel chargés dès l'ouverture de l'app
+export async function warm(env) {
+  const I = await infos(env);
+  await Promise.all([...new Set(I.map((x) => x.country))].map((cc) => realtime(env, cc).catch(() => {})));
+}
 export async function handleApi(env, path, q) {
   const ep = path.replace(/^\/api\/v\d+\//, '');
   switch (ep) {
