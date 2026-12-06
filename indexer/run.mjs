@@ -1,7 +1,50 @@
 // Indexation des GTFS par GitHub Actions : traite toute la file d'attente (sans les limites du Worker).
 import { withCfg, runBatch, emptyTrash } from '../refresh.js';
 
-export async function main(BUCKET, maxMs = 5 * 3600e3) {
+// Mesure exacte et en direct de R2 : une liste complète au départ (pas de limite sur GitHub),
+// puis chaque écriture / suppression met le total à jour ; publié toutes les 10 s pour sources.html.
+async function tracked(raw) {
+  const sizes = new Map();
+  let cursor;
+  do { const l = await raw.list({ cursor, limit: 1000 }); for (const o of l.objects) sizes.set(o.key, o.size); cursor = l.truncated ? l.cursor : null; } while (cursor);
+  const CACHE = 'cfg/storage_cache';
+  let dirty = true, closed = false;
+  const snapshot = () => {
+    const by = { gtfs: 0, index: 0, config: 0, autre: 0 }, per = {}, perN = {}; let total = 0, count = 0;
+    for (const [k, sz] of sizes) {
+      if (k === CACHE) continue;
+      total += sz; count++;
+      const id = k.startsWith('gtfs/') ? k.slice(5).replace(/\.zip$/, '') : k.startsWith('idx/') ? k.split('/')[1] : null;
+      by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('cfg/') ? 'config' : 'autre'] += sz;
+      if (id) per[id] = (per[id] || 0) + sz;
+      if (k.startsWith('idx/')) perN[id] = (perN[id] || 0) + 1;
+    }
+    const FREE = 10e9;
+    return { total, count, by, per, perN, free: FREE, available: Math.max(0, FREE - total), at: Date.now(), exact: true, live: !closed };
+  };
+  const flush = async () => { if (!dirty) return; dirty = false; try { await raw.put(CACHE, JSON.stringify(snapshot())); } catch (e) { dirty = true; } };
+  const timer = setInterval(flush, 10000);
+  console.log(`R2 au départ : ${sizes.size} objets`);
+  const B = {
+    ...raw,
+    async put(k, v, o) {
+      const r = await raw.put(k, v, o);
+      const sz = typeof v === 'string' ? Buffer.byteLength(v) : v?.byteLength ?? (await raw.head(k))?.size ?? 0;
+      sizes.set(k, sz); dirty = true; return r;
+    },
+    async delete(keys) { await raw.delete(keys); for (const k of [].concat(keys)) sizes.delete(k); dirty = true; },
+    async close() { clearInterval(timer); closed = true; dirty = true; await flush(); },
+  };
+  await flush();
+  return B;
+}
+
+export async function main(rawBucket, maxMs = 5 * 3600e3) {
+  const BUCKET = await tracked(rawBucket);
+  try { return await run(BUCKET, maxMs); } finally { await BUCKET.close(); }
+}
+
+async function run(BUCKET, maxMs) {
   const env = withCfg({ BUCKET, INDEXER_RUN: 'github' });
   await env.CFG.put('lock', '0'); // une seule exécution à la fois (groupe de concurrence GitHub)
   await emptyTrash(env, 5000);
