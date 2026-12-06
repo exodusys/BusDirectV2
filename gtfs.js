@@ -214,6 +214,7 @@ async function buildIndexInner(B, f, progress) {
   }
 
   await progress(75, 'Écriture de l’index');
+  let wb = 0; // octets écrits (affichage en direct du stockage)
   const v = Date.now().toString(36), pre = `idx/${f.id}/${v}/`;
   const R = (ri) => routes[ri], H = (hi) => heads[hi];
   // Les fichiers sont construits au moment de l'envoi : la mémoire reste faible
@@ -227,7 +228,7 @@ async function buildIndexInner(B, f, progress) {
       t.r[tr[1]] ||= R(tr[1]); if (!(tr[3] in t.h)) t.h[tr[3]] = H(tr[3]);
     }
     for (const arr of Object.values(t.d)) arr.sort((y, z) => y[0] - z[0]);
-    return B.put(pre + 't/' + tileKeys[x] + '.json', JSON.stringify(t));
+    const body = JSON.stringify(t); wb += body.length; return B.put(pre + 't/' + tileKeys[x] + '.json', body);
   });
   for (let b = 0; b * BUCKET_SIZE < nT; b++) jobs.push(() => {
     const out = { t: [], s: {}, r: {}, h: {} };
@@ -237,9 +238,9 @@ async function buildIndexInner(B, f, progress) {
       out.t.push([tr[0], tr[1], tr[2], tr[3], st]);
       out.r[tr[1]] ||= R(tr[1]); if (!(tr[3] in out.h)) out.h[tr[3]] = H(tr[3]);
     }
-    return B.put(pre + 'b/' + b + '.json', JSON.stringify(out));
+    const body = JSON.stringify(out); wb += body.length; return B.put(pre + 'b/' + b + '.json', body);
   });
-  for (const [ym, days] of Object.entries(months)) jobs.push(() => B.put(pre + 'c/' + ym + '.json', JSON.stringify(days)));
+  for (const [ym, days] of Object.entries(months)) jobs.push(() => { const body = JSON.stringify(days); wb += body.length; return B.put(pre + 'c/' + ym + '.json', body); });
   const tiles = Object.fromEntries(tileKeys.map((k, x) => [k, stopsOfTile[x].length > 0]).filter((e) => e[1]));
   const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? 8 : 4; // envois simultanés (8 sur GitHub : chaque dalle est construite en mémoire)
   let n = 0, next = 0, stop = false, reporting = false, lastAt = Date.now();
@@ -249,7 +250,7 @@ async function buildIndexInner(B, f, progress) {
       await jobs[next++](); n++;
       if (!reporting && Date.now() - lastAt > 3000) {
         reporting = true; lastAt = Date.now();
-        try { await progress(75 + Math.round((n / total) * 24), 'Écriture de l’index (' + n + '/' + total + ')'); }
+        try { await progress(75 + Math.round((n / total) * 24), 'Écriture de l’index (' + n + '/' + total + ')', { n, b: wb }); }
         catch (e) { stop = true; throw e; } finally { reporting = false; }
       }
     }

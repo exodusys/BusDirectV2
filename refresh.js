@@ -57,11 +57,11 @@ export async function refreshOne(env, f, force = false) {
   return res;
 }
 // Progression visible dans « Installées » pendant le traitement
-const progressOf = (env, f) => async (pct, step) => {
+const progressOf = (env, f) => async (pct, step, w) => {
   if (!(await stillInstalled(env, f.id))) throw new Cancelled('source supprimée'); // arrêt immédiat
   await locked(async () => {
     const st = await getStatus(env), cur = st[f.id] || {};
-    st[f.id] = { ...cur, running: true, pct, step, at: cur.at || new Date().toISOString(), startedAt: pct <= 5 || !cur.running ? new Date().toISOString() : cur.startedAt, beat: new Date().toISOString(), by: env.INDEXER_RUN || 'worker' };
+    st[f.id] = { ...cur, running: true, pct, step, at: cur.at || new Date().toISOString(), startedAt: pct <= 5 || !cur.running ? new Date().toISOString() : cur.startedAt, beat: new Date().toISOString(), by: env.INDEXER_RUN || 'worker', w: w || (pct < 75 ? undefined : cur.w) };
     await env.CFG.put('status', JSON.stringify(st));
   });
 };

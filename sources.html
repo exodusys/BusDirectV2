@@ -853,15 +853,28 @@ const fmtDate=d=>d?new Date(d).toLocaleString('fr-CH',{dateStyle:'short',timeSty
 async function loadStorage(){
   const el=$('stor'), w=LS('wurl'); if(!w)return;
   try{
-    const j=await (await fetch(w+'/storage',{cache:'no-store'})).json();
+    lastStor=await (await fetch(w+'/storage',{cache:'no-store'})).json(); renderStorage();
+  }catch(e){el.innerHTML='<b>Stockage Cloudflare R2</b><div class="meta">Indisponible : '+e.message+'</div>'}
+}
+let lastStor=null;
+function renderStorage(){
+  const el=$('stor'); let j=lastStor; if(!j)return;
+  try{
     if(j&&j.busy){$('stor').innerHTML='<b>Stockage Cloudflare R2</b><div class="meta">⏳ R2 est occupé par l’indexation en cours. Le chiffre s’affichera quand elle ralentira.</div>';return}
     if(!j||j.error||!j.per) throw new Error((j&&j.error)||'réponse vide du Worker (limite Cloudflare ?)');
+    // En direct : on remplace la part mesurée des sources en cours d'indexation par ce qu'elles ont déjà écrit
+    let live=false; j={...j,by:{...j.by},per:{...j.per}};
+    for(const f of inst){const w=f.stat?.running&&f.stat.w; if(!w)continue; live=true;
+      const oldB=Math.max(0,(j.per[f.id]||0)-(f.size||0)), oldN=j.perN?.[f.id]||0;
+      const dB=Math.max(0,w.b-oldB), dN=Math.max(0,w.n-oldN);
+      j.total+=dB; j.by.index+=dB; j.count+=dN; j.per[f.id]=(j.per[f.id]||0)+dB; j.available=Math.max(0,j.free-j.total);}
+    j.live=live;
     const pct=x=>Math.min(100,x/j.free*100), C={gtfs:'#3b82f6',index:'#a855f7',config:'#22c55e',autre:'#94a3b8'}, L={gtfs:'Fichiers GTFS',index:'Index (horaires)',config:'Configuration',autre:'Autre'};
     const top=Object.entries(j.per||{}).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([id,b])=>{const f=inst.find(x=>x.id===id);return (f?f.name:id)+' : '+fmtMo(b)}).join(' · ');
     el.innerHTML=`<b>Stockage Cloudflare R2</b>
       <div style="font-size:15px;margin-top:4px">${fmtMo(j.total)||'0 Ko'} utilisés · <b>${fmtMo(j.available)}</b> disponibles sur ${fmtMo(j.free)} gratuits</div>
       <div class="sbar">${Object.keys(C).map(k=>j.by[k]?`<i style="width:${pct(j.by[k])}%;background:${C[k]}" title="${L[k]}"></i>`:'').join('')}</div>
-      <div class="meta">${Object.keys(C).filter(k=>j.by[k]).map(k=>`<span style="color:${C[k]}">●</span> ${L[k]} ${fmtMo(j.by[k])}`).join(' · ')} · ${j.count} objets${j.partial?" (au moins — trop de fichiers pour tout compter)":""}${j.stale?" · mesure du "+new Date(j.at).toLocaleTimeString("fr-CH",{hour:"2-digit",minute:"2-digit"})+" (R2 occupé)":""}</div>
+      <div class="meta">${Object.keys(C).filter(k=>j.by[k]).map(k=>`<span style="color:${C[k]}">●</span> ${L[k]} ${fmtMo(j.by[k])}`).join(' · ')} · ${j.count} objets${j.partial?" (au moins — trop de fichiers pour tout compter)":""}${j.live?" · 🔴 en direct":""}${j.stale&&!j.live?" · mesure du "+new Date(j.at).toLocaleTimeString("fr-CH",{hour:"2-digit",minute:"2-digit"})+" (R2 occupé)":""}</div>
       ${top?`<div class="meta" style="margin-top:4px">Plus gros : ${top}</div>`:''}
       <div class="meta" style="margin-top:4px">${j.total>j.free?'⚠️ Au-delà de 10 Go, Cloudflare facture environ 0,015 $ par Go et par mois.':'R2 n’a pas de limite stricte : au-delà des 10 Go gratuits, le stockage est facturé.'}</div>`;
   }catch(e){el.innerHTML='<b>Stockage Cloudflare R2</b><div class="meta">Indisponible : '+e.message+'</div>'}
@@ -884,7 +897,7 @@ async function loadInst(){
     let r; try{r=await fetch(w+'/feeds',{cache:'no-store'})}catch(e){throw new Error('le Worker ne répond pas (réseau ou limite Cloudflare dépassée). Réessaie dans un instant.')}
     const txt=await r.text(); let j;
     try{j=JSON.parse(txt);if(j.error&&!j.feeds)throw new Error(j.error)}catch(e){if(j?.error)throw e;throw new Error(/hello world/i.test(txt)?'le Worker n’est pas encore déployé (il répond « Hello world »)':'réponse inattendue du Worker')}
-    inst=j.feeds||[]; window.INDEXER=j.indexer||'worker';
+    inst=j.feeds||[]; window.INDEXER=j.indexer||'worker'; renderStorage();
     const lr=j.lastRun, wait=inst.filter(f=>f.kind==='static'&&(f.queued||!f.stat)).length, err=inst.filter(f=>/^erreur/.test(f.stat?.status||'')).length;
     $('iSum').textContent=inst.length+' source(s) installée(s) · '+(wait?wait+' en attente (≈ '+Math.max(1,Math.ceil(wait/10))+' min) · ':'')+(err?err+' en erreur · ':'')+'dernier traitement : '+fmtDate(lr?.at);
     renderInst();

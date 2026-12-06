@@ -107,7 +107,7 @@ const H = {
       try { const cached = await env.BUCKET.get('cfg/storage_cache'); c = cached ? await cached.json() : null; } catch (e) {}
       if (c && !url.searchParams.has('fresh') && Date.now() - c.at < 15 * 60e3) return json(c, 200, { 'Cache-Control': 'no-store' });
       try {
-      const by = { gtfs: 0, index: 0, config: 0, autre: 0 }, per = {};
+      const by = { gtfs: 0, index: 0, config: 0, autre: 0 }, per = {}, perN = {};
       let total = 0, count = 0, cursor, calls = 0, partial = false;
       do {
         let l;
@@ -118,12 +118,13 @@ const H = {
           const k = o.key, id = k.startsWith('gtfs/') ? k.slice(5).replace(/\.zip$/, '') : k.startsWith('idx/') ? k.split('/')[1] : null;
           by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('cfg/') ? 'config' : 'autre'] += o.size;
           if (id) per[id] = (per[id] || 0) + o.size;
+          if (k.startsWith('idx/')) perN[id] = (perN[id] || 0) + 1;
         }
         cursor = l.truncated ? l.cursor : null;
         if (cursor && calls >= 40) { partial = true; break; }
       } while (cursor);
       const FREE = 10 * 1e9; // offre gratuite R2 : 10 Go
-      const out = { total, count, by, per, partial, free: FREE, available: Math.max(0, FREE - total), at: Date.now() };
+      const out = { total, count, by, per, perN, partial, free: FREE, available: Math.max(0, FREE - total), at: Date.now() };
       await env.BUCKET.put('cfg/storage_cache', JSON.stringify(out)).catch(() => {});
       return json(out, 200, { 'Cache-Control': 'no-store' });
       } catch (e) {
