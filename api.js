@@ -46,9 +46,9 @@ async function infos(env) { return (await Promise.all((await config(env)).filter
 // Emplacement d'un fichier d'index : par empreinte de contenu (format 5) ou par dossier de version (formats 3-4)
 const fkey = (I, kind, name) => (I.h ? (I.h[kind]?.[name] ? `idx/${I.id}/o/${I.h[kind][name]}.json` : null) : `idx/${I.id}/${I.v}/${kind}/${name}.json`);
 // Plus de fichiers gardés en mémoire dans le téléphone que dans le Worker ; une seule requête par fichier même si plusieurs calculs le demandent
-const BIG = typeof window !== 'undefined' ? 2 : 1, inflight = new Map();
+const BIG = typeof window !== 'undefined' ? 0.6 : 1, inflight = new Map();
 // Dalles : mémoire limitée par la taille réelle des fichiers (une dalle de centre-ville peut peser plusieurs Mo)
-const TILE_BUDGET = typeof window !== 'undefined' ? 80e6 : 400e6, tileW = new Map(); let tileTotal = 0;
+const TILE_BUDGET = typeof window !== 'undefined' ? 20e6 : 400e6, tileW = new Map(); let tileTotal = 0;
 async function getJson(env, key, cache, max) {
   if (!key) return null;
   if (cache.has(key)) { const v = cache.get(key); cache.delete(key); cache.set(key, v); return v; }
@@ -395,7 +395,7 @@ async function plan(env, q) {
     }
     // Deux correspondances (ex. bus → train → bus) : seulement si rien n'a été trouvé avec une seule
     if (!res.itineraries.length && q.get('maxTransfers') !== '1') { // bus → train → bus : méthode rapide « rencontre au milieu », aussi pour les longs trajets
-      const MAXB = 80;
+      const MAXB = 50;
       // Heure limite d'arrivée à chaque arrêt proche d'un pôle pour attraper la dernière course
       const LA = new Map();
       for (const [nk, e] of near) for (const { hk, d } of e.list) for (const h of hubs.get(hk)) { const t = h.dep - Math.max(MIN_TR, walkSec(d) * 1000); if (t > (LA.get(nk) ?? 0)) LA.set(nk, t); }
@@ -416,7 +416,8 @@ async function plan(env, q) {
       for (const b of chosen) {
         const I = b.e.I, t = await trip(env, I, b.x.e[1]); if (!t) continue;
         const base = dayBase(I.tz, b.x.ymd), st = t.tr[4];
-        for (let p = 0; p < b.x.e[2]; p++) { const hk = I.id + '|' + st[p][0]; let a = hubs2.get(hk); if (!a) hubs2.set(hk, (a = [])); a.push({ b, p, dep: base + st[p][2] * 1000, s: t.B.s[st[p][0]] }); }
+        for (let p = 0; p < b.x.e[2]; p++) { const s0 = t.B.s[st[p][0]]; if (!s0 || km(from, { lat: s0[2], lon: s0[3] }) > 40) continue; // pôle à portée d'une course depuis le départ
+          const hk = I.id + '|' + st[p][0]; let a = hubs2.get(hk); if (!a) hubs2.set(hk, (a = [])); a.push({ b, p, dep: base + st[p][2] * 1000, s: t.B.s[st[p][0]] }); }
       }
       const near2 = new Map();
       for (const [hk, list] of hubs2) {
@@ -499,7 +500,7 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
   }
   for (let round = 0; round <= maxTransfers && marked.length && Date.now() - tStart < BUDGET; round++) {
     // les arrêts les plus prometteurs d'abord (heure d'arrivée + distance restante)
-    marked = [...new Set(marked)].filter((k) => lb(lab.get(k).s, lab.get(k).t) < bestT).sort((a, b) => lb(lab.get(a).s, lab.get(a).t) - lb(lab.get(b).s, lab.get(b).t)).slice(0, 250);
+    marked = [...new Set(marked)].filter((k) => lb(lab.get(k).s, lab.get(k).t) < bestT).sort((a, b) => lb(lab.get(a).s, lab.get(a).t) - lb(lab.get(b).s, lab.get(b).t)).slice(0, 150);
     const trips = new Map(), next = [];
     const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + 60 * 60e3); });
     for (const [mi, key] of marked.entries()) {
@@ -512,7 +513,7 @@ async function raptor(env, from, to, origins, dests, t0, maxTransfers = 8) {
         if (!cur || x.e[2] < cur.bp) trips.set(tk, { I: L.I, ti: x.e[1], ymd: x.ymd, bp: x.e[2], from: key });
       }
     }
-    const trList = [...trips.values()].slice(0, 400), loaded = await pmap(trList, (tr) => trip(env, tr.I, tr.ti).catch(() => null));
+    const trList = [...trips.values()].slice(0, 200), loaded = await pmap(trList, (tr) => trip(env, tr.I, tr.ti).catch(() => null));
     for (const [ti_, tr] of trList.entries()) {
       const t = loaded[ti_]; if (!t) continue;
       const base = dayBase(tr.I.tz, tr.ymd), st = t.tr[4];

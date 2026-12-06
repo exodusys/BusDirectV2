@@ -528,8 +528,13 @@ function localApi(){
 setInterval(()=>{ if(document.visibilityState==='visible'&&(document.body.classList.contains('list-page')||document.getElementById('mapView')?.classList.contains('open'))) localApi().then(r=>r.warm()).catch(()=>{}) },30000);
 window.fetch=async(u,o={})=>{
   if(typeof u==='string'&&u.startsWith(API+'/')){
-    try{ const url=new URL(u), run=await localApi(); return await run(url.pathname.replace(/^.*?\/api\//,'/api/'),url.searchParams) }
-    catch(e){ console.warn('Calcul local impossible, appel du Worker :',e); }
+    try{ const url=new URL(u), run=await localApi(), path=url.pathname.replace(/^.*?\/api\//,'/api/');
+      // Un seul calcul de trajet à la fois (sinon la mémoire du téléphone déborde et Safari ferme la page)
+      if(/\/plan$/.test(path)){ const prev=window.__planQ||Promise.resolve(); let done; window.__planQ=new Promise(r=>done=r); await prev.catch(()=>{}); try{ return await run(path,url.searchParams) } finally{ done() } }
+      return await run(path,url.searchParams) }
+    catch(e){ console.warn('Calcul local impossible :',e);
+      // Le Worker gratuit ne peut pas calculer les longs trajets (10 ms de calcul) : on affiche la vraie erreur plutôt que de l'appeler
+      if(/\/(plan|trip|stoptimes)\b/.test(u)) return new Response(JSON.stringify({error:'calcul dans le téléphone : '+(e&&e.message||e)}),{status:500,headers:{'Content-Type':'application/json'}}); }
     if(!o.signal&&window.AbortController){ const c=new AbortController(); const t=setTimeout(()=>c.abort(),15000); return f0(u,{...o,signal:c.signal}).finally(()=>clearTimeout(t)) }
   }
   return f0(u,o);
