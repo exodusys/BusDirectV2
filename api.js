@@ -6,7 +6,7 @@ import { tileKey } from './gtfs.js';
 import { decodeTripUpdates } from './rt.js';
 import { withAuth } from './auth.js';
 
-const mem = { shapes: new Map(), infos: new Map(), cfg: null, cfgAt: 0, tiles: new Map(), buckets: new Map(), months: new Map(), rt: new Map(), nb: new Map() };
+const mem = { geoSh: new Map(), shapes: new Map(), infos: new Map(), cfg: null, cfgAt: 0, tiles: new Map(), buckets: new Map(), months: new Map(), rt: new Map(), nb: new Map() };
 const lru = (m, k, v, max) => { m.delete(k); m.set(k, v); if (m.size > max) m.delete(m.keys().next().value); return v; };
 
 // ---------- Fuseaux horaires ----------
@@ -195,6 +195,23 @@ async function shapeSlice(env, I, sh, A, Bs, mids) {
   if (b <= a || da > TOL || db > TOL) return null; // arrêt trop loin du tracé : tracé douteux
   return [[A[3], A[2]], ...c.slice(a, b + 1), [Bs[3], Bs[2]]];
 }
+// Tracés « Adresses & lieux » (OSRM) : un par tronçon arrêt → arrêt suivant, mêmes clés que indexer/osrm.mjs
+const segKind = (t) => (t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'c' : t === 0 || t === 1 || t === 2 || t === 5 || t === 7 || t === 12 || (t >= 100 && t < 200) || (t >= 400 && t < 500) || (t >= 900 && t < 1000) || t === 1400 ? 'r' : null);
+const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
+async function geoShape(env, I, rtype, pts) {
+  const k = segKind(rtype), cc = String(I.country || '').toUpperCase(); if (!k || !cc || pts.length < 2) return null;
+  const out = [pts[0]]; let any = false;
+  for (let j = 0; j + 1 < pts.length; j++) {
+    const a = pts[j], b = pts[j + 1], h = fnv(k + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5));
+    const pk = `geo/${cc}/sh/${(h & 255).toString(16).padStart(2, '0')}.json`;
+    let pack = mem.geoSh.get(pk);
+    if (pack === undefined) { const p = (async () => { const o = await env.BUCKET.get(pk).catch(() => null); return o ? o.json().catch(() => null) : null; })(); mem.geoSh.set(pk, p); pack = p; }
+    pack = await pack; if (pack === null && j === 0) return null; // pas de tracés pour ce pays
+    const enc = pack && pack[h.toString(36)];
+    if (enc) { out.push(...decPoly5(enc).slice(1, -1), b); any = true; } else out.push(b);
+  }
+  return any ? out : null;
+}
 async function transitLeg(env, I, ti, ymd, i0, i1) {
   const { tr, B } = await trip(env, I, ti), st = tr[4], base = dayBase(I.tz, ymd);
   const live = applyRt(rtFor(await realtime(env, I.country), tr, st, base, B), st, base, B);
@@ -209,7 +226,7 @@ async function transitLeg(env, I, ti, ymd, i0, i1) {
     agencyName: I.agencies?.[r[5]] || Object.values(I.agencies || {})[0] || '', headsign: B.h[tr[3]] || S(st.length - 1)[1],
     tripId: `${I.id}|${ti}|${ymd}`,
     intermediateStops: st.slice(i0 + 1, i1).map((_, k) => P(i0 + 1 + k)),
-    legGeometry: { points: encPoly((await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]]))) || st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])), precision: 6 },
+    legGeometry: { points: encPoly((await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]]))) || (await geoShape(env, I, r[2], st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])).catch(() => null)) || st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])), precision: 6 },
     source: I.attribution || I.name,
   };
 }
@@ -367,7 +384,9 @@ async function planAt(env, q) {
   if (from.ref && ACTIVE && !ACTIVE.has(from.ref.I.id)) delete from.ref; // arrêt d'un horaire inactif : on prend l'arrêt équivalent de l'horaire actif
   if (to.ref && ACTIVE && !ACTIVE.has(to.ref.I.id)) delete to.ref;
   const radius = (p, maxS) => (p.ref ? 250 : Math.min(1000, (maxS * WALK) / 1.3));
-  const origins = await nearStops(env, from, radius(from, preMax), 12);
+  let origins = await nearStops(env, from, radius(from, preMax), 12);
+  // depuis une position : uniquement l'arrêt le plus proche (tous ses quais, même nom)
+  if (!from.ref && origins.length) { const nm = String(origins[0].s[1] || '').toLowerCase(); origins = origins.filter((o, i) => i === 0 || (String(o.s[1] || '').toLowerCase() === nm && o.d - origins[0].d < 300)); }
   if (from.ref && !origins.some((o) => refKey(o) === refKey(from.ref))) origins.unshift(from.ref);
   const dests = new Map();
   for (const d of await nearStops(env, to, postMax === 0 ? 30 : radius(to, postMax), 20)) dests.set(refKey(d), d);
@@ -651,7 +670,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     }
     marked = next;
   }
-  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'lite2';
+  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'near2';
   if (!best) return null;
   // Reconstitution du trajet
   const chain = []; for (let k = best.key; k; ) { const L = lab.get(k); chain.unshift({ key: k, L }); if (L.par.kind === 'start') break; k = L.par.from; }
@@ -727,7 +746,7 @@ async function mapTrips(env, q) {
         if (L[j].cancelled) continue;
         if (!(L[j].d <= t1 && L[j + 1].a >= now)) continue;
         const r = B.r[tr[1]] || ['', '', 3, '', '', ''], A = B.s[st[j][0]], Z = B.s[st[j + 1][0]];
-        const shp = await shapeSlice(env, I, tr[5], A, Z, []).catch(() => null);
+        const shp = (await shapeSlice(env, I, tr[5], A, Z, []).catch(() => null)) || (await geoShape(env, I, r[2], [[A[3], A[2]], [Z[3], Z[2]]]).catch(() => null));
         out.push({ trips: [{ tripId: `${I.id}|${d.e[1]}|${d.ymd}`, routeShortName: r[0] || r[1] }], routeShortName: r[0] || r[1], mode: modeOf(r[2]),
           routeColor: r[3] || undefined, realTime: live.rt,
           from: { name: A[1], lat: A[2], lon: A[3], stopId: sid(I, st[j][0], A[5]) }, to: { name: Z[1], lat: Z[2], lon: Z[3], stopId: sid(I, st[j + 1][0], Z[5]) },
