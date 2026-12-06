@@ -11,8 +11,8 @@ const CORS = {
   'Access-Control-Allow-Methods': 'GET,PUT,POST,PATCH,DELETE,OPTIONS',
   'Access-Control-Allow-Headers': 'Authorization,Content-Type',
 };
-const json = (d, s = 200) =>
-  new Response(JSON.stringify(d), { status: s, headers: { ...CORS, 'Content-Type': 'application/json' } });
+const json = (d, s = 200, h = {}) =>
+  new Response(JSON.stringify(d), { status: s, headers: { ...CORS, 'Content-Type': 'application/json', ...h } });
 // Jeton admin : secret ADMIN_TOKEN si défini, sinon le premier jeton envoyé est enregistré
 async function authed(req, env) {
   const h = req.headers.get('Authorization') || '';
@@ -96,6 +96,24 @@ const H = {
       const obj = await env.BUCKET.get('idx/' + id + '/search.json');
       if (!obj) return json({ error: 'introuvable' }, 404);
       return new Response(obj.body, { headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600', ETag: obj.httpEtag } });
+    }
+
+    // Fichiers d'index et copies GTFS-RT transmis tels quels (le calcul des trajets se fait dans le téléphone)
+    if (p.startsWith('/r2/')) {
+      const key = decodeURIComponent(p.slice(4));
+      if (!/^(idx\/[^/]+\/.+\.json|rt\/[^/]+\.pb)$/.test(key) || key.includes('..')) return json({ error: 'interdit' }, 403);
+      const obj = await env.BUCKET.get(key);
+      if (!obj) return json({ error: 'introuvable' }, 404);
+      const versioned = /^idx\/[^/]+\/[a-z0-9]+\/(t|b|c|sh)\//.test(key); // contenu jamais modifié (nouveau dossier à chaque indexation)
+      return new Response(obj.body, { headers: { ...CORS, 'Access-Control-Expose-Headers': 'X-At, ETag',
+        'Content-Type': key.endsWith('.pb') ? 'application/x-protobuf' : 'application/json', ETag: obj.httpEtag,
+        'Cache-Control': versioned ? 'public, max-age=604800, immutable' : key.startsWith('rt/') ? 'public, max-age=10' : 'public, max-age=60',
+        'X-At': obj.customMetadata?.at || '' } });
+    }
+    // Configuration publique des sources (sans clés API)
+    if (p === '/pubcfg') {
+      const cfg = (await getConfig(env)).map(({ auth, headers, ...f }) => f);
+      return json(cfg, 200, { 'Cache-Control': 'public, max-age=60' });
     }
 
     // GTFS statique depuis R2

@@ -480,7 +480,29 @@ function withFinalWalk(list,orig,stop,fw){
   });
 }
  
-(()=>{ const f0=window.fetch.bind(window); window.fetch=(u,o={})=>{ try{ if(typeof u==='string'&&u.startsWith(API)&&!o.signal&&window.AbortController){ const c=new AbortController(); const t=setTimeout(()=>c.abort(),15000); return f0(u,{...o,signal:c.signal}).finally(()=>clearTimeout(t)) } }catch(e){} return f0(u,o) } })();
+/* Calcul des trajets DANS LE TÉLÉPHONE : le Worker Cloudflare ne fait que transmettre les fichiers d'index depuis R2
+   (quelques fractions de milliseconde de calcul, bien en dessous des 10 ms du forfait gratuit).
+   Le même code que le Worker (api.js) tourne ici ; les fichiers sont gardés par le navigateur. */
+const f0=window.fetch.bind(window);
+let localApiP=null;
+function localApi(){
+  return localApiP||=import('./api.js').then(m=>{
+    const get=async(k)=>{ const r=await f0(CF_WORKER+'/r2/'+k.split('/').map(encodeURIComponent).join('/')); if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
+      return { json:()=>r.json(), text:()=>r.text(), arrayBuffer:()=>r.arrayBuffer(), body:r.body, httpEtag:r.headers.get('ETag'),
+        customMetadata:{ at:r.headers.get('X-At')||'' } } };
+    const env={ BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } },
+      CFG:{ get:async k=>{ if(k!=='feeds') return null; const r=await f0(CF_WORKER+'/pubcfg'); return r.ok?r.text():'[]' }, put:async()=>{} } };
+    return (path,q)=>m.handleApi(env,path,q);
+  }).catch(e=>{ localApiP=null; throw e });
+}
+window.fetch=async(u,o={})=>{
+  if(typeof u==='string'&&u.startsWith(API+'/')){
+    try{ const url=new URL(u), run=await localApi(); return await run(url.pathname.replace(/^.*?\/api\//,'/api/'),url.searchParams) }
+    catch(e){ console.warn('Calcul local impossible, appel du Worker :',e); }
+    if(!o.signal&&window.AbortController){ const c=new AbortController(); const t=setTimeout(()=>c.abort(),15000); return f0(u,{...o,signal:c.signal}).finally(()=>clearTimeout(t)) }
+  }
+  return f0(u,o);
+};
 async function nextDepartures(dest,from,onMore){
   const origDest=dest;
   dest=await nearestStop(dest);
@@ -807,7 +829,13 @@ async function loadJourneys(force){ lastListLoad=Date.now();
     if(!data.length){box.innerHTML='<div class="card glass empty">Aucun départ à proximité.</div>';return}
     setListTitle();
     renderJourneyList(); { const liveCandidates=lastJourneys.filter(it=>(it.legs||[]).some(l=>l.mode!=='WALK'&&l.tripId&&+new Date(l.startTime)<=Date.now()+30*60000&&+new Date(l.endTime)>Date.now()-30*60000)).slice(0,5); Promise.all(liveCandidates.map(liveRefreshIt)).then(r=>{ if(r.some(Boolean)&&gen===jGen) renderJourneyList() }) }    
-  }catch(e){ if(gen===jGen&&(first||!lastJourneys.length)) box.innerHTML='<div class="card glass empty">Le serveur d’horaires BusDirect (Cloudflare) ne répond pas. Vérifie que des sources sont installées et indexées, puis appuie sur Maintenant pour réessayer.'+(window.planErr?'<div style="font-size:12px;opacity:.7;margin-top:8px">Détail : '+esc(window.planErr)+'</div>':'')+'</div>'; }
+  }catch(e){
+    // Diagnostic : le Worker répond-il encore ? (« Load failed » sans détail = Cloudflare a coupé la requête, souvent la limite CPU)
+    if(/connexion impossible/.test(window.planErr||'')){ try{ const ctl=new AbortController(); setTimeout(()=>ctl.abort(),6000);
+      const r=await fetch(CF_WORKER+'/search',{signal:ctl.signal,cache:'no-store'});
+      window.planErr+=r.ok?' — le Worker répond, mais le calcul du trajet a été coupé par Cloudflare : limite de calcul (10 ms CPU) du forfait gratuit dépassée':' — le Worker répond avec une erreur '+r.status;
+    }catch(e2){ window.planErr+=' — le Worker ne répond plus du tout : vérifie le dernier déploiement dans Cloudflare (Workers → busdirectv2 → Deployments)' } }
+    if(gen===jGen&&(first||!lastJourneys.length)) box.innerHTML='<div class="card glass empty">Le serveur d’horaires BusDirect (Cloudflare) ne répond pas. Vérifie que des sources sont installées et indexées, puis appuie sur Maintenant pour réessayer.'+(window.planErr?'<div style="font-size:12px;opacity:.7;margin-top:8px">Détail : '+esc(window.planErr)+'</div>':'')+'</div>'; }
   finally{ if(gen===jGen){ loading=false; $('#jrHead').classList.remove('busy'); if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>' } }
 }
 let shown=5;
