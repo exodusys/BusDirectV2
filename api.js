@@ -367,6 +367,47 @@ async function tripEp(env, q) {
   return json({ duration: leg.duration, startTime: leg.startTime, endTime: leg.endTime, transfers: 0, legs: [leg] });
 }
 
+// Véhicules en circulation dans une zone : position déduite des horaires en temps réel (GTFS-RT TripUpdates)
+async function mapTrips(env, q) {
+  const [a, b] = [q.get('min'), q.get('max')].map((s) => String(s || '').split(',').map(Number));
+  const la0 = Math.min(a[0], b[0]), la1 = Math.max(a[0], b[0]), lo0 = Math.min(a[1], b[1]), lo1 = Math.max(a[1], b[1]);
+  const now = +new Date(q.get('startTime') || Date.now()), t1 = +new Date(q.get('endTime') || now + 60e3);
+  const out = [], seen = new Set();
+  for (const I of await infos(env)) {
+    const g = I.grid || 10, keys = [];
+    for (let x = Math.floor(la0 * g); x <= Math.floor(la1 * g); x++) for (let y = Math.floor(lo0 * g); y <= Math.floor(lo1 * g); y++) { const k = x + '_' + y; if (I.tileSet.has(k)) keys.push(k); }
+    const cands = [];
+    for (const k of keys.slice(0, 12)) {
+      const T = await tile(env, I, k); if (!T) continue;
+      for (const [gi, st] of Object.entries(T.s)) {
+        if (st[2] < la0 || st[2] > la1 || st[3] < lo0 || st[3] > lo1) continue;
+        // courses passées à cet arrêt depuis 40 min (elles peuvent être en retard) ou qui y arrivent bientôt
+        for (const d of await departures(env, { I, g: +gi, k }, now - 40 * 60e3, t1 + 10 * 60e3, true)) {
+          const key = I.id + '|' + d.e[1] + '|' + d.ymd; if (seen.has(key)) continue; seen.add(key); cands.push(d);
+        }
+      }
+    }
+    const rt = await realtime(env, I.country);
+    for (const d of cands.slice(0, 80)) {
+      const { tr, B } = await trip(env, I, d.e[1]), st = tr[4], base = dayBase(I.tz, d.ymd);
+      const live = applyRt(rt[tr[0]], st, base, B), L = live.stops;
+      for (let j = 0; j + 1 < st.length; j++) {
+        if (L[j].cancelled) continue;
+        if (!(L[j].d <= t1 && L[j + 1].a >= now)) continue;
+        const r = B.r[tr[1]] || ['', '', 3, '', '', ''], A = B.s[st[j][0]], Z = B.s[st[j + 1][0]];
+        const shp = await shapeSlice(env, I, tr[5], A, Z, []).catch(() => null);
+        out.push({ trips: [{ tripId: `${I.id}|${d.e[1]}|${d.ymd}`, routeShortName: r[0] || r[1] }], routeShortName: r[0] || r[1], mode: modeOf(r[2]),
+          routeColor: r[3] || undefined, realTime: live.rt,
+          from: { name: A[1], lat: A[2], lon: A[3], stopId: sid(I, st[j][0], A[5]) }, to: { name: Z[1], lat: Z[2], lon: Z[3], stopId: sid(I, st[j + 1][0], Z[5]) },
+          departure: iso(L[j].d), arrival: iso(L[j + 1].a), scheduledDeparture: iso(base + st[j][2] * 1000), scheduledArrival: iso(base + st[j + 1][1] * 1000),
+          polyline: encPoly(shp || [[A[3], A[2]], [Z[3], Z[2]]]) });
+        break;
+      }
+      if (out.length >= 150) break;
+    }
+  }
+  return json(out);
+}
 async function mapStops(env, q) {
   const [a, b] = [q.get('min'), q.get('max')].map((s) => String(s || '').split(',').map(Number));
   const la0 = Math.min(a[0], b[0]), la1 = Math.max(a[0], b[0]), lo0 = Math.min(a[1], b[1]), lo1 = Math.max(a[1], b[1]), out = [];
@@ -395,7 +436,7 @@ export async function handleApi(env, path, q) {
     case 'stoptimes': return stoptimes(env, q);
     case 'trip': return tripEp(env, q);
     case 'map/stops': return mapStops(env, q);
-    case 'map/trips': return json([]);
+    case 'map/trips': return mapTrips(env, q);
     case 'geocode': return q.get('place') ? reverse(env, q) : json([]);
     case 'reverse-geocode': return reverse(env, q);
     default: return json({ error: 'inconnu' }, 404);

@@ -2,17 +2,20 @@
 
 function reader(buf) {
   let p = 0;
+  // Entiers lus en Number (rapide) ; BigInt seulement pour les valeurs négatives sur 10 octets (avance)
   const varint = () => {
-    let r = 0n, s = 0n, b;
-    do { b = buf[p++]; r |= BigInt(b & 0x7f) << s; s += 7n; } while (b & 0x80);
+    let r = 0, m = 1, b;
+    do { b = buf[p++]; r += (b & 0x7f) * m; m *= 128; } while (b & 0x80);
     return r;
   };
   return {
     end: () => p >= buf.length,
-    tag: () => { const t = Number(varint()); return [t >> 3, t & 7]; },
-    int: () => { let v = varint(); if (v >= 1n << 63n) v -= 1n << 64n; return Number(v); },
-    bytes: () => { const l = Number(varint()); const s = buf.subarray(p, p + l); p += l; return s; },
-    skip: (w) => { if (w === 0) varint(); else if (w === 1) p += 8; else if (w === 2) { const l = Number(varint()); p += l; } else if (w === 5) p += 4; },
+    tag: () => { const t = varint(); return [t >>> 3, t & 7]; },
+    int: () => { const p0 = p, v = varint(); if (v < 2 ** 53) return v;
+      p = p0; let r = 0n, sh = 0n, b; do { b = buf[p++]; r |= BigInt(b & 0x7f) << sh; sh += 7n; } while (b & 0x80);
+      if (r >= 1n << 63n) r -= 1n << 64n; return Number(r); }, // avance / retard négatif (int64)
+    bytes: () => { const l = varint(); const s = buf.subarray(p, p + l); p += l; return s; },
+    skip: (w) => { if (w === 0) varint(); else if (w === 1) p += 8; else if (w === 2) { const l = varint(); p += l; } else if (w === 5) p += 4; },
   };
 }
 const td = new TextDecoder();
