@@ -37,7 +37,7 @@ async function meta(env, id) {
   M.id = id; M.sMap = {}; M.stops.forEach((s, i) => (M.sMap[s[0]] = i));
   M.cdS = {}; for (const [k, v] of Object.entries(M.cd)) M.cdS[k] = [new Set(v[0]), new Set(v[1])];
   M.tileSet = new Set(M.tiles);
-  M.byTile = {}; M.stops.forEach((s, i) => (M.byTile[tileKey(s[2], s[3])] ||= []).push(i));
+  M.byTile = {}; M.grid ||= 20; M.stops.forEach((s, i) => (M.byTile[tileKey(s[2], s[3], M.grid)] ||= []).push(i));
   mem.metas.set(id, { at: Date.now(), M });
   return M;
 }
@@ -165,9 +165,9 @@ const nbCache = new Map();
 async function neighbors(env, M, i) {
   const ck = M.id + M.v + '|' + i;
   if (nbCache.has(ck)) return nbCache.get(ck);
-  const s = M.stops[i], p = { lat: s[2], lon: s[3] }, k = tileKey(s[2], s[3]), out = [];
+  const s = M.stops[i], p = { lat: s[2], lon: s[3] }, out = [];
   for (const N of await allMetas(env))
-    for (const j of N.byTile[k] || []) {
+    for (const j of N.byTile[tileKey(s[2], s[3], N.grid)] || []) {
       const d = km(p, { lat: N.stops[j][2], lon: N.stops[j][3] }) * 1000;
       if (d <= 200) out.push({ N, j, d });
     }
@@ -176,7 +176,7 @@ async function neighbors(env, M, i) {
 
 // Départs depuis un arrêt entre t0 et t1
 async function departures(env, M, i, t0, t1, withLast = false) {
-  const s = M.stops[i], list = (await tile(env, M, tileKey(s[2], s[3])))[i] || [], out = [];
+  const s = M.stops[i], list = (await tile(env, M, tileKey(s[2], s[3], M.grid)))[i] || [], out = [];
   const y = localYmd(M.tz, t0);
   for (const ymd of [addDays(y, -1), y, addDays(y, 1)]) {
     const base = dayBase(M.tz, ymd);

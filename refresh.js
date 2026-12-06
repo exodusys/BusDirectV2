@@ -16,17 +16,22 @@ export async function getConfig(env) {
 // Télécharge un GTFS statique seulement s'il a changé (ETag / Last-Modified)
 // État de toutes les sources dans un seul fichier (lecture rapide de /feeds)
 export async function getStatus(env) { return JSON.parse((await env.CFG.get('status')) || '{}'); }
+// Verrou en mémoire : les écritures du fichier d'état ne se marchent pas dessus quand plusieurs sources tournent en parallèle
+let chain = Promise.resolve();
+const locked = (fn) => { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };
 export async function setStatus(env, id, val) {
-  const st = await getStatus(env);
-  if (val === null) delete st[id]; else st[id] = val;
-  await env.CFG.put('status', JSON.stringify(st));
+  return locked(async () => {
+    const st = await getStatus(env);
+    if (val === null) delete st[id]; else st[id] = val;
+    await env.CFG.put('status', JSON.stringify(st));
+  });
 }
 // Suppression : la source quitte la configuration, ses fichiers R2 partent à la corbeille
 export async function deleteFeeds(env, ids) {
   ids = new Set(ids);
   const cfg = await getConfig(env);
   await env.CFG.put('feeds', JSON.stringify(cfg.filter((f) => !ids.has(f.id))));
-  const st = await getStatus(env); ids.forEach((id) => delete st[id]); await env.CFG.put('status', JSON.stringify(st));
+  await locked(async () => { const st = await getStatus(env); ids.forEach((id) => delete st[id]); await env.CFG.put('status', JSON.stringify(st)); });
   const pend = JSON.parse((await env.CFG.get('pending')) || '[]').filter((id) => !ids.has(id));
   await env.CFG.put('pending', JSON.stringify(pend));
   const keys = [...ids].flatMap((id) => ['gtfs/' + id + '.zip', 'cfg/meta:' + id, 'idx/' + id + '/meta.json']);
@@ -52,9 +57,11 @@ export async function refreshOne(env, f, force = false) {
 // Progression visible dans « Installées » pendant le traitement
 const progressOf = (env, f) => async (pct, step) => {
   if (!(await stillInstalled(env, f.id))) throw new Cancelled('source supprimée'); // arrêt immédiat
-  const st = await getStatus(env), cur = st[f.id] || {};
-  st[f.id] = { ...cur, running: true, pct, step, at: cur.at || new Date().toISOString(), startedAt: pct <= 5 || !cur.running ? new Date().toISOString() : cur.startedAt, beat: new Date().toISOString(), by: env.INDEXER_RUN || 'worker' };
-  await env.CFG.put('status', JSON.stringify(st));
+  await locked(async () => {
+    const st = await getStatus(env), cur = st[f.id] || {};
+    st[f.id] = { ...cur, running: true, pct, step, at: cur.at || new Date().toISOString(), startedAt: pct <= 5 || !cur.running ? new Date().toISOString() : cur.startedAt, beat: new Date().toISOString(), by: env.INDEXER_RUN || 'worker' };
+    await env.CFG.put('status', JSON.stringify(st));
+  });
 };
 async function refreshInner(env, f, force) {
   const prog = progressOf(env, f);
@@ -122,12 +129,16 @@ export async function runBatch(env, opt = {}) {
     ...feeds.filter((f) => st[f.id]?.running && now - +new Date(st[f.id].beat || st[f.id].startedAt) > 10 * 60e3).map((f) => f.id), // interrompues (plus de nouvelles depuis 10 min)
     ...feeds.filter((f) => st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
   const lot = todo.slice(0, BATCH), res = [];
-  const done = [];
-  for (const id of lot) {
-    if (Date.now() - t0 > MAX_MS) break; // le reste passera à la minute suivante
-    if (+((await env.CFG.get('stop')) || 0) > t0) break; // arrêt demandé depuis sources.html
-    res.push(await refreshOne(env, byId.get(id), pending.includes(id))); done.push(id);
-  }
+  const done = [], PAR = opt.parallel || 1; let next = 0; // plusieurs sources à la fois sur GitHub
+  const lane = async () => {
+    while (next < lot.length) {
+      if (Date.now() - t0 > MAX_MS) return; // le reste passera au prochain passage
+      if (+((await env.CFG.get('stop')) || 0) > t0) return; // arrêt demandé depuis sources.html
+      const id = lot[next++];
+      res.push(await refreshOne(env, byId.get(id), pending.includes(id))); done.push(id);
+    }
+  };
+  await Promise.all([...Array(Math.min(PAR, lot.length || 1))].map(lane));
   const left = JSON.parse((await env.CFG.get('pending')) || '[]').filter((id) => !done.includes(id));
   await env.CFG.put('lock', '0');
   await env.CFG.put('pending', JSON.stringify(left));

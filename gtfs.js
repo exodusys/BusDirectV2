@@ -86,7 +86,9 @@ async function rows(stream, cb) {
 }
 
 const hms = (s) => { const p = (s || '').trim().split(':'); return p.length < 3 ? -1 : +p[0] * 3600 + +p[1] * 60 + +p[2]; };
-export const tileKey = (lat, lon) => Math.floor(lat * 20) + '_' + Math.floor(lon * 20);
+// grid = nombre de dalles par degré (20 dans les anciens index, 10 maintenant : 4× moins de fichiers)
+export const GRID = 10;
+export const tileKey = (lat, lon, grid = 20) => Math.floor(lat * grid) + '_' + Math.floor(lon * grid);
 export const BUCKET_SIZE = 2048;
 
 export async function buildIndex(B, f, progress = async () => {}) {
@@ -147,7 +149,7 @@ export async function buildIndex(B, f, progress = async () => {}) {
       i = j;
     }
     for (let p = 0; p < st.length; p++) { // dernier arrêt inclus (marqué), utile pour les arrivées
-      const s = stops[st[p][0]], k = tileKey(s[2], s[3]), last = p === st.length - 1;
+      const s = stops[st[p][0]], k = tileKey(s[2], s[3], GRID), last = p === st.length - 1;
       ((tiles[k] ||= {})[st[p][0]] ||= []).push([last ? st[p][1] : st[p][2], ti, p, t[2], t[1], t[3], last ? 1 : 0]);
     }
   });
@@ -157,7 +159,7 @@ export async function buildIndex(B, f, progress = async () => {}) {
   const jobs = [];
   for (const [k, t] of Object.entries(tiles)) jobs.push(() => { for (const arr of Object.values(t)) arr.sort((x, y) => x[0] - y[0]); return B.put(pre + 't/' + k + '.json', JSON.stringify(t)); });
   for (let b = 0; b * BUCKET_SIZE < trips.length; b++) jobs.push(() => B.put(pre + 'b/' + b + '.json', JSON.stringify(trips.slice(b * BUCKET_SIZE, (b + 1) * BUCKET_SIZE))));
-  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? 16 : 4; // 16 envois simultanés sur GitHub
+  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? 32 : 4; // 32 envois simultanés sur GitHub
   let n = 0, next = 0, stop = false, reporting = false, lastAt = Date.now();
   // Progression signalée par les envois eux-mêmes (toutes les 3 s au plus) ; une erreur ou une annulation arrête tout
   const worker = async () => {
@@ -173,7 +175,7 @@ export async function buildIndex(B, f, progress = async () => {}) {
   const results = await Promise.allSettled([...Array(Math.min(PAR, total || 1))].map(worker));
   const failed = results.find((x) => x.status === 'rejected');
   if (failed) throw failed.reason;
-  const meta = { fmt: 2, v, tz, country: f.country, agencies, routes, routeIds, cal, cd, svcs, heads, stops, tiles: Object.keys(tiles), trips: trips.length,
+  const meta = { fmt: 2, grid: GRID, v, tz, country: f.country, agencies, routes, routeIds, cal, cd, svcs, heads, stops, tiles: Object.keys(tiles), trips: trips.length,
     name: f.name, license: f.license, attribution: f.attribution, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
   const old = await B.get(`idx/${f.id}/meta.json`);
