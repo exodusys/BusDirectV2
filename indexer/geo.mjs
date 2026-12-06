@@ -32,11 +32,15 @@ function lv95(E, N) {
   return [(la * 100) / 36, (lo * 100) / 36];
 }
 
+// Progression du pays en cours (0-100), envoyée à sources.html toutes les 5 s au plus
+let PROG = () => {};
 async function download(url, file) {
   if (existsSync(file)) rmSync(file);
   const r = await fetch(url, { headers: { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' } });
   if (!r.ok) throw new Error(url + ' : HTTP ' + r.status);
-  await pipeline(Readable.fromWeb(r.body), createWriteStream(file));
+  const total = +r.headers.get('content-length') || 0, base = PROG.base ?? 0, span = PROG.span ?? 30; let got = 0;
+  const counter = new TransformStream({ transform(chunk, ctl) { got += chunk.length; if (total) PROG(base + (got / total) * span, `téléchargement ${Math.round(got / 1e6)} / ${Math.round(total / 1e6)} Mo`); ctl.enqueue(chunk); } });
+  await pipeline(Readable.fromWeb(r.body.pipeThrough(counter)), createWriteStream(file));
   console.log(`↓ ${url} (${Math.round(statSync(file).size / 1e6)} Mo)`);
 }
 const lines = (cmd, args) => { const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'inherit'] }); return createInterface({ input: p.stdout, crlfDelay: Infinity }); };
@@ -59,7 +63,8 @@ function addPlace(cc, name, detail, la, lo, w, kind = 'p') {
 }
 
 async function swisstopo(cc, url) {
-  const f = `/tmp/geo-${cc}.zip`; await download(url, f);
+  const f = `/tmp/geo-${cc}.zip`; PROG.base = 0; PROG.span = 15; await download(url, f);
+  PROG(15, 'lecture des adresses officielles');
   let head = null, n = 0; const loc = new Map();
   for await (const line of lines('unzip', ['-p', f])) {
     const c = line.split(';');
@@ -85,13 +90,16 @@ async function osm(cc, withAddr) {
   if (TYPES.has('poi')) filters.push('nwr/amenity', 'nwr/tourism', 'nwr/shop', 'nwr/leisure=park,stadium,sports_centre,swimming_pool', 'nwr/aeroway=aerodrome,terminal', 'nwr/building=train_station,hospital,university,school', 'nwr/historic', 'nwr/office');
   if (withAddr && TYPES.has('addr')) filters.push('nwr/addr:housenumber');
   if (!filters.length) return;
-  await pbf(cc, f);
+  PROG.base = 20; PROG.span = 30; await pbf(cc, f);
+  PROG(52, 'filtrage OpenStreetMap');
   execFileSync('osmium', ['tags-filter', f, ...filters, '-o', g, '--overwrite'], { stdio: 'inherit' });
-  let na = 0, np = 0;
+  PROG(62, 'lecture des lieux, POI et arrêts');
+  let na = 0, np = 0, nr = 0;
   for await (let line of lines('osmium', ['export', g, '-f', 'geojsonseq', '-i', 'sparse_file_array,/tmp/geo-nodes', '--overwrite', '-x', 'print_record_separator=false'])) {
     if (line.charCodeAt(0) === 30) line = line.slice(1);
     if (!line) continue;
     let ft; try { ft = JSON.parse(line); } catch { continue; }
+    if (++nr % 50000 === 0) PROG(Math.min(84, 62 + Math.log10(nr) * 3), `lecture OpenStreetMap (${nr.toLocaleString('fr-CH')} éléments)`);
     const t = ft.properties || {}, c = centroid(ft.geometry); if (!c) continue;
     const [lo, la] = c;
     if (withAddr && TYPES.has('addr') && t['addr:housenumber'] && (t['addr:street'] || t['addr:place'])) {
@@ -110,7 +118,8 @@ async function osm(cc, withAddr) {
 // Couleurs des lignes : relations OSM type=route (ref, réseau, exploitant, couleur) — lues en OPL, sans géométrie
 async function osmColors(cc) {
   const f = `/tmp/geo-${cc}.osm.pbf`, g = `/tmp/geo-${cc}-r.osm.pbf`;
-  await pbf(cc, f);
+  PROG.base = 20; PROG.span = 30; await pbf(cc, f);
+  PROG(85, 'couleurs des lignes');
   execFileSync('osmium', ['tags-filter', f, 'r/route=bus,trolleybus,tram,subway,train,light_rail,monorail,ferry,funicular,aerialway', '-R', '-o', g, '--overwrite'], { stdio: 'inherit' });
   const dec = (v) => v.replace(/%([0-9a-f]+)%/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
   const seen = new Map();
@@ -157,6 +166,7 @@ async function writeCountry(B, cc) {
       man[k] = h; bytes += body.length;
       if (used.has(key)) continue; used.add(key);
       if (!have.has(key)) { await B.put(key, body); written++; }
+      if (i % 200 === 0) PROG(90 + (i / jobs.length) * 9, `écriture ${i} / ${jobs.length} fichiers`);
     }
   }));
   await B.put(`geo/${cc}/manifest.json`, JSON.stringify({ at: new Date().toISOString(), shards: man }));
@@ -188,12 +198,15 @@ export async function main(B) {
   const idxObj = await B.get('geo/index.json'), index = idxObj ? await idxObj.json() : { countries: {} };
   const st = { running: true, startedAt: new Date().toISOString(), countries: list, done: [], errors: {} };
   const status = async (step, cc) => { st.step = step; st.current = cc || null; st.beat = new Date().toISOString(); await env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); };
+  let lastP = 0;
+  PROG = (pct, what) => { st.cpct = Math.round(pct); st.cstep = what; if (Date.now() - lastP > 5000) { lastP = Date.now(); st.beat = new Date().toISOString(); env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); } };
   // Pays décochés : retirés de R2
   for (const cc of Object.keys(index.countries)) if (!wanted.includes(cc)) { await status(`${cc} : suppression`, cc); await removeCountry(B, cc); delete index.countries[cc]; }
   console.log('Pays à préparer : ' + (list.join(', ') || 'aucun'));
   for (const cc of list) {
     if (JSON.parse((await env.CFG.get('geo_stop')) || 'false')) { await status('arrêté'); break; }
-    await status(`${cc} : téléchargement et lecture (${st.done.length + 1}/${list.length})`, cc);
+    st.cpct = 0; st.cstep = 'démarrage';
+    await status(`${cc} : préparation (${st.done.length + 1}/${list.length})`, cc);
     TYPES = new Set((cfg.types && cfg.types[cc]) || GEO_DEFAULT);
     try {
       if (cc === 'CH' || cc === 'LI') { if (TYPES.has('addr')) await swisstopo(cc, cc === 'CH' ? SWISSTOPO_CSV : SWISSTOPO_LI); await osm(cc, false); }
@@ -201,10 +214,10 @@ export async function main(B) {
       let colors = 0;
       if (TYPES.has('colors')) colors = await osmColors(cc); else await B.delete([`geo/${cc}/colors.json`]).catch(() => {});
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
-      await status(`${cc} : écriture des fichiers de recherche`, cc);
+      PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
       index.countries[cc] = { ...(await writeCountry(B, cc)), colors, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
       await B.put('geo/index.json', JSON.stringify(index));
-      st.done.push(cc);
+      st.done.push(cc); st.cpct = 100;
     } catch (e) { console.error(`${cc} : ${e.message}`); st.errors[cc] = e.message; streets.clear(); places.clear(); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); }
   }
   await B.put('geo/index.json', JSON.stringify(index));
