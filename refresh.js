@@ -21,14 +21,37 @@ export async function setStatus(env, id, val) {
   if (val === null) delete st[id]; else st[id] = val;
   await env.CFG.put('status', JSON.stringify(st));
 }
+// Suppression : la source quitte la configuration, ses fichiers R2 partent à la corbeille
+export async function deleteFeeds(env, ids) {
+  ids = new Set(ids);
+  const cfg = await getConfig(env);
+  await env.CFG.put('feeds', JSON.stringify(cfg.filter((f) => !ids.has(f.id))));
+  const st = await getStatus(env); ids.forEach((id) => delete st[id]); await env.CFG.put('status', JSON.stringify(st));
+  const pend = JSON.parse((await env.CFG.get('pending')) || '[]').filter((id) => !ids.has(id));
+  await env.CFG.put('pending', JSON.stringify(pend));
+  const keys = [...ids].flatMap((id) => ['gtfs/' + id + '.zip', 'cfg/meta:' + id, 'idx/' + id + '/meta.json']);
+  for (let i = 0; i < keys.length; i += 1000) await env.BUCKET.delete(keys.slice(i, i + 1000));
+  const trash = JSON.parse((await env.CFG.get('trash')) || '[]');
+  await env.CFG.put('trash', JSON.stringify([...new Set([...trash, ...ids])]));
+  return ids.size;
+}
+const stillInstalled = async (env, id) => (await getConfig(env)).some((f) => f.id === id);
+class Cancelled extends Error {}
+
 export async function refreshOne(env, f, force = false) {
-  const res = await refreshInner(env, f, force).catch((e) => ({ id: f.id, status: 'erreur ' + e.message }));
+  const res = await refreshInner(env, f, force).catch((e) => ({ id: f.id, status: e instanceof Cancelled ? 'annulée' : 'erreur ' + e.message, cancelled: e instanceof Cancelled }));
+  // Supprimée pendant le traitement : on efface tout ce qui a été écrit
+  if (res.cancelled || !(await stillInstalled(env, f.id))) {
+    await deleteFeeds(env, [f.id]); await emptyTrash(env, 2000);
+    return { id: f.id, status: 'annulée (source supprimée)' };
+  }
   const m = JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}');
   await setStatus(env, f.id, { ...res, at: new Date().toISOString(), updated: m.updated || null, running: false, pct: 100 });
   return res;
 }
 // Progression visible dans « Installées » pendant le traitement
 const progressOf = (env, f) => async (pct, step) => {
+  if (!(await stillInstalled(env, f.id))) throw new Cancelled('source supprimée'); // arrêt immédiat
   const st = await getStatus(env), cur = st[f.id] || {};
   st[f.id] = { ...cur, running: true, pct, step, at: cur.at || new Date().toISOString(), startedAt: pct <= 5 || !cur.running ? new Date().toISOString() : cur.startedAt };
   await env.CFG.put('status', JSON.stringify(st));

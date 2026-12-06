@@ -1,6 +1,6 @@
 import { handleApi } from './api.js';
 import { withAuth } from './auth.js';
-import { withCfg, getConfig, getStatus, setStatus, refreshOne, runBatch, emptyTrash, queue } from './refresh.js';
+import { withCfg, getConfig, getStatus, setStatus, refreshOne, runBatch, emptyTrash, queue, deleteFeeds } from './refresh.js';
 
 // Cloudflare Worker : stocke les GTFS sélectionnés dans R2 et les met à jour par cron.
 // Binding : R2 "BUCKET" (config, GTFS, index). Secret ADMIN_TOKEN facultatif.
@@ -247,29 +247,17 @@ const H = {
     // Suppression groupée (ex. tout un pays) : retrait immédiat, nettoyage des index par le cron
     if (p === '/feeds/delete' && req.method === 'POST') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
-      const ids = new Set((await req.json()).ids || []);
-      if (!ids.size) return json({ error: 'aucune source' }, 400);
-      const cfg = await getConfig(env);
-      await env.CFG.put('feeds', JSON.stringify(cfg.filter((f) => !ids.has(f.id))));
-      const st = await getStatus(env); ids.forEach((id) => delete st[id]); await env.CFG.put('status', JSON.stringify(st));
-      const keys = [...ids].flatMap((id) => ['gtfs/' + id + '.zip', 'cfg/meta:' + id, 'idx/' + id + '/meta.json']);
-      for (let i = 0; i < keys.length; i += 1000) await env.BUCKET.delete(keys.slice(i, i + 1000));
-      const trash = JSON.parse((await env.CFG.get('trash')) || '[]');
-      await env.CFG.put('trash', JSON.stringify([...new Set([...trash, ...ids])]));
-      ctx.waitUntil(emptyTrash(env));
-      return json({ ok: true, removed: ids.size });
+      const ids = (await req.json()).ids || [];
+      if (!ids.length) return json({ error: 'aucune source' }, 400);
+      const n = await deleteFeeds(env, ids); ctx.waitUntil(emptyTrash(env));
+      return json({ ok: true, removed: n });
     }
     // Suppression d'une source et de tous ses fichiers
     if (p.startsWith('/feeds/') && req.method === 'DELETE') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
-      const id = decodeURIComponent(p.slice(7)), cfg = await getConfig(env);
-      await env.CFG.put('feeds', JSON.stringify(cfg.filter((f) => f.id !== id)));
-      const keys = ['gtfs/' + id + '.zip', 'cfg/meta:' + id];
-      await setStatus(env, id, null);
-      let cursor;
-      do { const l = await env.BUCKET.list({ prefix: `idx/${id}/`, cursor }); keys.push(...l.objects.map((o) => o.key)); cursor = l.truncated ? l.cursor : null; } while (cursor);
-      for (let i = 0; i < keys.length; i += 1000) await env.BUCKET.delete(keys.slice(i, i + 1000));
-      return json({ ok: true, removed: keys.length });
+      const id = decodeURIComponent(p.slice(7));
+      await deleteFeeds(env, [id]); ctx.waitUntil(emptyTrash(env));
+      return json({ ok: true, removed: 1, message: 'Source supprimée : traitement en cours arrêté, fichiers R2 effacés' });
     }
     if (p === '/refresh' && req.method === 'POST') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);

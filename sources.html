@@ -867,7 +867,7 @@ async function act(a,f){
   try{
     if(a==='dl'){window.open(w+'/gtfs/'+enc+'.zip','_blank');return}
     if(a==='rm'){
-      if(!confirm('Supprimer « '+f.name+' » de Cloudflare ? Le fichier et son index seront effacés.'))return;
+      if(!confirm('Supprimer « '+f.name+' » ?\nSon téléchargement ou son indexation s’arrête et tous ses fichiers sont effacés de R2.'))return;
       const r=await fetch(w+'/feeds/'+enc,{method:'DELETE',headers:auth()});log(r.ok?'Supprimé : '+f.name:'Erreur '+r.status+' (jeton ?)');
     }
     if(a==='up'){
