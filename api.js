@@ -232,6 +232,16 @@ async function geoShape(env, I, rtype, pts) {
     if (cut >= 0) res.length = cut + 1; else res.push(p); }
   return res.length > 1 ? res : null;
 }
+// Tracé d'une étape déjà affichée (la carte le redemande si la liste a été calculée avant que les tracés soient prêts)
+async function legShapeEp(env, q) {
+  const [id, ti] = String(q.get('trip') || '').split('|'), I = (await infos(env)).find((x) => x.id === id); if (!I) return json({});
+  const { tr, B } = await trip(env, I, +ti), st = tr[4], r = B.r[tr[1]] || ['', '', 3];
+  const near = (la, lo, from) => { let bi = -1, bd = Infinity; for (let j = from; j < st.length; j++) { const s = B.s[st[j][0]]; if (!s) continue; const d = (s[2] - la) ** 2 + (s[3] - lo) ** 2; if (d < bd) { bd = d; bi = j; } } return bi; };
+  const i0 = near(+q.get('alat'), +q.get('alon'), 0), i1 = near(+q.get('blat'), +q.get('blon'), Math.max(0, i0 + 1)); if (i0 < 0 || i1 <= i0) return json({});
+  const S = (j) => B.s[st[j][0]];
+  const g = (await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]]))) || (await geoShape(env, I, r[2], st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])).catch(() => null));
+  return json(g ? { points: encPoly(g), precision: 6 } : {});
+}
 async function transitLeg(env, I, ti, ymd, i0, i1) {
   const { tr, B } = await trip(env, I, ti), st = tr[4], base = dayBase(I.tz, ymd);
   const live = applyRt(rtFor(await realtime(env, I.country), tr, st, base, B), st, base, B);
@@ -850,6 +860,7 @@ export async function handleApi(env, path, q) {
     case 'plan': return plan(env, q);
     case 'stoptimes': return stoptimes(env, q);
     case 'trip': return tripEp(env, q);
+    case 'legshape': return legShapeEp(env, q);
     case 'map/stops': return mapStops(env, q);
     case 'map/trips': return mapTrips(env, q);
     case 'geocode': return q.get('place') ? reverse(env, q) : json([]);
