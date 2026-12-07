@@ -61,7 +61,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
       if (++n % 20 === 0) prog(5 + (n / names.length) * 20, `tracés : lecture des courses ${f.name || f.id} (${n}/${names.length})`);
     }
   }
-  if (!segs.size) return { segs: 0 };
+  if (!segs.size) throw new Error(feeds.length ? 'aucune course lue : attends la fin de l’indexation de l’horaire puis relance « Mettre à jour »' : 'aucun horaire GTFS installé pour ce pays');
   prog(25, `tracés : préparation des cartes routières et ferroviaires`);
   const srv = await routerFor(cc, pbf); if (!srv) throw new Error('OSRM indisponible');
   const packs = Array.from({ length: 256 }, () => ({})), list = [...segs.entries()]; let i = 0, done = 0, ok = 0, lastP = 0;
