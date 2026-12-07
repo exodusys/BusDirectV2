@@ -36,7 +36,7 @@ export const segKey = (kind, a, b) => kind + a[0].toFixed(5) + ',' + a[1].toFixe
 export const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
 const isBus = (t) => t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900);
 const isRail = (t) => t === 0 || t === 1 || t === 2 || t === 5 || t === 7 || t === 12 || (t >= 100 && t < 200) || (t >= 400 && t < 500) || (t >= 900 && t < 1000) || t === 1400;
-export const kindOf = (t) => (isBus(t) ? 'c' : isRail(t) ? 'r' : null);
+export const kindOf = (t) => (isBus(t) ? 'C' : isRail(t) ? 'R' : null); // v2 (majuscules) : tracé complet posé sur la route, arrêts compris
 function enc5(coords, a0) { let out = '', pl = Math.round(a0[1] * 1e5), pn = Math.round(a0[0] * 1e5); // relatif à l'arrêt de départ
   const e = (v) => { v = v < 0 ? ~(v << 1) : v << 1; let s = ''; while (v >= 0x20) { s += String.fromCharCode((0x20 | (v & 0x1f)) + 63); v >>= 5; } return s + String.fromCharCode(v + 63); };
   for (const [lo, la] of coords) { const a = Math.round(la * 1e5), b = Math.round(lo * 1e5); out += e(a - pl) + e(b - pn); pl = a; pn = b; } return out; }
@@ -70,11 +70,11 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   const srv = await routerFor(cc, pbf); if (!srv) throw new Error('OSRM indisponible');
   const packs = Array.from({ length: 256 }, () => ({})), list = [...segs.entries()]; let i = 0, done = 0, ok = 0, lastP = 0;
   const work = async () => { while (i < list.length) { const [key, [k, a, b]] = list[i++];
-    const r = await routeLine(k === 'c' ? srv.car : srv.rail, [a, b]).catch(() => null);
+    const r = await routeLine(k === 'C' ? srv.car : srv.rail, [a, b]).catch(() => null);
     if (r && r.coords.length > 1 && r.dist < hav(a, b) * 2.5 + 800) {
       // ≈ 7 m de tolérance, sans les deux arrêts (déjà connus de l'app) ; tronçon presque droit : rien à stocker
-      const mid = simplify([a, ...r.coords, b], 0.00006).slice(1, -1);
-      if (mid.length) { const h = fnv(key); packs[h & 255][h.toString(36)] = enc5(mid, a); ok++; } }
+      // tracé complet, du point de la route le plus proche de l'arrêt de départ à celui de l'arrêt d'arrivée (toujours gardé, même droit)
+      const line = simplify(r.coords, 0.00006); { const h = fnv(key); packs[h & 255][h.toString(36)] = enc5(line, a); ok++; } }
     if (++done - lastP >= 2000) { lastP = done; prog(30 + (done / list.length) * 60, `tracés : ${done.toLocaleString('fr-CH')}/${list.length.toLocaleString('fr-CH')} tronçons`); } } };
   await Promise.all(Array.from({ length: 64 }, work)); // 64 requêtes OSRM simultanées
   let bytes = 0;
