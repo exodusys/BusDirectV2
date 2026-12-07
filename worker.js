@@ -240,7 +240,7 @@ const H = {
     if (p === '/usage' && req.method === 'GET') { // lecture libre (chiffres de consommation seulement, jamais les identifiants)
       const cfg = JSON.parse((await env.CFG.get('cf_usage')) || '{}');
       if (!cfg.account || !cfg.token) return json({ needCfg: true, account: cfg.account || '', hasToken: !!cfg.token });
-      const fresh = q.get('fresh') === '1', cached = JSON.parse((await env.CFG.get('usage_cache')) || 'null');
+      const fresh = url.searchParams.get('fresh') === '1', cached = JSON.parse((await env.CFG.get('usage_cache')) || 'null');
       if (!fresh && cached && Date.now() - cached.at < 5 * 60e3) return json(cached, 200, { 'Cache-Control': 'no-store' });
       const now = new Date(), d0 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
       const m0 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)), st0 = new Date(now - 2 * 86400e3);
