@@ -2,7 +2,7 @@ import { handleApi } from './api.js';
 import { routed } from './bucket.js';
 import { pollRt, rtCached, isPolled } from './rtpoll.js';
 import { withAuth } from './auth.js';
-import { getSettings, purgeJson, withCfg, getConfig, getStatus, setStatus, refreshOne, runBatch, emptyTrash, queue, deleteFeeds } from './refresh.js';
+import { sweepGtfs, getSettings, purgeJson, withCfg, getConfig, getStatus, setStatus, refreshOne, runBatch, emptyTrash, queue, deleteFeeds } from './refresh.js';
 
 // Cloudflare Worker : stocke les GTFS sélectionnés dans R2 et les met à jour par cron.
 // Binding : R2 "BUCKET" (config, GTFS, index). Secret ADMIN_TOKEN facultatif.
@@ -241,6 +241,7 @@ const H = {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       if (viaGithub(env)) {
         // Des dizaines de milliers de fichiers : trop pour le Worker gratuit, GitHub Actions s'en charge
+        const gz = await sweepGtfs(env).catch(() => 0); // les .zip des sources supprimées partent tout de suite
         await env.CFG.put('purge', String(Date.now())); kick(env, ctx);
         return json({ ok: true, deleted: 0, done: true, github: true, message: 'Suppression confiée à GitHub Actions (quelques minutes).' });
       }
@@ -452,6 +453,7 @@ const H = {
     env = withCfg(env);
     const min = new Date(event.scheduledTime || Date.now()).getUTCMinutes();
     ctx.waitUntil(pollRt(env).catch((e) => console.log('GTFS-RT : ' + e.message))); // chaque minute, 2 passages (0 s et 30 s)
+    if (min % 5 === 0) ctx.waitUntil(sweepGtfs(env).catch(() => {})); // .zip de sources supprimées
     if (min % 10 === 0) ctx.waitUntil((viaGithub(env) ? Promise.resolve() : emptyTrash(env, 100).catch(() => {})).then(() => (viaGithub(env) ? null : runBatch(env))));
   },
 };

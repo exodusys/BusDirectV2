@@ -37,6 +37,7 @@ jobs:
           R2_BUCKET: busdirect-gtfs
           R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}   # « busdirect-public » une fois créé (variable du dépôt)
           PARALLEL: 4   # sources indexées en même temps
+          UV_THREADPOOL_SIZE: 16   # compression gzip sur tous les cœurs
 
   geo:
     if: github.event.action == 'busdirect-geo' || github.event.schedule == '41 2 * * 1' || github.event.inputs.what == 'adresses'

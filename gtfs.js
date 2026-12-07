@@ -105,8 +105,13 @@ export async function buildIndex(B, f, progress = async () => {}) {
 const GZ7 = new TextEncoder().encode('gz7|');
 const concat7 = (raw) => { const u = new Uint8Array(GZ7.length + raw.length); u.set(GZ7); u.set(raw, GZ7.length); return u; };
 let zlib7 = null;
-async function gzip7(raw) { // compression maximale sous Node (GitHub), standard dans le Worker
-  if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); return new Uint8Array(zlib7.gzipSync(raw, { level: 9 })); }
+let crypto7 = null;
+async function sha7(u) { // empreinte : module natif sous Node (plus rapide), Web Crypto ailleurs
+  if (typeof process !== 'undefined' && process.versions?.node) { crypto7 ||= await import('node:' + 'crypto'); return crypto7.createHash('sha1').update(GZ7).update(u).digest().subarray(0, 8); }
+  return new Uint8Array(await crypto.subtle.digest('SHA-1', concat7(u))).subarray(0, 8);
+}
+async function gzip7(raw) { // sous Node : compression en parallèle sur tous les cœurs (sans bloquer les envois), niveau 6
+  if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); return new Promise((res, rej) => zlib7.gzip(raw, { level: 6 }, (e, b) => (e ? rej(e) : res(new Uint8Array(b.buffer, b.byteOffset, b.length))))); }
   return new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
 }
 async function buildIndexInner(B, f, progress) {
@@ -254,7 +259,7 @@ async function buildIndexInner(B, f, progress) {
   const putObj = async (kind, name, body) => {
     // format 7 : fichiers compressés (gzip, décompressés par le navigateur) ; départs en binaire brut
     const raw = typeof body === 'string' ? new TextEncoder().encode(body) : body;
-    const d = new Uint8Array(await crypto.subtle.digest('SHA-1', concat7(raw)));
+    const d = await sha7(raw);
     const h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`;
     HX[kind][name] = h; used.add(key);
     if (have.has(key)) { skipped++; return; }
@@ -302,7 +307,7 @@ async function buildIndexInner(B, f, progress) {
   });
   for (const [ym, days] of Object.entries(months)) jobs.push(() => putObj('c', ym, JSON.stringify(days)));
   const tiles = Object.fromEntries(tileKeys.map((k, x) => [k, stopsOfTile[x].length > 0]).filter((e) => e[1]));
-  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? (+process.env.UPLOAD_PAR || 48) : 4; // envois simultanés (8 sur GitHub : chaque dalle est construite en mémoire)
+  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? (+process.env.UPLOAD_PAR || 64) : 4; // envois simultanés (8 sur GitHub : chaque dalle est construite en mémoire)
   let n = 0, next = 0, stop = false, reporting = false, lastAt = Date.now();
   // Progression signalée par les envois eux-mêmes (toutes les 3 s au plus) ; une erreur ou une annulation arrête tout
   const worker = async () => {

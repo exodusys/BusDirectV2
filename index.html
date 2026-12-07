@@ -85,7 +85,7 @@ var h=document.head,m1=document.createElement('meta');m1.name='theme-color';m1.c
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-07-gz7'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-07-gz9'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -415,7 +415,9 @@ async function geocodeGTFS(text){
    Un seul petit fichier par pays et par début de mot (3 lettres) est téléchargé, puis gardé par le navigateur. */
 const GEO_STOP=new Set('rue de du des la le les chemin che ch avenue av route rte place pl boulevard bd impasse imp allee sentier quai via viale vicolo piazza piazzale della delle dello del di da strada corso weg gasse platz strasse str und et am an der die das den dem im in zum zur auf bei von st ste saint sainte san santa sur sous aux au of the and street road lane ulica calle avenida plaza rua travessa camino carrer'.split(' '));
 const geoMem={idx:null,at:0,man:{},shard:new Map()};
-const r2json=async k=>{ const r=await r2fetch(k); if(!r.ok) return null; return r.json() };
+const r2json=async k=>{ const r=await r2fetch(k); if(!r.ok) return null; // fichiers compressés (gzip) : décompressés par le navigateur, sinon ici
+  let u=new Uint8Array(await r.arrayBuffer()); if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  return JSON.parse(new TextDecoder().decode(u)) };
 async function geoIndex(){ if(!geoMem.idx||Date.now()-geoMem.at>3600e3){ geoMem.idx=(await r2json('geo/index.json'))||{countries:{}}; geoMem.at=Date.now(); geoMem.man={} } return geoMem.idx }
 async function geocodeGeo(text){
   const q=snrm(text); if(!q) return [];
@@ -1265,7 +1267,7 @@ function loadOsmColors(){
   if(OSMCOL.rows||OSMCOL.loading) return;
   OSMCOL.loading=(async()=>{ try{
     const r=await r2fetch('geo/index.json'); const ix=r.ok?await r.json():{countries:{}};
-    const all=[]; await Promise.all(Object.entries(ix.countries||{}).filter(([,x])=>x.colors).map(async([cc])=>{ const q=await r2fetch('geo/'+cc+'/colors.json'); if(q.ok) all.push(...await q.json()) }));
+    const all=[]; await Promise.all(Object.entries(ix.countries||{}).filter(([,x])=>x.colors).map(async([cc])=>{ const q=await r2json('geo/'+cc+'/colors.json'); if(q) all.push(...q) }));
     const m=new Map(); for(const row of all){ const k=String(row[0]).toLowerCase().replace(/\s+/g,''); (m.get(k)||m.set(k,[]).get(k)).push(row) }
     OSMCOL.rows=m; refreshColorsUI();
   }catch(e){ OSMCOL.rows=new Map() } })();

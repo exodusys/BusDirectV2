@@ -43,6 +43,7 @@ export async function deleteFeeds(env, ids) {
   for (let i = 0; i < keys.length; i += 1000) await env.BUCKET.delete(keys.slice(i, i + 1000));
   const trash = JSON.parse((await env.CFG.get('trash')) || '[]');
   await env.CFG.put('trash', JSON.stringify([...new Set([...trash, ...ids])]));
+  await sweepGtfs(env).catch(() => {});
   return ids.size;
 }
 const stillInstalled = async (env, id) => (await getConfig(env)).some((f) => f.id === id);
@@ -205,8 +206,19 @@ export async function purgeJson(env) {
   if (ids.length) await queue(env, ids);
   return deleted;
 }
+// Fichiers GTFS (.zip) des sources qui ne sont plus installées : supprimés (ex. réenvoyés par une indexation déjà en cours)
+export async function sweepGtfs(env) {
+  const installed = new Set((await getConfig(env)).map((f) => f.id)), doomed = []; let cursor;
+  do { const l = await env.BUCKET.list({ prefix: 'gtfs/', cursor, limit: 1000 });
+    for (const o of l.objects) { const id = o.key.slice(5).replace(/\.zip$/, ''); if (!installed.has(id)) doomed.push(o.key); }
+    cursor = l.truncated ? l.cursor : null; } while (cursor);
+  for (let i = 0; i < doomed.length; i += 1000) await env.BUCKET.delete(doomed.slice(i, i + 1000));
+  if (doomed.length) await env.CFG.put('storage_cache', '').catch(() => {});
+  return doomed.length;
+}
 // Tâches de ménage demandées depuis sources.html (appelé souvent par GitHub Actions)
 export async function housekeeping(env, log = () => {}) {
+  const g = await sweepGtfs(env).catch(() => 0); if (g) log(`🗑️ ${g} fichier(s) GTFS de sources supprimées effacé(s)`);
   if (+((await env.CFG.get('purge')) || 0)) { const n = await purgeJson(env); log(`🗑️ ${n} fichier(s) supprimé(s) (index, copies temps réel, fichiers orphelins)`); }
   const t = JSON.parse((await env.CFG.get('trash')) || '[]');
   if (t.length) { await emptyTrash(env, 1e9); log(`Fichiers R2 effacés pour ${t.length} source(s) supprimée(s)`); }
