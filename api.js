@@ -366,7 +366,7 @@ async function plan(env, q) {
     const fresh = (j.itineraries || []).filter((x) => !its.some((y) => y.startTime === x.startTime && y.endTime === x.endTime));
     its.push(...fresh);
     if (fresh.length) { const ft = fresh.at(-1).legs.find((l) => l.mode !== 'WALK'); t = +new Date(ft.scheduledStartTime || ft.startTime) + 60e3; }
-    else t += (j.debug?.skip ? 6 : 2) * 3600e3; // rien dans ce créneau : +2 h, ou +6 h si aucune course n'arrive à destination dans les 6 h (nuit)
+    else { const dg = j.debug || {}; t = !dg.skip ? t + 2 * 3600e3 : dg.oDeps === 0 && dg.nextDep ? Math.max(t + 2 * 3600e3, dg.nextDep - 60e3) : t + 6 * 3600e3; } // créneau vide : on repart du prochain départ réel // rien dans ce créneau : +2 h, ou +6 h si aucune course n'arrive à destination dans les 6 h (nuit)
   }
   if (!its.length) return planOld(env, q, first);
   const tz = (await infos(env))[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t00);
@@ -582,6 +582,10 @@ async function planAt(env, q) {
     // aucune course n'arrive à destination dans ce créneau (ex. le soir) : inutile de chercher des correspondances, on passe au créneau suivant
     if (!reach.size) dbg.skip = 'aucune course vers l’arrivée dans ce créneau';
     else if (dbg.oDeps === 0) dbg.skip = 'aucun départ depuis le point de départ dans ce créneau';
+    if (dbg.skip) { // prochain départ réel depuis le point de départ (pour ne pas sauter le premier bus du matin)
+      const nx = await pmap(origins, (o) => departures(env, o, t0 + win, t0 + win + 20 * 3600e3).catch(() => []));
+      let m = Infinity; for (const l of nx) for (const x of l) if (x.ms < m) m = x.ms;
+      if (m < Infinity) dbg.nextDep = m; }
     if (!dbg.skip && !res.itineraries.length && Date.now() - T0 < 30e3) {
       let tt = t0; const tR = Date.now();
       for (let k = 0; k < 1; k++) { // un seul calcul : les suivants via « plus tard » (3x plus rapide) // trajets suivants seulement si le premier a été rapide
@@ -638,7 +642,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
       const rails = marked.filter((k) => railStop.get(k)).slice(0, 25); // gares toujours gardées (ex. Genève pour un TGV vers Paris)
       marked = [...new Set([...near, ...rails, ...marked.slice(0, 40)])]; }
     const trips = new Map(), next = [];
-    const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + (railStop.get(key) ? 150 : 20) * 60e3); }); // gares : 2 h 30 (trains longue distance peu fréquents)
+    const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + (railStop.get(key) ? 150 : 60) * 60e3); }); // gares : 2 h 30 (trains longue distance peu fréquents)
     for (const [mi, key] of marked.entries()) {
       const L = lab.get(key), deps = depLists[mi];
       // Comme RAPTOR : à chaque arrêt, seule la première course de chaque ligne et direction compte
@@ -697,7 +701,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     }
     marked = next;
   }
-  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'skip3';
+  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'att60';
   if (!best) return null;
   // Reconstitution du trajet
   const chain = []; for (let k = best.key; k; ) { const L = lab.get(k); chain.unshift({ key: k, L }); if (L.par.kind === 'start') break; k = L.par.from; }
