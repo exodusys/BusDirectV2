@@ -259,7 +259,7 @@ async function buildIndexInner(B, f, progress) {
   // Mise à jour incrémentale : chaque fichier est rangé sous l'empreinte de son contenu (idx/<id>/o/<empreinte>.json).
   // Un fichier identique à la version précédente a la même empreinte : il n'est pas renvoyé.
   const have = new Set(); { let cur; do { const l = await B.list({ prefix: `idx/${f.id}/o/`, cursor: cur, limit: 1000 }); l.objects.forEach((o) => have.add(o.key)); cur = l.truncated ? l.cursor : null; } while (cur); }
-  const HX = { t: {}, b: {}, c: {}, sh: {}, d: {} }, used = new Set();
+  const HX = { t: {}, b: {}, c: {}, sh: {}, D: {} }, used = new Set();
   const putObj = async (kind, name, body) => {
     // format 7 : fichiers compressés (gzip, décompressés par le navigateur) ; départs en binaire brut
     const raw = typeof body === 'string' ? new TextEncoder().encode(body) : body;
@@ -278,7 +278,7 @@ async function buildIndexInner(B, f, progress) {
   // en binaire (7 entiers par passage, triés par heure) : léger à charger, même pour une grande gare, et très peu de mémoire
   const i32b64 = (a) => { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); };
   for (let x = 0; x < nTiles; x++) jobs.push(async () => {
-    const t = { s: {}, r: {}, h: {}, n: {} }, per = new Map();
+    const t = { s: {}, r: {}, h: {}, n: {}, o: {} }, per = new Map();
     for (const i of stopsOfTile[x]) t.s[i] = stops[i];
     for (let q = tStart[x]; q < tStart[x + 1]; q++) {
       const k = tItems[q], i = ord[k], ti = tripOf[k], p = k - start[ti], last = k === start[ti + 1] - 1, tr = trips[ti];
@@ -286,15 +286,16 @@ async function buildIndexInner(B, f, progress) {
       a.push(last ? cA[i] : cD[i], ti, p, tr[2], tr[1], tr[3], last ? 1 : 0);
       t.r[tr[1]] ||= R(tr[1]); if (!(tr[3] in t.h)) t.h[tr[3]] = H(tr[3]);
     }
-    // départs de chaque arrêt de la dalle : envoyés en parallèle (avant : un par un)
-    const dj = [];
+    // Format 8 : les départs de TOUS les arrêts de la dalle dans un seul fichier binaire (avant : un fichier par arrêt).
+    // La dalle indique pour chaque arrêt où commencent ses départs (o[g] = [début, nombre]) : le téléphone lit 1 fichier au lieu de dizaines.
+    let tot = 0; for (const a of per.values()) tot += a.length;
+    const pack = new Int32Array(tot); let off = 0;
     for (const [g, a] of per) {
-      const n = a.length / 7, idx = Array.from({ length: n }, (_, j) => j).sort((u, v) => a[u * 7] - a[v * 7]), out = new Int32Array(a.length);
-      idx.forEach((j, o) => { for (let c = 0; c < 7; c++) out[o * 7 + c] = a[j * 7 + c]; });
-      t.n[g] = n;
-      dj.push(putObj('d', g, new Uint8Array(out.buffer)));
+      const n = a.length / 7, idx = Array.from({ length: n }, (_, j) => j).sort((u, v) => a[u * 7] - a[v * 7]);
+      idx.forEach((j, o) => { for (let c = 0; c < 7; c++) pack[(off + o) * 7 + c] = a[j * 7 + c]; });
+      t.n[g] = n; t.o[g] = [off, n]; off += n;
     }
-    await Promise.all(dj);
+    if (tot) await putObj('D', tileKeys[x], new Uint8Array(pack.buffer));
     return putObj('t', tileKeys[x], JSON.stringify(t));
   });
   for (let b = 0; b * BUCKET_SIZE < nT; b++) jobs.push(() => {
@@ -332,7 +333,7 @@ async function buildIndexInner(B, f, progress) {
   if (failed) throw failed.reason;
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 7, h: HX, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 8, h: HX, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');

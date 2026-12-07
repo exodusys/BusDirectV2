@@ -36,7 +36,7 @@ async function info(env, id) {
   const load = () => { let p = infoP.get(id); if (!p) { p = (async () => {
     const o = await env.BUCKET.get(`idx/${id}/meta.json`);
     let I = null;
-    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
     mem.infos.set(id, { at: Date.now(), I }); return I;
   })().finally(() => infoP.delete(id)); infoP.set(id, p); } return p; };
   if (c) { if (Date.now() - c.at > 120e3) load().catch(() => {}); return c.I; }
@@ -291,7 +291,20 @@ async function neighbors(env, I, g, s, budget) {
 const DEP_BUDGET = typeof window !== 'undefined' ? 40e6 : 300e6, depMem = new Map(), depInflight = new Map(); let depTotal = 0;
 const b64i32 = (b) => { if (typeof Buffer !== 'undefined' && typeof window === 'undefined') { const u = new Uint8Array(Buffer.from(b, 'base64')); return new Int32Array(u.buffer, 0, u.byteLength >> 2); }
   const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Int32Array(u.buffer); };
-async function stopDeps(env, I, g, T) {
+async function depFile(env, I, key) {
+  if (!key) return null;
+  if (depMem.has(key)) { const v = depMem.get(key); depMem.delete(key); depMem.set(key, v); return v; }
+  let p = depInflight.get(key);
+  if (!p) { p = env.BUCKET.get(key).then(async (o) => { if (!o) return null; const u = await bytesOf(o); return new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2); }).finally(() => depInflight.delete(key)); depInflight.set(key, p); }
+  const a = await p; if (!a) return null;
+  if (!depMem.has(key)) { depMem.set(key, a); depTotal += a.byteLength; while (depTotal > DEP_BUDGET && depMem.size > 2) { const k0 = depMem.keys().next().value; depTotal -= depMem.get(k0).byteLength; depMem.delete(k0); } }
+  return a;
+}
+async function stopDeps(env, I, g, T, k) {
+  if (I.fmt >= 8) { // un seul fichier de départs par dalle, partagé par tous ses arrêts
+    const o = T?.o?.[g]; if (!o) return null;
+    const pk = await depFile(env, I, fkey(I, 'D', k)); return pk ? pk.subarray(o[0] * 7, (o[0] + o[1]) * 7) : null;
+  }
   if (!(I.fmt >= 6)) { const l = T?.d?.[g]; if (!l) return null; const a = new Int32Array(l.length * 7); l.forEach((e, j) => { for (let c = 0; c < 7; c++) a[j * 7 + c] = e[c]; }); return a; }
   const key = fkey(I, 'd', g); if (!key) return null;
   if (depMem.has(key)) { const v = depMem.get(key); depMem.delete(key); depMem.set(key, v); return v; }
@@ -305,7 +318,7 @@ async function stopDeps(env, I, g, T) {
 async function departures(env, ref, t0, t1, withLast = false) {
   const { I, g, k } = ref, T = await tile(env, I, k), out = [];
   if (!T) return out;
-  const a = await stopDeps(env, I, g, T); if (!a || !a.length) return out;
+  const a = await stopDeps(env, I, g, T, k); if (!a || !a.length) return out;
   const n = a.length / 7, y = localYmd(I.tz, t0), b0 = dayBase(I.tz, y);
   // veille seulement tôt le matin (courses après minuit, heures > 24:00) ; lendemain seulement si la période dépasse minuit
   const days = [...(t0 - b0 < 6 * 3600e3 ? [addDays(y, -1)] : []), y, ...(t1 > dayBase(I.tz, addDays(y, 1)) ? [addDays(y, 1)] : [])];
