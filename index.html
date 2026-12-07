@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-07-shv1'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-07-cache2'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -1224,11 +1224,25 @@ async function colorsBeforeRender(list){ return;
    Les destinations, parcours suivis et réglages ne sont jamais touchés. */
 const CACHE_KEY_RE=/^bd_(osmc|osm_stops_v\d+|stop_tracks_v\d+|walk_v\d+|planv|cantonCache)$/;
 function cacheKeys(){ const out=[]; try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(CACHE_KEY_RE.test(k)) out.push(k) } }catch{} return out }
-function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el)return; let n=0; try{ cacheKeys().forEach(k=>{ n+=(k.length+(localStorage.getItem(k)||'').length)*2 }) }catch{}
-  el.textContent='Couleurs des lignes, quais et voies, trajets des véhicules… · '+(n<1024?'vide':n<1048576?Math.round(n/1024)+' Ko':(n/1048576).toFixed(1)+' Mo') }
+const fmtMo=n=>n<1024?'vide':n<1048576?Math.round(n/1024)+' Ko':n<1073741824?(n/1048576).toFixed(1).replace('.',',')+' Mo':(n/1073741824).toFixed(2).replace('.',',')+' Go';
+let cacheInfoBusy=false;
+async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; cacheInfoBusy=true;
+  try{
+    let ls=0; try{ cacheKeys().forEach(k=>{ ls+=(k.length+(localStorage.getItem(k)||'').length)*2 }) }catch{}
+    // tout ce qui a été téléchargé de Cloudflare et gardé sur le téléphone (horaires, départs, courses, tracés, adresses, chemins à pied…)
+    let cf=0, nf=0, cats={horaires:0,adresses:0,autre:0};
+    try{ if(self.caches){ for(const name of await caches.keys()){ const c=await caches.open(name);
+      for(const req of await c.keys()){ const r=await c.match(req); if(!r) continue; let n=+(r.headers.get('content-length')||0); if(!n){ try{ n=(await r.clone().blob()).size }catch{} }
+        cf+=n; nf++; const u=req.url; if(/\/idx\//.test(u)) cats.horaires+=n; else if(/\/geo\//.test(u)) cats.adresses+=n; else cats.autre+=n } } } }catch{}
+    let tot=null, quota=null; try{ const e=await navigator.storage?.estimate?.(); if(e){ tot=e.usage; quota=e.quota } }catch{}
+    el.innerHTML=`<b>Téléchargé de Cloudflare : ${fmtMo(cf)}</b> (${nf.toLocaleString('fr-CH')} fichiers)<br>`+
+      `· Horaires (arrêts, départs, courses, calendriers) : ${fmtMo(cats.horaires)}<br>· Adresses, lieux, tracés, chemins à pied : ${fmtMo(cats.adresses)}${cats.autre?`<br>· Autres : ${fmtMo(cats.autre)}`:''}<br>`+
+      `· Données gardées 90 jours (couleurs, quais…) : ${fmtMo(ls)}`+(tot!=null?`<br>Total utilisé par l’app sur le téléphone : <b>${fmtMo(tot)}</b>${quota?' sur '+fmtMo(quota)+' disponibles':''}`:'');
+  }catch{ el.textContent='Cache : taille indisponible' } finally{ cacheInfoBusy=false } }
 function clearDataCache(){
   if(!confirm('Vider le cache ? Les couleurs des lignes, quais et voies, trajets des véhicules et toutes les données gardées 90 jours seront retéléchargés. Les trajets à pied ne sont pas gardés : ils sont recalculés à chaque ouverture de la carte. Tes destinations, parcours suivis et réglages sont conservés.'))return;
   cacheKeys().forEach(k=>{ try{localStorage.removeItem(k)}catch{} });
+  try{ if(self.caches) caches.keys().then(ns=>Promise.all(ns.map(n=>caches.delete(n)))).then(()=>{ r2CacheP=null; updateCacheInfo() }) }catch{} // fichiers téléchargés de Cloudflare
   try{ Object.keys(sessionStorage).filter(k=>k.startsWith('bd_jc_')).forEach(k=>sessionStorage.removeItem(k)) }catch{}
   try{ OSMC.m={}; OSMC.a={}; OSMC.miss={}; OSMC.t=Date.now(); osmQueue.clear() }catch{}
   try{ for(const k of Object.keys(tripCache)) delete tripCache[k] }catch{}
