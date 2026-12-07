@@ -357,7 +357,7 @@ async function plan(env, q) {
   // affichage dès le 1er trajet trouvé ; les suivants arrivent ensuite (index.html)
   const WANT = +(q.get('want') || 1), T0 = Date.now(), t00 = +new Date(q.get('time') || Date.now());
   let t = t00, first = null, its = [], dbg = [];
-  for (let k = 0; k < 10 && its.length < WANT && t < t00 + 36 * 3600e3 && Date.now() - T0 < 30e3; k++) {
+  for (let k = 0; k < 14 && its.length < WANT && t < t00 + 36 * 3600e3 && Date.now() - T0 < 35e3; k++) {
     const q2 = new URLSearchParams(q); q2.set('time', new Date(t).toISOString()); q2.set('searchWindow', '7200');
     const j = await (await planAt(env, q2)).json().catch(() => null);
     if (!j || j.error) return json(j || { error: 'erreur' });
@@ -365,7 +365,7 @@ async function plan(env, q) {
     const fresh = (j.itineraries || []).filter((x) => !its.some((y) => y.startTime === x.startTime && y.endTime === x.endTime));
     its.push(...fresh);
     if (fresh.length) { const ft = fresh.at(-1).legs.find((l) => l.mode !== 'WALK'); t = +new Date(ft.scheduledStartTime || ft.startTime) + 60e3; }
-    else t += 2 * 3600e3; // rien dans ce créneau (nuit) : on avance de 2 h
+    else t += (j.debug?.skip ? 6 : 2) * 3600e3; // rien dans ce créneau : +2 h, ou +6 h si aucune course n'arrive à destination dans les 6 h (nuit)
   }
   if (!its.length) return planOld(env, q, first);
   const tz = (await infos(env))[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t00);
@@ -579,7 +579,8 @@ async function planAt(env, q) {
     // Autant de correspondances que nécessaire : recherche par étapes (RAPTOR simplifié, dans le téléphone)
     // aucune course n'arrive à destination dans ce créneau (ex. le soir) : inutile de chercher des correspondances, on passe au créneau suivant
     if (!reach.size) dbg.skip = 'aucune course vers l’arrivée dans ce créneau';
-    if (reach.size && !res.itineraries.length && Date.now() - T0 < 30e3) {
+    else if (dbg.firstTrips === 0) dbg.skip = 'aucun départ depuis le point de départ dans ce créneau';
+    if (!dbg.skip && !res.itineraries.length && Date.now() - T0 < 30e3) {
       let tt = t0; const tR = Date.now();
       for (let k = 0; k < 1; k++) { // un seul calcul : les suivants via « plus tard » (3x plus rapide) // trajets suivants seulement si le premier a été rapide
         const it = await raptor(env, from, to, origins, dests, tt, reach, null, dbg, q.get('maxTransfers') ? Math.max(4, +q.get('maxTransfers')) : 8, Math.max(5e3, 40e3 - (Date.now() - T0)));
@@ -694,7 +695,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     }
     marked = next;
   }
-  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'gare1';
+  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'skip2';
   if (!best) return null;
   // Reconstitution du trajet
   const chain = []; for (let k = best.key; k; ) { const L = lab.get(k); chain.unshift({ key: k, L }); if (L.par.kind === 'start') break; k = L.par.from; }
