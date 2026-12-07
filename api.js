@@ -427,6 +427,7 @@ async function planAt(env, q) {
   const cands = [];
   const oDeps = await pmap(origins, (o) => { const walk = o.d ? walkSec(o.d) * 1000 : 0; return departures(env, o, t0 + walk, t0 + walk + win); });
   origins.forEach((o, i) => { for (const dep of oDeps[i]) cands.push({ o, dep }); });
+  dbg.oDeps = cands.length; // départs depuis le point de départ dans le créneau
   cands.sort((a, b) => a.dep.ms - b.dep.ms);
   const seen = new Set();
   for (const c of cands) {
@@ -579,7 +580,7 @@ async function planAt(env, q) {
     // Autant de correspondances que nécessaire : recherche par étapes (RAPTOR simplifié, dans le téléphone)
     // aucune course n'arrive à destination dans ce créneau (ex. le soir) : inutile de chercher des correspondances, on passe au créneau suivant
     if (!reach.size) dbg.skip = 'aucune course vers l’arrivée dans ce créneau';
-    else if (dbg.firstTrips === 0) dbg.skip = 'aucun départ depuis le point de départ dans ce créneau';
+    else if (dbg.oDeps === 0) dbg.skip = 'aucun départ depuis le point de départ dans ce créneau';
     if (!dbg.skip && !res.itineraries.length && Date.now() - T0 < 30e3) {
       let tt = t0; const tR = Date.now();
       for (let k = 0; k < 1; k++) { // un seul calcul : les suivants via « plus tard » (3x plus rapide) // trajets suivants seulement si le premier a été rapide
@@ -695,7 +696,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     }
     marked = next;
   }
-  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'skip2';
+  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'skip3';
   if (!best) return null;
   // Reconstitution du trajet
   const chain = []; for (let k = best.key; k; ) { const L = lab.get(k); chain.unshift({ key: k, L }); if (L.par.kind === 'start') break; k = L.par.from; }
