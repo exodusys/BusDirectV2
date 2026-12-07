@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-07-trace2'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-07-walk3'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -3377,7 +3377,7 @@ function osmWalkGraph(els,me,stop,strict){
   const snap=(p,tag)=>{ let best=null;
     for(let ei=0;ei<E.length;ei++){ const [a,b,f,pl]=E[ei], A=P.get(a), B=P.get(b), dx=(B[0]-A[0])*kx, dy=B[1]-A[1], L=dx*dx+dy*dy;
       const t=L?Math.max(0,Math.min(1,(((p[0]-A[0])*kx)*dx+(p[1]-A[1])*dy)/L)):0, q=[A[0]+(B[0]-A[0])*t,A[1]+(B[1]-A[1])*t], real=kmDist(p,q); if(real>0.08)continue;
-      let sc=real; if(f<=1)sc-=0.015; if(pl)sc-=0.03; if(!best||sc<best.sc) best={sc,ei,q,a,b,f} }
+      let sc=real; if(f<=1)sc-=0.005; if(pl)sc-=0.01; /* petite préférence seulement : on s'accroche à la rue la plus proche */ if(!best||sc<best.sc) best={sc,ei,q,a,b,f} }
     if(!best) return null;
     const vk='v'+tag; P.set(vk,best.q); const wa=kmDist(best.q,P.get(best.a))*best.f, wb=kmDist(best.q,P.get(best.b))*best.f;
     G.set(vk,[[best.a,wa],[best.b,wb]]); (G.get(best.a)||G.set(best.a,[]).get(best.a)).push([vk,wa]); (G.get(best.b)||G.set(best.b,[]).get(best.b)).push([vk,wb]);
@@ -3393,7 +3393,7 @@ function osmWalkGraph(els,me,stop,strict){
   const res=[me,...path,[stop.lon,stop.lat]];
   // garde-fou : pas de détour absurde (aller-retour vers un chemin éloigné) ; sinon on laisse le secours prendre le relais
   let len=0; for(let i=1;i<res.length;i++) len+=kmDist(res[i-1],res[i]);
-  if(len>kmDist(me,[stop.lon,stop.lat])*2+0.06) return null;
+  { const cr=kmDist(me,[stop.lon,stop.lat]); if(len>(cr<0.5?cr*3+0.15:cr*2+0.06)) return null }
   return res;
 }
 const WALK_LS='bd_walk_v4', walkPersist=(()=>{try{return JSON.parse(localStorage.getItem(WALK_LS)||'{}')}catch{return {}}})();
@@ -3434,14 +3434,21 @@ function walkFeatures(els,path){
     out.push({p:q,kind,t:e.tags}) }
   return out.slice(0,20) }
 async function walkRouteOSM(me,stop){
-  const crow=kmDist(me,[stop.lon,stop.lat]); if(crow>2.5) return null;
+  const crow=kmDist(me,[stop.lon,stop.lat]); if(crow>2.5||crow<0.05) return null; // moins de 50 m : ligne directe (évite les crochets inutiles)
   const k=walkKey(me,stop); if(osmWalkCache.has(k)) return osmWalkCache.get(k);
   const pg=walkPersistGet(k); if(pg){ osmWalkCache.set(k,pg); return pg }
   // 1) données légères (trottoirs / chemins piétons uniquement) ; 2) tout le réseau, seulement si le niveau 1 ne suffit pas
   let res=null;
   const els1=await osmWalkArea(me,stop,true);
-  let usedEls=els1; if(els1?.length) res=osmWalkGraph(els1,me,stop,true);
-  if(!res){ const els2=await osmWalkArea(me,stop,false); usedEls=els2; if(els2?.length) res=osmWalkGraph(els2,me,stop,true)||osmWalkGraph(els2,me,stop,false) }
+  // plusieurs essais (trottoirs seuls, puis toutes les rues) : on garde le chemin le plus court, sans détour
+  const plen=g=>{ let L=0; for(let i=1;i<g.length;i++) L+=kmDist(g[i-1],g[i]); return L };
+  let usedEls=els1; const cands=[];
+  if(els1?.length){ const r=osmWalkGraph(els1,me,stop,true); if(r) cands.push([r,els1]) }
+  { const els2=await osmWalkArea(me,stop,false); if(els2?.length) for(const st of [true,false]){ const r=osmWalkGraph(els2,me,stop,st); if(r) cands.push([r,els2]) } }
+  cands.sort((x,y)=>plen(x[0])-plen(y[0]));
+  // en gare (quais, passages souterrains) le vrai chemin fait souvent un grand détour : on l'accepte jusqu'à 3× la distance directe + 150 m
+  const maxL=crow<0.5?crow*3+0.15:crow*1.6+0.04;
+  if(cands.length&&plen(cands[0][0])<=maxL){ res=cands[0][0]; usedEls=cands[0][1] }
   if(res){ try{ walkFeatMem.set(k,walkFeatures(usedEls,res)) }catch{} if(walkFeatMem.size>200) walkFeatMem.delete(walkFeatMem.keys().next().value) }
   osmWalkCache.set(k,res); if(res) walkPersistSet(k,res); return res;
 }
