@@ -911,7 +911,8 @@ const fmtB=b=>b>=1e9?(b/1e9).toFixed(2)+' Go':b>=1e6?(b/1e6).toFixed(1)+' Mo':Ma
 const useBar=(v,max)=>{ const p=Math.min(100,(v/max)*100); return `<div class="pbar" style="margin:3px 0 8px"><i style="width:${p}%;${p>=100?'background:#e5484d':p>=80?'background:#f5a524':''}"></i></div>` };
 async function loadUse(fresh){
   const el=$('useBody'); el.textContent='Chargement…';
-  try{ const r=await fetch(LS('wurl')+'/usage'+(fresh?'?fresh=1':''),{headers:auth(),cache:'no-store'}); const j=await r.json().catch(()=>({error:'réponse illisible ('+r.status+')'}));
+  try{ const r=await fetch(LS('wurl')+'/usage'+(fresh?'?fresh=1':''),{cache:'no-store'});
+    if(r.status===404||r.status===405){ el.innerHTML='<span style="color:#e5484d">⚠️ Erreur '+r.status+' : le Worker en ligne est une ancienne version qui ne connaît pas encore cet onglet. Redéploie-le avec le dernier zip (<code>wrangler deploy</code> dans le dossier qui contient <code>wrangler.toml</code>), puis appuie sur 🔄 Actualiser.</span>'; return } const j=await r.json().catch(()=>({error:'réponse illisible ('+r.status+')'}));
     if(j.needCfg){ el.innerHTML='Renseigne d’abord l’identifiant de compte et le jeton API (bouton ⚙️ Identifiants).'; $('useCfg').style.display='block'; $('useAcc').value=j.account||''; return }
     if(j.error){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(j.error)+'</span>'; return }
     if(!j.day||!j.month){ el.innerHTML='<span style="color:#e5484d">⚠️ Le Worker ne connaît pas encore cette fonction : redéploie-le (<code>wrangler deploy</code>) avec le dernier zip, puis appuie sur 🔄 Actualiser.</span>'; return }
@@ -940,7 +941,7 @@ async function loadUse(fresh){
 $('useRefresh').onclick=()=>loadUse(true);
 $('useCfgBtn').onclick=()=>{ const c=$('useCfg'); c.style.display=c.style.display==='none'?'block':'none' };
 $('useSave').onclick=async()=>{ const r=await fetch(LS('wurl')+'/usage/cfg',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({account:$('useAcc').value,token:$('useTok').value})}).catch(e=>({ok:false,status:e.message}));
-  $('useTok').value=''; if(r.ok){ $('useCfg').style.display='none'; loadUse(true) } else alert('Erreur '+r.status) };
+  $('useTok').value=''; if(r.ok){ $('useCfg').style.display='none'; loadUse(true) } else alert(r.status===405||r.status===404?'Erreur '+r.status+' : redéploie d’abord le Worker avec le dernier zip (wrangler deploy).':r.status===401?'Jeton d’administration BusDirect manquant ou refusé : colle-le dans Réglages.':'Erreur '+r.status) };
 // ---------- Onglet « Adresses & lieux » ----------
 const GEO_CC={CH:'Suisse',LI:'Liechtenstein',FR:'France',DE:'Allemagne',IT:'Italie',AT:'Autriche',BE:'Belgique',NL:'Pays-Bas',LU:'Luxembourg',ES:'Espagne',PT:'Portugal',GB:'Royaume-Uni',IE:'Irlande',DK:'Danemark',SE:'Suède',NO:'Norvège',FI:'Finlande',PL:'Pologne',CZ:'Tchéquie',SK:'Slovaquie',HU:'Hongrie',SI:'Slovénie',HR:'Croatie',RO:'Roumanie',BG:'Bulgarie',GR:'Grèce',EE:'Estonie',LV:'Lettonie',LT:'Lituanie',RS:'Serbie',BA:'Bosnie-Herzégovine',ME:'Monténégro',MK:'Macédoine du Nord',AL:'Albanie',XK:'Kosovo',UA:'Ukraine',MD:'Moldavie',IS:'Islande',MT:'Malte',CY:'Chypre',AD:'Andorre',MC:'Monaco'};
 const flagOf=cc=>String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65));

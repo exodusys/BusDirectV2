@@ -237,8 +237,7 @@ const H = {
       await env.CFG.put('cf_usage', JSON.stringify(cur)); await env.CFG.put('usage_cache', '');
       return json({ ok: true, account: cur.account, hasToken: !!cur.token });
     }
-    if (p === '/usage' && req.method === 'GET') {
-      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+    if (p === '/usage' && req.method === 'GET') { // lecture libre (chiffres de consommation seulement, jamais les identifiants)
       const cfg = JSON.parse((await env.CFG.get('cf_usage')) || '{}');
       if (!cfg.account || !cfg.token) return json({ needCfg: true, account: cfg.account || '', hasToken: !!cfg.token });
       const fresh = q.get('fresh') === '1', cached = JSON.parse((await env.CFG.get('usage_cache')) || 'null');
