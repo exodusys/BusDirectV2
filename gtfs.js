@@ -382,7 +382,10 @@ export async function buildSearch(B, f) {
     list.push([name, +lt.toFixed(5), +ln.toFixed(5), i, tileKey(lt, ln, GRID)]);
   });
   const s = [...groups.values()].flat().map((x) => x.slice(0, 5));
-  await B.put('idx/' + f.id + '/search.json', JSON.stringify({ f: f.id, c: f.country || '', n: f.name || '', at: new Date().toISOString(), s }), { httpMetadata: { contentType: 'application/json' } });
+  const sk = 'idx/' + f.id + '/search.json', body = { f: f.id, c: f.country || '', n: f.name || '', s };
+  const prev = await B.get(sk).then((o) => (o ? o.json() : null)).catch(() => null); // réécrit seulement s'il a changé
+  if (!prev || JSON.stringify({ f: prev.f, c: prev.c, n: prev.n, s: prev.s }) !== JSON.stringify(body))
+    await B.put(sk, JSON.stringify({ ...body, at: new Date().toISOString() }), { httpMetadata: { contentType: 'application/json' } });
   return s.length;
 }
 

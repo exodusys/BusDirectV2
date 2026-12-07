@@ -17,11 +17,12 @@ async function digest(buf) {
   return [...h.slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function pass(env, feeds, state) {
+async function pass(env, feeds, state, t0 = Date.now(), first = true) {
   await Promise.all(feeds.map(async (f) => {
-    const s = (state[f.id] ||= {});
-    const last = Math.max(s.tried || 0, 0);
-    if (Date.now() - last < minGap(f) - Math.min(5e3, minGap(f) / 4)) return; // trop tôt pour ce flux
+    const s = (state[f.id] ||= {}), g = minGap(f);
+    if (g >= 60e3) { // source lente : relevée selon l'horloge (ex. 300 s → 12:00, 12:05, 12:10…), sans mémoriser l'heure du dernier essai
+      if (!first || Math.floor(t0 / g) === Math.floor((t0 - 60e3) / g)) return;
+    } else { const last = Math.max(s.tried || 0, 0); if (Date.now() - last < g - Math.min(5e3, g / 4)) return; } // trop tôt pour ce flux
     if (s.backoff && Date.now() < s.backoff) return; // quota dépassé : on attend
     s.tried = Date.now();
     try {
@@ -49,6 +50,8 @@ export async function pollRt(env, { passes = 2, gap = 30e3 } = {}) {
   const feeds = all.slice(0, RT_MAX(env));
   if (!feeds.length) return;
   const state = JSON.parse((await env.CFG.get('rt_state')) || '{}');
+  const sig = (st) => JSON.stringify(feeds.map((f) => [f.id, st[f.id]?.err || null, st[f.id]?.backoff || 0]));
+  const sig0 = sig(state);
   // Nombre de passages par minute selon le plus petit rafraîchissement choisi (10 s → 6 passages, 30 s → 2, 60 s et plus → 1),
   // en restant sous la limite de 50 requêtes par exécution du forfait gratuit
   const minG = Math.min(...feeds.map((f) => minGap(f) / 1000));
@@ -57,10 +60,14 @@ export async function pollRt(env, { passes = 2, gap = 30e3 } = {}) {
   const t0 = Date.now();
   for (let i = 0; i < passes; i++) {
     if (i) await new Promise((r) => setTimeout(r, Math.max(0, t0 + i * gap - Date.now())));
-    await pass(env, feeds, state);
+    await pass(env, feeds, state, t0, i === 0);
   }
   for (const id of Object.keys(state)) if (!all.some((f) => f.id === id)) delete state[id];
-  state._ = { at: Date.now(), polled: feeds.length, skipped: all.length - feeds.length, max: RT_MAX(env) };
+  // L'état n'est réécrit que s'il a vraiment changé (erreur, pause, source ajoutée/retirée), sinon une fois par jour
+  // (pour l'affichage dans sources.html). Les sources lentes suivent l'horloge : rien à mémoriser entre deux relevés.
+  const lastW = state._?.w || 0, changed = sig(state) !== sig0;
+  if (!changed && Date.now() - lastW < 24 * 3600e3) return;
+  state._ = { at: Date.now(), w: Date.now(), polled: feeds.length, skipped: all.length - feeds.length, max: RT_MAX(env) };
   await env.CFG.put('rt_state', JSON.stringify(state));
 }
 
