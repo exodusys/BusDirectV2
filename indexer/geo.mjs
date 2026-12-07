@@ -75,7 +75,7 @@ async function downloadOne(url, file) {
 const lines = (cmd, args) => { const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'inherit'] }); return createInterface({ input: p.stdout, crlfDelay: Infinity }); };
 
 // ---------- Collecte ----------
-export const GEO_TYPES = ['places', 'addr', 'poi', 'stops', 'colors', 'shapes'], GEO_DEFAULT = ['places', 'addr', 'poi', 'colors'];
+export const GEO_TYPES = ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'walk'], GEO_DEFAULT = ['places', 'addr', 'poi', 'colors'];
 let TYPES = new Set(GEO_DEFAULT); // données choisies pour le pays en cours
 const streets = new Map(); // « rue|localité » → { n, z, c, h: [[numéro, lat, lon]] }
 const places = new Map();  // « nom|lat≈|lon≈ » → [nom, détail, lat, lon, poids]
@@ -261,9 +261,15 @@ export async function main(B) {
         try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); }
         catch (e) { console.error(`${cc} tracés : ${e.message}`); st.errors[cc] = 'tracés : ' + e.message; }
       } else { const ks = []; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); }
+      let walk = null;
+      { const W = await import('./walk.mjs');
+        if (TYPES.has('walk')) { await status(`${cc} : chemins à pied`, cc);
+          try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w)); }
+          catch (e) { console.error(`${cc} chemins à pied : ${e.message}`); st.errors[cc] = 'chemins à pied : ' + e.message; } }
+        else await W.removeWalk(B, cc).catch(() => {}); }
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
       PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
-      index.countries[cc] = { ...(await writeCountry(B, cc)), colors, shapes: shapes?.segs || 0, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
+      index.countries[cc] = { ...(await writeCountry(B, cc)), colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
       await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
       st.done.push(cc); st.cpct = 100;
     } catch (e) { console.error(`${cc} : ${e.message}`); st.errors[cc] = e.message; streets.clear(); places.clear(); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); }
