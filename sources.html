@@ -51,6 +51,7 @@ dialog::backdrop{background:#0008}dialog h2{font-size:17px;margin:0 0 6px}dialog
 dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;margin-top:8px}dialog dd{margin:0;word-break:break-word}
 .sz-ok{background:#22c55e33}.sz-mid{background:#f59e0b44}.sz-big{background:#ef444440}
 #log{white-space:pre-wrap;font:12px ui-monospace,monospace;color:var(--mut);max-height:140px;overflow:auto}
+#tabs{display:flex;gap:6px;flex-wrap:wrap}#tabs button{flex:1 1 40%;min-width:0}
 </style>
 </head>
 <body>
@@ -125,7 +126,26 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <div id="useBody" class="meta" style="margin-top:8px">Chargement…</div>
       <div class="acts" style="margin-top:10px"><button class="sm" id="useRefresh">🔄 Actualiser</button><button class="sm" id="useCfgBtn">⚙️ Identifiants</button></div>
       <div id="useCfg" style="display:none;margin-top:10px">
-        <p class="meta">Il faut l’<b>identifiant de compte</b> Cloudflare (tableau de bord → Workers, colonne de droite « Account ID ») et un <b>jeton API</b> avec la permission « Account → Account Analytics → Read » (Mon profil → Jetons API → Créer un jeton). Ils sont gardés dans le compartiment privé, jamais affichés.</p>
+        <div class="meta" style="line-height:1.5">
+          <p><b>1️⃣ Identifiant de compte (Account ID)</b></p>
+          <ol style="margin:4px 0 10px 18px">
+            <li>Ouvre <a href="https://dash.cloudflare.com" target="_blank" rel="noopener">dash.cloudflare.com</a> et connecte-toi.</li>
+            <li>Regarde l’adresse de la page : <code>dash.cloudflare.com/<b>xxxxxxxx…</b>/…</code> — la longue suite de 32 lettres et chiffres juste après le premier « / » est ton identifiant de compte.</li>
+            <li>Autre façon : menu ☰ → <b>Workers &amp; Pages</b> → dans la colonne de droite (ou en bas sur téléphone), ligne <b>Account ID</b> → bouton copier.</li>
+            <li>Colle-le dans le premier champ ci-dessous.</li>
+          </ol>
+          <p><b>2️⃣ Jeton API (lecture des statistiques)</b></p>
+          <ol style="margin:4px 0 10px 18px">
+            <li>Ouvre <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">dash.cloudflare.com/profile/api-tokens</a> (icône 👤 en haut à droite → <b>Mon profil</b> → <b>Jetons API</b>).</li>
+            <li>Appuie sur <b>Créer un jeton</b>, puis tout en bas sur <b>Créer un jeton personnalisé → Commencer</b>.</li>
+            <li><b>Nom du jeton</b> : par exemple « BusDirect statistiques ».</li>
+            <li><b>Autorisations</b> : choisis <b>Compte</b> → <b>Account Analytics</b> (Analyses du compte) → <b>Lecture</b>. Rien d’autre.</li>
+            <li><b>Ressources du compte</b> : <b>Inclure</b> → ton compte.</li>
+            <li>Laisse le reste tel quel → <b>Continuer vers le résumé</b> → <b>Créer le jeton</b>.</li>
+            <li>Copie le jeton affiché (il n’est montré qu’<b>une seule fois</b>) et colle-le dans le deuxième champ ci-dessous.</li>
+          </ol>
+          <p><b>3️⃣ Enregistrer</b> : appuie sur « Enregistrer ». Les deux valeurs sont gardées dans le compartiment privé et ne sont jamais réaffichées. Ce jeton ne peut que <b>lire</b> des statistiques : il ne permet de rien modifier.</p>
+        </div>
         <input id="useAcc" placeholder="Identifiant de compte (Account ID)" style="width:100%;margin:4px 0">
         <input id="useTok" type="password" placeholder="Jeton API (laisser vide pour garder l’actuel)" style="width:100%;margin:4px 0">
         <button class="sm" id="useSave">Enregistrer</button>
@@ -894,6 +914,7 @@ async function loadUse(fresh){
   try{ const r=await fetch(LS('wurl')+'/usage'+(fresh?'?fresh=1':''),{headers:auth(),cache:'no-store'}); const j=await r.json().catch(()=>({error:'réponse illisible ('+r.status+')'}));
     if(j.needCfg){ el.innerHTML='Renseigne d’abord l’identifiant de compte et le jeton API (bouton ⚙️ Identifiants).'; $('useCfg').style.display='block'; $('useAcc').value=j.account||''; return }
     if(j.error){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(j.error)+'</span>'; return }
+    if(!j.day||!j.month){ el.innerHTML='<span style="color:#e5484d">⚠️ Le Worker ne connaît pas encore cette fonction : redéploie-le (<code>wrangler deploy</code>) avec le dernier zip, puis appuie sur 🔄 Actualiser.</span>'; return }
     const L=j.limits, b=Object.entries(j.buckets||{}).map(([n,x])=>`<li><b>${esc(n)}</b> : ${fmtB(x.size)} · ${fmtN(x.objects)} objets · A ${fmtN(x.a)} · B ${fmtN(x.b)}</li>`).join('');
     el.innerHTML=`<p><b>Requêtes Worker — aujourd’hui</b> (du ${fmtD(j.day.from)} au ${fmtD(j.day.to)})<br>${fmtN(j.day.requests)} / ${fmtN(L.requestsDay)} par jour</p>${useBar(j.day.requests,L.requestsDay)}
       <p><b>Requêtes Worker — ce mois</b> (du ${fmtD(j.month.from)} au ${fmtD(j.month.to)})<br>${fmtN(j.month.requests)}</p>
