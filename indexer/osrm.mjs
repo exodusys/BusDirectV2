@@ -23,6 +23,13 @@ export function routerFor(cc, pbf) {
   })();
   up.set(cc, p); return p;
 }
+// Parcours avec étapes : un tracé par tronçon (entre deux étapes), demi-tour interdit aux étapes
+export async function routeLegs(base, pts) {
+  const url = `${base}/route/v1/driving/${pts.map((p) => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(';')}?overview=false&steps=true&geometries=geojson&continue_straight=true`;
+  const r = await fetch(url).catch(() => null); if (!r || !r.ok) return null;
+  const j = await r.json().catch(() => null); if (!j || j.code !== 'Ok' || !j.routes?.[0]) return null;
+  return j.routes[0].legs.map((L) => { const c = []; for (const st of L.steps || []) for (const q of st.geometry?.coordinates || []) { const l = c[c.length - 1]; if (!l || l[0] !== q[0] || l[1] !== q[1]) c.push(q); } return { coords: c, dist: L.distance }; });
+}
 // pts : [[lon, lat], ...] → { coords: [[lon, lat], ...], dist (m) } ou null
 export async function routeLine(base, pts) {
   const url = `${base}/route/v1/driving/${pts.map((p) => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(';')}?overview=full&geometries=geojson&continue_straight=false`;
@@ -49,7 +56,7 @@ const hav = (a, b) => { const r = Math.PI / 180, x = (b[0] - a[0]) * r * Math.co
 
 // Tracés de toutes les sources GTFS installées du pays → geo/<CC>/sh/<xx>.json (256 paquets, compartiment public)
 export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
-  const segs = new Map(); // clé → [kind, a, b]
+  const segs = new Map(), pats = new Map(); // clé → [kind, a, b] ; suites d'arrêts (parcours) → [kind, points]
   for (const f of feeds) {
     const mo = await B.get(`idx/${f.id}/meta.json`); if (!mo) continue;
     const meta = await mo.json(), hb = meta.h?.b || {};
@@ -60,7 +67,8 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
       const pk = await o.json();
       for (const t of pk.t) { if (t[5] >= 0 && meta.shapes) continue;
         const k = kindOf((pk.r[t[1]] || [])[2]); if (!k) continue;
-        const st = t[4];
+        const st = t[4], pp = st.map((x) => pk.s[x[0]]).filter(Boolean).map((A) => [A[3], A[2]]);
+        if (pp.length > 1) { const pkey = k + pp.map((q) => q[0].toFixed(5) + ',' + q[1].toFixed(5)).join(';'); if (!pats.has(pkey)) pats.set(pkey, [k, pp]); }
         for (let j = 0; j + 1 < st.length; j++) { const A = pk.s[st[j][0]], Z = pk.s[st[j + 1][0]]; if (!A || !Z) continue;
           const a = [A[3], A[2]], b = [Z[3], Z[2]], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b]); } }
       if (++n % 50 === 0) prog(5 + (n / names.length) * 20, `tracés : lecture des courses ${f.name || f.id} (${n}/${names.length})`); } }));
@@ -68,15 +76,25 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   if (!segs.size) throw new Error(feeds.length ? 'aucune course lue : attends la fin de l’indexation de l’horaire puis relance « Mettre à jour »' : 'aucun horaire GTFS installé pour ce pays');
   prog(25, `tracés : préparation des cartes routières et ferroviaires`);
   const srv = await routerFor(cc, pbf); if (!srv) throw new Error('OSRM indisponible');
-  const packs = Array.from({ length: 256 }, () => ({})), list = [...segs.entries()]; let i = 0, done = 0, ok = 0, lastP = 0;
-  const work = async () => { while (i < list.length) { const [key, [k, a, b]] = list[i++];
-    const r = await routeLine(k === 'C' ? srv.car : srv.rail, [a, b]).catch(() => null);
-    if (r && r.coords.length > 1 && r.dist < hav(a, b) * 2.5 + 800) {
-      // ≈ 7 m de tolérance, sans les deux arrêts (déjà connus de l'app) ; tronçon presque droit : rien à stocker
-      // tracé complet, du point de la route le plus proche de l'arrêt de départ à celui de l'arrêt d'arrivée (toujours gardé, même droit)
-      const line = simplify(r.coords, 0.00006); { const h = fnv(key); packs[h & 255][h.toString(36)] = enc5(line, a); ok++; } }
-    if (++done - lastP >= 2000) { lastP = done; prog(30 + (done / list.length) * 60, `tracés : ${done.toLocaleString('fr-CH')}/${list.length.toLocaleString('fr-CH')} tronçons`); } } };
-  await Promise.all(Array.from({ length: 64 }, work)); // 64 requêtes OSRM simultanées
+  // 1) Parcours entiers (tous les arrêts d'une course comme étapes, sans demi-tour aux arrêts) : chaque tronçon suit la route
+  //    dans le bon sens, sans boucle autour d'un giratoire ni aller-retour. Un tronçon partagé garde le tracé du 1er parcours (ordre fixe).
+  const packs = Array.from({ length: 256 }, () => ({})), best = new Map(), plist = [...pats.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1));
+  let i = 0, done = 0, ok = 0, lastP = 0;
+  const keep = (pi, k, a, b, coords, dist) => { if (!coords || coords.length < 2 || !(dist < hav(a, b) * 2.5 + 800)) return;
+    const key = segKey(k, a, b), cur = best.get(key); if (!cur || pi < cur[0]) best.set(key, [pi, a, coords]); };
+  const work = async () => { while (i < plist.length) { const pi = i++, [, [k, pts]] = plist[pi];
+    for (let s0 = 0; s0 < pts.length - 1; s0 += 79) { const part = pts.slice(s0, s0 + 80);
+      const legs = await routeLegs(k === 'C' ? srv.car : srv.rail, part).catch(() => null);
+      if (legs) legs.forEach((L, j) => keep(pi, k, part[j], part[j + 1], L.coords, L.dist)); }
+    if (++done - lastP >= 1000) { lastP = done; prog(30 + (done / plist.length) * 45, `tracés : ${done.toLocaleString('fr-CH')}/${plist.length.toLocaleString('fr-CH')} parcours`); } } };
+  await Promise.all(Array.from({ length: 48 }, work));
+  // 2) Tronçons restés sans tracé (parcours refusé par OSRM) : un par un
+  const rest = [...segs.entries()].filter(([key]) => !best.has(key)); i = 0;
+  const work2 = async () => { while (i < rest.length) { const [, [k, a, b]] = rest[i++];
+    const r = await routeLine(k === 'C' ? srv.car : srv.rail, [a, b]).catch(() => null); if (r) keep(1e9, k, a, b, r.coords, r.dist); } };
+  await Promise.all(Array.from({ length: 48 }, work2));
+  for (const [key, [, a, coords]] of best) { const h = fnv(key); packs[h & 255][h.toString(36)] = enc5(simplify(coords, 0.00002), a); ok++; } // ≈ 2 m : giratoires bien ronds
+  const list = [...segs.keys()];
   let bytes = 0;
   const { gzipSync } = await import('node:zlib'), { createHash } = await import('node:crypto');
   // incrémental : un paquet n'est renvoyé que si son contenu a changé (empreintes dans sh/manifest.json)
