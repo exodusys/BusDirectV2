@@ -154,6 +154,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
   </section>
   <section id="geoMain">
     <div class="card" style="display:block">
+      <div id="ghRunGeo" class="meta" style="margin-bottom:8px"></div>
       <b>🏠 Base d’adresses, lieux et POI</b>
       <div class="meta" style="margin-top:4px">Recherche des adresses, villes, quartiers, gares et lieux (POI) dans l’onglet Parcours de l’app, <b>sans serveur externe</b> : GitHub Actions prépare les fichiers, R2 les stocke, le téléphone cherche dedans. Utilisable commercialement (mention des sources affichée dans l’app).</div>
       <div class="meta" style="margin-top:6px">Sources : 🇨🇭 🇱🇮 répertoire officiel des adresses de bâtiments (swisstopo) + lieux OpenStreetMap · autres pays : OpenStreetMap (© contributeurs OpenStreetMap, ODbL), extraits Geofabrik.</div>
@@ -951,7 +952,7 @@ const GEO_T=[['places','🏙️ Lieux'],['addr','🏠 Adresses'],['poi','📍 PO
 const typesOf=c=>geoTypes[c]||GEO_DEF;
 const fmtMo2=b=>!b?'0 Mo':b>1e9?(b/1e9).toFixed(2).replace('.',',')+' Go':(b/1e6).toFixed(1).replace('.',',')+' Mo';
 async function loadGeo(){
-  clearTimeout(gTimer); const w=LS('wurl'); if(!w)return;
+  clearTimeout(gTimer); const w=LS('wurl'); if(!w)return; loadGithub();
   try{
     const j=geoData=await (await fetch(w+'/geo',{cache:'no-store'})).json();
     if(!geoSel){ geoSel=new Set(j.countries||j.feedCountries||[]); geoTypes={...(j.types||{})} }
@@ -1044,15 +1045,22 @@ function renderStorage(){
       <div class="meta" style="margin-top:4px">${j.total>j.free?'⚠️ Au-delà de 10 Go, Cloudflare facture environ 0,015 $ par Go et par mois.':'R2 n’a pas de limite stricte : au-delà des 10 Go gratuits, le stockage est facturé.'}</div>`;
   }catch(e){el.innerHTML='<b>Stockage Cloudflare R2</b><div class="meta">Indisponible : '+e.message+'</div>'}
 }
+
+// Workflows GitHub en cours et en attente (indexation des horaires, Adresses & lieux), sur les deux onglets
+function ghRunsHTML(runs){
+  if(!runs||!runs.length) return '⚪ Aucun workflow GitHub en cours ni en attente.';
+  const st=s=>s==='in_progress'?'🟡 en cours':s==='queued'||s==='waiting'||s==='pending'||s==='requested'?'⏳ en attente':s==='completed'?'✅ terminé':s;
+  const jn=n=>/geo/i.test(n)?'Adresses & lieux':/index/i.test(n)?'Indexation des horaires':n;
+  const mins=t=>t?Math.max(1,Math.round((Date.now()-new Date(t))/60000))+' min':'';
+  return runs.map(r=>`<div style="margin:4px 0">${st(r.status)} · <b>${esc(r.title||'Workflow')}</b>${r.status==='in_progress'?' depuis '+mins(r.started):''} · <a target="_blank" rel="noopener" href="${esc(r.url)}">journal</a>`+
+    ((r.jobs||[]).filter(j=>j.status!=='completed'||j.conclusion!=='skipped').map(j=>`<div class="meta" style="margin-left:14px">↳ ${esc(jn(j.name))} : ${st(j.status)}${j.status==='in_progress'&&j.started?' depuis '+mins(j.started):''}${j.step?' — '+esc(j.step):''}${j.status==='completed'&&j.conclusion&&j.conclusion!=='success'?' ('+esc(j.conclusion)+')':''}</div>`).join(''))+'</div>').join('') }
 async function loadGithub(){
   const el=$('ghRun'), w=LS('wurl'); if(!w)return;
   try{
     const j=await (await fetch(w+'/github',{cache:'no-store'})).json();
     if(!j.configured){el.textContent='GitHub Actions : ajoute le secret GH_TOKEN au Worker pour voir et arrêter l’indexation d’ici.';return}
     if(j.error){el.textContent='GitHub Actions : '+j.error;return}
-    const r=j.runs[0];
-    el.innerHTML=r?`🟡 Indexation GitHub ${r.status==='queued'?'en file':'en cours depuis '+Math.max(1,Math.round((Date.now()-new Date(r.started))/60000))+' min'} · <a target="_blank" rel="noopener">voir le journal</a>`:'⚪ Aucune indexation GitHub en cours.';
-    if(r)el.querySelector('a').href=r.url;
+    el.innerHTML=ghRunsHTML(j.runs); const g2=$('ghRunGeo'); if(g2) g2.innerHTML=el.innerHTML;
   }catch(e){el.textContent=''}
 }
 async function loadInst(){
@@ -1207,7 +1215,7 @@ $('iStop').onclick=async()=>{
     if(!r.ok){log('Erreur '+r.status+' : '+(j.error||''));return}
     log(j.cancelled?'⏹ Workflow GitHub arrêté ('+j.cancelled+' exécution(s) annulée(s)).':'⏹ Signal d’arrêt envoyé'+(j.error?' — '+j.error:'')+'.');
     // GitHub met quelques secondes à confirmer l'annulation
-    for(let i=0;i<6;i++){await new Promise(ok=>setTimeout(ok,5000));await loadGithub();if(/Aucune indexation/.test($('ghRun').textContent)){log('✅ Plus aucune indexation GitHub en cours.');break}}
+    for(let i=0;i<6;i++){await new Promise(ok=>setTimeout(ok,5000));await loadGithub();if(/Aucun workflow/.test($('ghRun').textContent)){log('✅ Plus aucune indexation GitHub en cours.');break}}
   }catch(e){log('Erreur : '+e.message)}
   loadInst();
 };

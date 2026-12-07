@@ -38,8 +38,14 @@ async function indexRuns(env) {
     if (r.status === 403 || r.status === 404) throw new Error('GitHub ' + r.status + ' : vérifie GH_REPO (' + env.GH_REPO + ') et la permission « Actions : Read and write » du token');
     if (!r.ok) throw new Error('GitHub ' + r.status);
     for (const x of (await r.json()).workflow_runs || [])
-      if (/busdirect-index/.test(x.path || '') || /indexation GTFS/.test(x.name || '')) out.push({ id: x.id, status: x.status, started: x.run_started_at || x.created_at, url: x.html_url, event: x.event });
+      if (/busdirect-index/.test(x.path || '') || /indexation GTFS/.test(x.name || '')) out.push({ id: x.id, status: x.status, started: x.run_started_at || x.created_at, url: x.html_url, event: x.event, title: x.display_title || x.name || '' });
   }
+  // détail des tâches de chaque exécution (indexation des horaires / adresses & lieux) et de l'étape en cours
+  await Promise.all(out.slice(0, 8).map(async (run) => {
+    try { const r = await gh(env, `/actions/runs/${run.id}/jobs?per_page=20`); if (!r.ok) return;
+      run.jobs = ((await r.json()).jobs || []).map((jb) => { const st = (jb.steps || []).find((s) => s.status === 'in_progress');
+        return { name: jb.name, status: jb.status, conclusion: jb.conclusion, step: st ? st.name : '', started: jb.started_at }; });
+    } catch {} }));
   return out;
 }
 
