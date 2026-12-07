@@ -120,7 +120,7 @@ const H = {
     if (p === '/geo' && req.method === 'GET') {
       const [c, st, ix] = await Promise.all([env.CFG.get('geo'), env.CFG.get('geo_status'), env.BUCKET.get('geo/index.json')]);
       const cfg = JSON.parse(c || '{}'), feedCC = [...new Set((await getConfig(env)).map((f) => String(f.country || '').toUpperCase()).filter(Boolean))];
-      return json({ countries: cfg.countries || null, types: cfg.types || {}, feedCountries: feedCC, status: JSON.parse(st || 'null'), index: ix ? await ix.json() : { countries: {} } }, 200, { 'Cache-Control': 'no-store' });
+      return json({ countries: cfg.countries || null, types: cfg.types || {}, feedCountries: feedCC, status: JSON.parse(st || 'null'), index: ix ? await gunzipJson(ix) : { countries: {} } }, 200, { 'Cache-Control': 'no-store' });
     }
     if (p === '/geo' && req.method === 'PUT') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
@@ -458,6 +458,10 @@ const H = {
   },
 };
 
+// geo/index.json est compressé (gzip) : décompression ici si besoin
+async function gunzipJson(o) { let u = new Uint8Array(await o.arrayBuffer());
+  if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  return JSON.parse(new TextDecoder().decode(u)); }
 export default {
   async fetch(req, env, ctx) {
     // Toute erreur renvoie du JSON avec CORS (sinon le navigateur affiche « Load failed »)
