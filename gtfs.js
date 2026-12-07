@@ -102,6 +102,13 @@ export async function buildIndex(B, f, progress = async () => {}) {
     return await buildIndexInner(B, f, progress);
   } finally { release(); }
 }
+const GZ7 = new TextEncoder().encode('gz7|');
+const concat7 = (raw) => { const u = new Uint8Array(GZ7.length + raw.length); u.set(GZ7); u.set(raw, GZ7.length); return u; };
+let zlib7 = null;
+async function gzip7(raw) { // compression maximale sous Node (GitHub), standard dans le Worker
+  if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); return new Uint8Array(zlib7.gzipSync(raw, { level: 9 })); }
+  return new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+}
 async function buildIndexInner(B, f, progress) {
   const key = 'gtfs/' + f.id + '.zip';
   const ents = await zipEntries(B, key);
@@ -245,11 +252,14 @@ async function buildIndexInner(B, f, progress) {
   const have = new Set(); { let cur; do { const l = await B.list({ prefix: `idx/${f.id}/o/`, cursor: cur, limit: 1000 }); l.objects.forEach((o) => have.add(o.key)); cur = l.truncated ? l.cursor : null; } while (cur); }
   const HX = { t: {}, b: {}, c: {}, sh: {}, d: {} }, used = new Set();
   const putObj = async (kind, name, body) => {
-    const d = new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(body)));
+    // format 7 : fichiers compressés (gzip, décompressés par le navigateur) ; départs en binaire brut
+    const raw = typeof body === 'string' ? new TextEncoder().encode(body) : body;
+    const d = new Uint8Array(await crypto.subtle.digest('SHA-1', concat7(raw)));
     const h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`;
     HX[kind][name] = h; used.add(key);
     if (have.has(key)) { skipped++; return; }
-    have.add(key); wb += body.length; written++; await B.put(key, body, { httpMetadata: { contentType: 'application/json', cacheControl: 'public, max-age=31536000, immutable' } });
+    const gz = await gzip7(raw);
+    have.add(key); wb += gz.length; written++; await B.put(key, gz, { httpMetadata: { contentType: typeof body === 'string' ? 'application/json' : 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } });
   };
   const v = Date.now().toString(36), pre = `idx/${f.id}/${v}/`;
   const R = (ri) => routes[ri], H = (hi) => heads[hi];
@@ -271,7 +281,7 @@ async function buildIndexInner(B, f, progress) {
       const n = a.length / 7, idx = Array.from({ length: n }, (_, j) => j).sort((u, v) => a[u * 7] - a[v * 7]), out = new Int32Array(a.length);
       idx.forEach((j, o) => { for (let c = 0; c < 7; c++) out[o * 7 + c] = a[j * 7 + c]; });
       t.n[g] = n;
-      await putObj('d', g, i32b64(out));
+      await putObj('d', g, new Uint8Array(out.buffer));
     }
     return putObj('t', tileKeys[x], JSON.stringify(t));
   });
@@ -310,7 +320,7 @@ async function buildIndexInner(B, f, progress) {
   if (failed) throw failed.reason;
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 6, h: HX, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 7, h: HX, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');

@@ -36,7 +36,7 @@ async function info(env, id) {
   const load = () => { let p = infoP.get(id); if (!p) { p = (async () => {
     const o = await env.BUCKET.get(`idx/${id}/meta.json`);
     let I = null;
-    if (o) { I = await o.json(); if (![3, 4, 5, 6].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
     mem.infos.set(id, { at: Date.now(), I }); return I;
   })().finally(() => infoP.delete(id)); infoP.set(id, p); } return p; };
   if (c) { if (Date.now() - c.at > 120e3) load().catch(() => {}); return c.I; }
@@ -49,11 +49,18 @@ const fkey = (I, kind, name) => (I.h ? (I.h[kind]?.[name] ? `idx/${I.id}/o/${I.h
 const BIG = typeof window !== 'undefined' ? 0.6 : 1, inflight = new Map();
 // Dalles : mémoire limitée par la taille réelle des fichiers (une dalle de centre-ville peut peser plusieurs Mo)
 const TILE_BUDGET = typeof window !== 'undefined' ? 20e6 : 400e6, tileW = new Map(); let tileTotal = 0;
+// Fichiers d'index compressés (format 7) : le navigateur les décompresse d'habitude tout seul ; sinon on le fait ici
+async function bytesOf(o) {
+  let u = new Uint8Array(await o.arrayBuffer());
+  if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  return u;
+}
+const textOf = async (o) => new TextDecoder().decode(await bytesOf(o));
 async function getJson(env, key, cache, max) {
   if (!key) return null;
   if (cache.has(key)) { const v = cache.get(key); cache.delete(key); cache.set(key, v); return v; }
   let p = inflight.get(key);
-  if (!p) { p = env.BUCKET.get(key).then(async (o) => { if (!o) return [null, 0]; if (!o.text) { const v = await o.json(); return [v, 1e5]; } const t = await o.text(); return [JSON.parse(t), t.length]; }).finally(() => inflight.delete(key)); inflight.set(key, p); }
+  if (!p) { p = env.BUCKET.get(key).then(async (o) => { if (!o) return [null, 0]; if (!o.arrayBuffer) { const v = await o.json(); return [v, 1e5]; } const t = await textOf(o); return [JSON.parse(t), t.length]; }).finally(() => inflight.delete(key)); inflight.set(key, p); }
   const [v, w] = await p;
   cache.set(key, v);
   if (cache === mem.tiles) {
@@ -182,7 +189,7 @@ async function shapeSlice(env, I, sh, A, Bs, mids) {
   if (sh == null || sh < 0 || !I.shapes) return null;
   const k = fkey(I, 'sh', sh >> 6); if (!k) return null;
   let pack = mem.shapes.get(k);
-  if (!pack) { const o = await env.BUCKET.get(k); if (!o) return null; pack = await o.json(); lru(mem.shapes, k, pack, 40); }
+  if (!pack) { const o = await env.BUCKET.get(k); if (!o) return null; pack = JSON.parse(await textOf(o)); lru(mem.shapes, k, pack, 40); }
   const enc = pack[sh]; if (!enc) return null;
   const c = decPoly5(enc);
   const near = (s, from) => { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const d = (c[i][0] - s[3]) ** 2 + (c[i][1] - s[2]) ** 2; if (d < bd) { bd = d; bi = i; } } return [bi, bd]; };
@@ -205,7 +212,7 @@ async function geoShape(env, I, rtype, pts) {
     const a = pts[j], b = pts[j + 1], h = fnv(k + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5));
     const pk = `geo/${cc}/sh/${(h & 255).toString(16).padStart(2, '0')}.json`;
     let pack = mem.geoSh.get(pk);
-    if (pack === undefined) { const p = (async () => { const o = await env.BUCKET.get(pk).catch(() => null); return o ? o.json().catch(() => null) : null; })(); mem.geoSh.set(pk, p); pack = p; }
+    if (pack === undefined) { const p = (async () => { const o = await env.BUCKET.get(pk).catch(() => null); return o ? textOf(o).then(JSON.parse).catch(() => null) : null; })(); mem.geoSh.set(pk, p); pack = p; }
     pack = await pack; if (pack === null && j === 0) return null; // pas de tracés pour ce pays
     const enc = pack && pack[h.toString(36)];
     if (enc) { out.push(...decPoly5(enc, a), b); any = true; } else out.push(b); // points intermédiaires, relatifs à l'arrêt de départ
@@ -289,7 +296,7 @@ async function stopDeps(env, I, g, T) {
   const key = fkey(I, 'd', g); if (!key) return null;
   if (depMem.has(key)) { const v = depMem.get(key); depMem.delete(key); depMem.set(key, v); return v; }
   let p = depInflight.get(key);
-  if (!p) { p = env.BUCKET.get(key).then(async (o) => (o ? b64i32(o.text ? await o.text() : JSON.stringify(await o.json())) : null)).finally(() => depInflight.delete(key)); depInflight.set(key, p); }
+  if (!p) { p = env.BUCKET.get(key).then(async (o) => { if (!o) return null; if (I.fmt >= 7) { const u = await bytesOf(o); return new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2); } return b64i32(o.arrayBuffer ? await textOf(o) : JSON.stringify(await o.json())); }).finally(() => depInflight.delete(key)); depInflight.set(key, p); }
   const a = await p; if (!a) return null;
   if (!depMem.has(key)) { depMem.set(key, a); depTotal += a.byteLength; while (depTotal > DEP_BUDGET && depMem.size > 2) { const k0 = depMem.keys().next().value; depTotal -= depMem.get(k0).byteLength; depMem.delete(k0); } }
   return a;
