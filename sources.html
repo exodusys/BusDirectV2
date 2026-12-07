@@ -947,7 +947,7 @@ const GEO_CC={CH:'Suisse',LI:'Liechtenstein',FR:'France',DE:'Allemagne',IT:'Ital
 const flagOf=cc=>String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65));
 let gTimer=null, geoSel=null, geoData=null, geoTypes={}, geoLaunch=0;
 const geoPct=st=>!st||!st.countries?.length?0:Math.min(100,Math.round((st.done.length+(st.current&&!st.done.includes(st.current)?(st.cpct||0)/100:0))/st.countries.length*100));
-const GEO_T=[['places','🏙️ Lieux'],['addr','🏠 Adresses'],['poi','📍 POI'],['stops','🚏 Arrêts'],['colors','🎨 Couleurs des lignes'],['shapes','🛣️ Tracés des lignes (suivent la route)'],['walk','🚶 Chemins à pied (trottoirs, passages, gares)']], GEO_DEF=['places','addr','poi','colors'];
+const GEO_T=[['places','🏙️ Lieux'],['addr','🏠 Adresses'],['poi','📍 POI'],['stops','🚏 Arrêts'],['colors','🎨 Couleurs des lignes'],['shapes','🛣️ Tracés des lignes (suivent la route)'],['walk','🚶 Chemins à pied (trottoirs, passages, gares)'],['near','📍 Adresse de ma position (remplace Nominatim)']], GEO_DEF=['places','addr','poi','colors'];
 const typesOf=c=>geoTypes[c]||GEO_DEF;
 const fmtMo2=b=>!b?'0 Mo':b>1e9?(b/1e9).toFixed(2).replace('.',',')+' Go':(b/1e6).toFixed(1).replace('.',',')+' Mo';
 async function loadGeo(){
@@ -968,6 +968,7 @@ async function loadGeo(){
   }catch(e){ $('geoState').innerHTML='<b>État</b><div class="meta">⚠️ Worker injoignable : '+esc(e.message)+'</div>' }
 }
 const geoOpen=new Set();
+const fmtSz=b=>b>=1e9?(b/1e9).toFixed(2).replace('.',',')+' Go':b>=1e6?(b/1e6).toFixed(1).replace('.',',')+' Mo':Math.max(1,Math.round(b/1e3))+' Ko';
 function renderGeoCC(){
   const q=nrm($('geoQ').value), feed=new Set(geoData?.feedCountries||[]), ix=geoData?.index?.countries||{}, st=geoData?.status;
   const run=st&&st.running&&Date.now()-new Date(st.beat||st.startedAt)<20*60e3;
@@ -981,7 +982,7 @@ function renderGeoCC(){
       return `<div class="geo-row${open?' open':''}"><div class="geo-h"><input type="checkbox" data-cc="${c}" ${geoSel.has(c)?'checked':''}><span class="geo-n" data-open="${c}"><b>${flagOf(c)} ${n}</b>${feed.has(c)?' <small class="meta">GTFS</small>':''}<span class="geo-chip">${chip} <i>${typesOf(c).length}/${GEO_T.length}</i> ${open?'▾':'▸'}</span></span></div>
         ${busy?`<div class="pbar"><i style="width:${st.cpct||0}%"></i></div>`:''}
         ${open?`<div class="meta" style="margin-top:6px">${state}</div>
-        <div class="geo-t">${GEO_T.map(([t,l])=>`<label><input type="checkbox" data-t="${t}" data-c="${c}" ${typesOf(c).includes(t)?'checked':''}> ${l}</label>`).join('')}</div>
+        <div class="geo-t">${GEO_T.map(([t,l])=>{ const sz=x&&x.sizes&&x.sizes[t]; return `<label><input type="checkbox" data-t="${t}" data-c="${c}" ${typesOf(c).includes(t)?'checked':''}> ${l}${sz?` <small class="meta">· ${fmtSz(sz)}</small>`:''}</label>` }).join('')}${x&&x.sizes?`<div class="meta" style="margin-top:4px">Total sur R2 : <b>${fmtSz(Object.values(x.sizes).reduce((a,b)=>a+b,0))}</b> (fichiers compressés)</div>`:''}</div>
         <div class="acts"><button class="sm" data-run="${c}">${x?'🔄 Mettre à jour':'⬇️ Préparer'}</button>${x?`<button class="sm" data-rm="${c}">🗑️ Retirer</button>`:''}</div>`:''}</div>` }).join('');
   $('geoCC').querySelectorAll('[data-open]').forEach(e=>e.onclick=()=>{ const c=e.dataset.open; geoOpen.has(c)?geoOpen.delete(c):geoOpen.add(c); renderGeoCC() });
   $('geoCC').querySelectorAll('input[data-cc]').forEach(i=>i.onchange=()=>{ i.checked?geoSel.add(i.dataset.cc):geoSel.delete(i.dataset.cc); renderGeoCC(); saveGeoCfg() });

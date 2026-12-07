@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-07-att60'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-07-acces1'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -370,7 +370,7 @@ function locate(force){
 
  
 /* Recherche : uniquement OpenStreetMap (Nominatim), directement depuis l'app (aucun appel au Worker). */
-async function geocodeOSM(text){
+async function geocodeOSM(text){ return []; // Nominatim retiré : recherche uniquement dans la base « Adresses & lieux » et les arrêts GTFS
   const vb=pos?`&viewbox=${pos.lon-0.6},${pos.lat+0.4},${pos.lon+0.6},${pos.lat-0.4}`:'';
   const r=await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=15&accept-language=fr&q=${encodeURIComponent(text)}${vb}`);
   if(!r.ok) throw new Error('osm '+r.status);
@@ -1762,15 +1762,29 @@ function dist(a,b){const R=6371,dLa=(b.lat-a.lat)*Math.PI/180,dLo=(b.lon-a.lon)*
 let CANTON=null, cantonKey='';
  
 let addrPos=null, addrT=0, addrBusy=false;
+// Adresse la plus proche : zones « Adresse de ma position » (geo/<pays>/near/<lat>_<lon>.json, 0,05°)
+const nearMem=new Map(); let nearCCs=null;
+async function nearAddr(p){
+  if(!p||!Number.isFinite(+p.lat)) return null;
+  if(!nearCCs){ const ix=(await r2json('geo/index.json').catch(()=>null))||{countries:{}}; nearCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.near).map(([c])=>c) }
+  if(!nearCCs.length) return null;
+  const la0=Math.floor(p.lat*20), lo0=Math.floor(p.lon*20), keys=[];
+  for(let a=-1;a<=1;a++) for(let b=-1;b<=1;b++) keys.push((la0+a)+'_'+(lo0+b));
+  const parts=await Promise.all(keys.flatMap(k=>nearCCs.map(cc=>{ const key='geo/'+cc+'/near/'+k+'.json'; if(!nearMem.has(key)) nearMem.set(key,r2json(key).then(v=>v?{cc,v}:null).catch(()=>null)); return nearMem.get(key) })));
+  while(nearMem.size>80) nearMem.delete(nearMem.keys().next().value);
+  let best=null; const kx=Math.cos(p.lat*Math.PI/180);
+  for(const part of parts){ if(!part) continue;
+    for(const [n,zl,L,O,nums,canton] of part.v) for(const h of String(nums||'').split('|')){ const [num,dla,dlo]=h.split(':');
+      const la=L+(+dla||0)/1e5, lo=O+(+dlo||0)/1e5, d=((la-p.lat)**2+((lo-p.lon)*kx)**2);
+      if(!best||d<best.d) best={d,street:n,num,zl,canton,cc:part.cc} } }
+  return best&&best.d<(0.01*0.01)?best:null } // à moins d'environ 1 km
 function updateAddr(){
   const el=$('#locLabel'); if(!el||!pos) return;
   if(addrBusy||(addrPos&&dist(addrPos,pos)<0.04)||Date.now()-addrT<10000) return;    
   addrBusy=true; addrT=Date.now(); const q={...pos};
-  fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${q.lat}&lon=${q.lon}&accept-language=fr`)
-    .then(r=>r.json()).then(j=>{ const a=j&&j.address||{};
-      const l1=[a.road||a.pedestrian||a.footway||a.square||a.place||a.neighbourhood||a.suburb||'', a.house_number||''].filter(Boolean).join(' ');
-      const l2=[a.postcode||'', a.city||a.town||a.village||a.municipality||a.hamlet||''].filter(Boolean).join(' ');
-      if(l2){ el.innerHTML=`<span>${esc(l2)}</span>`; addrPos=q }    
+  nearAddr(q).then(r=>{ // adresse de la position : base « Adresses & lieux » (plus de Nominatim)
+      const l2=r?r.zl:'';
+      if(l2){ el.innerHTML=`<span>${esc(l2)}</span>`; addrPos=q }
       else if(!addrPos) el.textContent=nearestRegion().name })
     .catch(()=>{ if(!addrPos) el.textContent=nearestRegion().name })
     .finally(()=>{ addrBusy=false });
@@ -1780,10 +1794,9 @@ function fetchCanton(){
   if(key===cantonKey) return; cantonKey=key;
   const cache=store.get('cantonCache',{});
   if(cache[key]!==undefined){CANTON=cache[key];applySmsTab();if($('#v-tickets').classList.contains('active'))renderSMS();return}
-  fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=5&lat=${pos.lat}&lon=${pos.lon}&accept-language=fr`)
-    .then(r=>r.json()).then(j=>{
-      const a=j&&j.address||{}, iso=a['ISO3166-2-lvl4']||'';
-      CANTON=(a.country_code==='ch'&&/^CH-/.test(iso))?iso.slice(3):'';
+  nearAddr(pos).then(r=>{ // canton : base « Adresses & lieux » (adresses officielles swisstopo), plus de Nominatim
+      if(!r){ cantonKey=''; return }
+      CANTON=r.cc==='CH'&&/^[A-Z]{2}$/.test(r.canton||'')?r.canton:'';
       cache[key]=CANTON; const ks=Object.keys(cache); if(ks.length>200) delete cache[ks[0]];
       store.set('cantonCache',cache); applySmsTab(); if($('#v-tickets').classList.contains('active'))renderSMS();
     }).catch(()=>{cantonKey=''});
@@ -2355,13 +2368,21 @@ function drawStairs(which,legs){
  const marker=new maplibregl.Marker({element:el,subpixelPositioning:true}).setLngLat(point.p).setPopup(new maplibregl.Popup({offset:14}).setHTML(`<b>${esc(point.t1)}</b>${point.t2?`<br><span style="color:var(--muted)">${esc(point.t2)}</span>`:''}`)).addTo(mlMap);marker._stairKind=point.kind;marker._walkLeg=point.leg;stairMks[which].push(marker)});updateStairVisibility();
 }
 const legWalkGeo=new Map();
+const WALK_ICON={elev:['🛗','Ascenseur'],escal:['⇗','Escalator'],stairs:[null,'Escaliers'],ramp:['♿','Rampe']};
+function drawWalkFeat(list){ if(!list||!mlMap) return;
+  for(const f of list){ const [ic,name]=WALK_ICON[f.kind]||[]; if(!name) continue;
+    const el=document.createElement('div'); el.className='stair-m';
+    el.innerHTML=ic?`<span style="font-size:13px;line-height:1">${ic}</span>`:`<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h5v-5h5v-5h5V5h3"/></svg>`;
+    const lv=f.t&&f.t.level?`Niveau ${esc(f.t.level)}`:f.t&&f.t.incline&&/^(up|down)$/.test(f.t.incline)?(f.t.incline==='up'?'Montée':'Descente'):'';
+    const m=new maplibregl.Marker({element:el,subpixelPositioning:true}).setLngLat(f.p).setPopup(new maplibregl.Popup({offset:14}).setHTML(`<b>${name}</b>${lv?`<br><span style="color:var(--muted)">${lv}</span>`:''}`)).addTo(mlMap);
+    m._stairKind=f.kind==='stairs'?'stairs':'other'; stairMks.route.push(m) } }
 function drawItinerary(it){
   drawStairs('route',it.legs);
   const feats=[]; it.legs.forEach((l,idx)=>{ if(it._hideStartWalk&&idx===0&&l.mode==='WALK') return; const color=l.mode==='WALK'?'#0a84ff':lineColor(l)[0], walk=l.mode==='WALK'?1:0; let co=legCoords(l), dash=[];
     if(walk&&l.from?.lat!=null&&l.to?.lat!=null){   // marches : par les trottoirs (OpenStreetMap) quand c'est possible, jusqu'au quai exact
       const {fromP,toP,pinF,pinT}=walkLegEnds(it,idx);
       const wk=fromP.lon.toFixed(5)+','+fromP.lat.toFixed(5)+'>'+toP.lon.toFixed(5)+','+toP.lat.toFixed(5);
-      if(legWalkGeo.has(wk)){ const g=legWalkGeo.get(wk); if(g) co=g; else co=pinEnds(co,fromP,toP,pinF,pinT) }
+      if(legWalkGeo.has(wk)){ const g=legWalkGeo.get(wk); if(g){ co=g; drawWalkFeat(walkFeatMem.get(walkKey([fromP.lon,fromP.lat],toP))) } else co=pinEnds(co,fromP,toP,pinF,pinT) }
       else{ legWalkGeo.set(wk,null); walkRouteOSM([fromP.lon,fromP.lat],toP).then(g=>{ if(g&&g.length>1){ legWalkGeo.set(wk,g); if(mapIt===it&&$('#mapView')?.classList.contains('open')) drawItinerary(it) } }).catch(()=>{}); co=pinEnds(co,fromP,toP,pinF,pinT) } }
     if(!walk){ const tr=l.tripId&&tripCache[l.tripId], nm=x=>nrmS(x?.name);
       let st=[l.from,...(l.intermediateStops||[]),l.to].map(x=>({lon:x?.lon,lat:x?.lat,name:x?.name,cancelled:!!(x?.cancelled||(x?.pickupType==='NOT_ALLOWED'&&x?.dropoffType==='NOT_ALLOWED'))}));
@@ -3328,7 +3349,9 @@ async function walkTilesArea(b){
     if(keys.length>16) return null;
     const parts=await Promise.all(keys.flatMap(k=>walkCCs.map(cc=>{ const key='geo/'+cc+'/walk/'+k+'.json'; if(!walkTileMem.has(key)) walkTileMem.set(key,r2json(key).catch(()=>null)); return walkTileMem.get(key) })));
     const seen=new Set(), els=[];
-    for(const ways of parts) for(const [t,g] of ways||[]){ if(seen.has(g)) continue; seen.add(g); els.push({tags:t,geometry:decPoly5w(g)}) }
+    for(const ways of parts) for(const w of ways||[]){ const [t,g]=w;
+      if(t==='E'){ const id='E'+g+','+w[2]; if(seen.has(id)) continue; seen.add(id); els.push({tags:{highway:'elevator',level:w[3]||''},geometry:[{lon:g,lat:w[2]}],point:true}); continue } // ascenseur
+      if(seen.has(g)) continue; seen.add(g); els.push({tags:t,geometry:decPoly5w(g)}) }
     while(walkTileMem.size>60) walkTileMem.delete(walkTileMem.keys().next().value);
     return els.length?els:null }catch{ return null } }
 function heapPush(h,x){ h.push(x); let i=h.length-1; while(i){ const j=(i-1)>>1; if(h[j][0]<=h[i][0]) break; [h[i],h[j]]=[h[j],h[i]]; i=j } }
@@ -3392,6 +3415,24 @@ function prefetchWalkAreas(list,all){ (all?list:(list||[]).slice(0,4)).forEach(i
   if(l.mode!=='WALK'||!l.from||!l.to||!Number.isFinite(+l.from.lat)||!Number.isFinite(+l.to.lat))return;
   const {fromP,toP}=walkLegEnds(it,idx), me=[+fromP.lon,+fromP.lat], k=walkKey(me,toP); if(walkPrefetched.has(k))return; walkPrefetched.add(k);
   walkRouteOSM(me,toP).catch(()=>{}) })) }
+// Ascenseurs, escaliers, escalators et rampes sur le chemin à pied (d'après les zones « Chemins à pied »)
+const walkFeatMem=new Map();
+function walkKind(t){ t=t||{}; if(t.highway==='elevator') return 'elev'; if(t.conveying&&t.conveying!=='no') return 'escal';
+  if(t.highway==='steps') return 'stairs'; if(/yes|designated/.test(t.ramp||'')||/yes/.test(t['ramp:wheelchair']||'')||(t.incline&&/footway|path|pedestrian|corridor/.test(t.highway||''))) return 'ramp'; return null }
+function walkFeatures(els,path){
+  if(!els||!path||path.length<2) return [];
+  const kx=Math.cos(path[0][1]*Math.PI/180), near=(q,max)=>{ let best=Infinity;
+    for(let i=1;i<path.length;i++){ const A=path[i-1],B=path[i],dx=(B[0]-A[0])*kx,dy=B[1]-A[1],L=dx*dx+dy*dy;
+      const t=L?Math.max(0,Math.min(1,(((q[0]-A[0])*kx)*dx+(q[1]-A[1])*dy)/L)):0, ex=(A[0]+(B[0]-A[0])*t-q[0])*kx, ey=A[1]+(B[1]-A[1])*t-q[1], d=Math.sqrt(ex*ex+ey*ey)*111320;
+      if(d<best) best=d } return best<=max };
+  const out=[];
+  for(const e of els){ const kind=walkKind(e.tags); if(!kind) continue;
+    const pts=(e.geometry||[]).map(x=>[x.lon,x.lat]); if(!pts.length) continue;
+    const hit=pts.filter(q=>near(q,kind==='elev'?12:4)); if(!hit.length||(!e.point&&hit.length<Math.min(2,pts.length))) continue;
+    const q=hit[Math.floor(hit.length/2)];
+    if(out.some(o=>o.kind===kind&&kmDist(o.p,q)<0.02)) continue;
+    out.push({p:q,kind,t:e.tags}) }
+  return out.slice(0,20) }
 async function walkRouteOSM(me,stop){
   const crow=kmDist(me,[stop.lon,stop.lat]); if(crow>2.5) return null;
   const k=walkKey(me,stop); if(osmWalkCache.has(k)) return osmWalkCache.get(k);
@@ -3399,8 +3440,9 @@ async function walkRouteOSM(me,stop){
   // 1) données légères (trottoirs / chemins piétons uniquement) ; 2) tout le réseau, seulement si le niveau 1 ne suffit pas
   let res=null;
   const els1=await osmWalkArea(me,stop,true);
-  if(els1?.length) res=osmWalkGraph(els1,me,stop,true);
-  if(!res){ const els2=await osmWalkArea(me,stop,false); if(els2?.length) res=osmWalkGraph(els2,me,stop,true)||osmWalkGraph(els2,me,stop,false) }
+  let usedEls=els1; if(els1?.length) res=osmWalkGraph(els1,me,stop,true);
+  if(!res){ const els2=await osmWalkArea(me,stop,false); usedEls=els2; if(els2?.length) res=osmWalkGraph(els2,me,stop,true)||osmWalkGraph(els2,me,stop,false) }
+  if(res){ try{ walkFeatMem.set(k,walkFeatures(usedEls,res)) }catch{} if(walkFeatMem.size>200) walkFeatMem.delete(walkFeatMem.keys().next().value) }
   osmWalkCache.set(k,res); if(res) walkPersistSet(k,res); return res;
 }
 async function walkRoute(me,stop){ // marche : vrai chemin (zones « Chemins à pied » d'Adresses & lieux), sinon ligne directe vers l'arrêt

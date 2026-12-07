@@ -126,7 +126,7 @@ const H = {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       const b = await req.json().catch(() => ({}));
       const countries = [...new Set((b.countries || []).map((c) => String(c).toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))];
-      const types = {}; for (const [c, t] of Object.entries(b.types || {})) if (/^[A-Z]{2}$/.test(c)) types[c] = (t || []).filter((x) => ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'walk'].includes(x));
+      const types = {}; for (const [c, t] of Object.entries(b.types || {})) if (/^[A-Z]{2}$/.test(c)) types[c] = (t || []).filter((x) => ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'walk', 'near'].includes(x));
       await env.CFG.put('geo', JSON.stringify({ countries, types }));
       return json({ ok: true, countries, types });
     }
