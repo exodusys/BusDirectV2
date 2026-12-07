@@ -36,6 +36,9 @@ var h=document.head,m1=document.createElement('meta');m1.name='theme-color';m1.c
   will-change:auto!important;
 }
 #v-parametres>.row:first-child h2{margin-bottom:0}#v-parametres>.row:first-child+h3{margin-top:10px}
+
+/* Zone de la barre d'état iOS : cache fixe (sans flou animé) pour que les cartes ne clignotent plus derrière en défilant */
+body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--safe-t,0px) + 6px);z-index:17;pointer-events:none;background:linear-gradient(to bottom,var(--bg) 0,var(--bg) 75%,transparent);transform:translateZ(0)}
 </style><link rel="apple-touch-icon" id="appIcon" href=""><link rel="icon" id="favIcon" href=""></head><body><script>try{if(JSON.parse(localStorage.getItem("bd_settings")||"{}").glass===false)document.body.classList.add("noglass")}catch(e){}</script><div id="appWallpaper" aria-hidden="true"></div>
 
 <header class="glass"><div class="logo" id="logo"></div><div class="appname">Bus<span>Direct</span></div><div class="spacer"></div><div class="loc" id="locLabel" aria-live="polite"></div></header>
@@ -85,7 +88,7 @@ var h=document.head,m1=document.createElement('meta');m1.name='theme-color';m1.c
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-07-geo2'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-07-barre1'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
