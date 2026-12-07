@@ -103,6 +103,10 @@ export async function buildIndex(B, f, progress = async () => {}) {
   } finally { release(); }
 }
 const GZ7 = new TextEncoder().encode('gz7|');
+// Au plus 64 envois R2 en cours à la fois (les autres attendent ici, pas dans la file des connexions : sinon délai dépassé)
+let busy7 = 0; const wait7 = [];
+const slot7 = () => (busy7 < 64 ? (busy7++, Promise.resolve()) : new Promise((r) => wait7.push(r)));
+const free7 = () => { const r = wait7.shift(); if (r) r(); else busy7--; };
 const concat7 = (raw) => { const u = new Uint8Array(GZ7.length + raw.length); u.set(GZ7); u.set(raw, GZ7.length); return u; };
 let zlib7 = null;
 let crypto7 = null;
@@ -264,7 +268,7 @@ async function buildIndexInner(B, f, progress) {
     HX[kind][name] = h; used.add(key);
     if (have.has(key)) { skipped++; return; }
     const gz = await gzip7(raw);
-    have.add(key); wb += gz.length; written++; await B.put(key, gz, { httpMetadata: { contentType: typeof body === 'string' ? 'application/json' : 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } });
+    have.add(key); wb += gz.length; written++; await slot7(); try { await B.put(key, gz, { httpMetadata: { contentType: typeof body === 'string' ? 'application/json' : 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); } finally { free7(); }
   };
   const v = Date.now().toString(36), pre = `idx/${f.id}/${v}/`;
   const R = (ri) => routes[ri], H = (hi) => heads[hi];
