@@ -21,7 +21,7 @@ export async function r2Bucket(bucketName) {
   try {
     const { NodeHttpHandler } = await import('@smithy/node-http-handler');
     const https = await import('node:https');
-    requestHandler = new NodeHttpHandler({ httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 96 }), connectionTimeout: 10000, requestTimeout: 60000 });
+    requestHandler = new NodeHttpHandler({ httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 256 }), connectionTimeout: 10000, requestTimeout: 60000 });
   } catch (e) { console.warn('Gestionnaire HTTP par défaut (' + e.message + ')'); }
   const s3 = new S3Client({ region: 'auto', endpoint, forcePathStyle: true, maxAttempts: 5, ...(requestHandler ? { requestHandler } : {}),
     credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY } });
