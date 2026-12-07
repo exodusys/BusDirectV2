@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-07-ligne9'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-07-cache1'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -559,11 +559,24 @@ function localApi(){
         customMetadata:{ at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } };
     const env={ BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } },
       CFG:{ get:async k=>{ if(k!=='feeds') return null; const r=await f0(CF_WORKER+'/pubcfg'); return r.ok?r.text():'[]' }, put:async()=>{} } };
-    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; return run;
+    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.used=()=>m.usedIndex?m.usedIndex(env):null; return run;
   }).catch(e=>{ localApiP=null; throw e });
 }
 // Préchauffage : liste des sources, index et temps réel chargés dès l'ouverture, puis toutes les 30 s seulement quand une liste ou la carte est ouverte (le flux suisse pèse plusieurs Mo)
 // (pas de préchauffage au démarrage : le flux temps réel suisse pèse plusieurs Mo en mémoire)
+// Nettoyage du cache du téléphone : supprime les fichiers d'horaires que l'index actuel n'utilise plus
+// (anciennes versions après une mise à jour, sources supprimées). Une fois par jour, 30 s après l'ouverture.
+async function cleanR2Cache(){
+  try{ if(!self.caches) return; const last=+(localStorage.getItem('bd-cache-clean')||0); if(Date.now()-last<20*3600e3) return;
+    const run=await localApi(), u=await run.used(); if(!u||!u.ids.size) return;
+    const c=await r2Cache(); if(!c) return; let del=0;
+    for(const req of await c.keys()){
+      const m=new URL(req.url).pathname.match(/\/(idx\/([^/]+)\/o\/[0-9a-f]+\.json)$/); if(!m) continue; // seulement les horaires (pas les adresses)
+      const [,key,id]=m;
+      if(!u.ids.has(id) || (u.ok.has(id) && !u.used.has(key))){ await c.delete(req).catch(()=>{}); del++ } }
+    localStorage.setItem('bd-cache-clean',String(Date.now())); if(del) console.log('Cache : '+del+' ancien(s) fichier(s) supprimé(s)');
+  }catch(e){ console.warn('Nettoyage du cache',e) } }
+setTimeout(()=>{ (window.requestIdleCallback||setTimeout)(()=>cleanR2Cache()) },30000);
 setInterval(()=>{ if(document.visibilityState==='visible'&&(document.body.classList.contains('list-page')||document.getElementById('mapView')?.classList.contains('open'))) localApi().then(r=>r.warm()).catch(()=>{}) },30000);
 window.fetch=async(u,o={})=>{
   if(typeof u==='string'&&u.startsWith(API+'/')){

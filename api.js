@@ -803,6 +803,13 @@ async function reverse(env, q) {
 }
 
 // Préchauffage : index et temps réel chargés dès l'ouverture de l'app
+// Fichiers d'index encore utilisés par les sources installées (pour le nettoyage du cache du téléphone)
+export async function usedIndex(env) {
+  const ids = (await config(env)).filter((f) => f.kind === 'static').map((f) => f.id), used = new Set(), ok = new Set();
+  for (const id of ids) { const I = await info(env, id).catch(() => null); if (!I || !I.h) continue; ok.add(id);
+    for (const m of Object.values(I.h)) for (const h of Object.values(m || {})) used.add(`idx/${id}/o/${h}.json`); }
+  return { ids: new Set(ids), ok, used };
+}
 export async function warm(env) {
   const I = await infos(env);
   await Promise.all([...new Set(I.map((x) => x.country))].map((cc) => realtime(env, cc).catch(() => {})));
