@@ -21,9 +21,9 @@ export async function r2Bucket(bucketName) {
   try {
     const { NodeHttpHandler } = await import('@smithy/node-http-handler');
     const https = await import('node:https');
-    requestHandler = new NodeHttpHandler({ httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 64 }), connectionTimeout: 30000, requestTimeout: 120000 }); // 64 connexions : au-delà, R2 refuse d'en ouvrir de nouvelles à temps
+    requestHandler = new NodeHttpHandler({ httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 96 }), connectionTimeout: 30000, requestTimeout: 120000 }); // 96 connexions (réglage des versions rapides) ; au-delà, R2 refuse d'en ouvrir à temps
   } catch (e) { console.warn('Gestionnaire HTTP par défaut (' + e.message + ')'); }
-  const s3 = new S3Client({ region: 'auto', endpoint, forcePathStyle: true, maxAttempts: 8, retryMode: 'adaptive', ...(requestHandler ? { requestHandler } : {}),
+  const s3 = new S3Client({ region: 'auto', endpoint, forcePathStyle: true, maxAttempts: 8, ...(requestHandler ? { requestHandler } : {}),
     credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY } });
   const Bucket = R2_BUCKET;
   const notFound = (e) => e?.$metadata?.httpStatusCode === 404 || e?.name === 'NoSuchKey' || e?.name === 'NotFound';
