@@ -78,9 +78,18 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
     if (++done - lastP >= 2000) { lastP = done; prog(30 + (done / list.length) * 60, `tracés : ${done.toLocaleString('fr-CH')}/${list.length.toLocaleString('fr-CH')} tronçons`); } } };
   await Promise.all(Array.from({ length: 64 }, work)); // 64 requêtes OSRM simultanées
   let bytes = 0;
-  const { gzipSync } = await import('node:zlib');
-  for (let x = 0; x < 256; x++) { const body = gzipSync(JSON.stringify(packs[x]), { level: 9 }); bytes += body.length; // compressé (gzip, décompressé par le navigateur)
-    await B.put(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`, body, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=86400' } }); }
+  const { gzipSync } = await import('node:zlib'), { createHash } = await import('node:crypto');
+  // incrémental : un paquet n'est renvoyé que si son contenu a changé (empreintes dans sh/manifest.json)
+  const mo = await B.get(`geo/${cc}/sh/manifest.json`).catch(() => null); let old = {};
+  if (mo) { try { old = JSON.parse(await mo.text()); } catch {} }
+  const man = {}; let written = 0;
+  for (let x = 0; x < 256; x++) { const name = x.toString(16).padStart(2, '0'), json = JSON.stringify(Object.fromEntries(Object.entries(packs[x]).sort((p, q) => (p[0] < q[0] ? -1 : 1)))); // ordre fixe : même contenu → même empreinte
+    const h = createHash('sha1').update(json).digest('hex').slice(0, 12), o = String(old[name] || '').split(':');
+    if (o[0] === h && +o[1]) { man[name] = old[name]; bytes += +o[1]; continue; }
+    const body = gzipSync(json, { level: 9 }); bytes += body.length; written++; man[name] = h + ':' + body.length; // compressé (gzip, décompressé par le navigateur)
+    await B.put(`geo/${cc}/sh/${name}.json`, body, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=86400' } }); }
+  await B.put(`geo/${cc}/sh/manifest.json`, JSON.stringify(man), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
+  console.log(`${cc} : ${written}/256 paquets de tracés écrits (les autres n'ont pas changé)`);
   console.log(`${cc} : ${ok}/${list.length} tronçons tracés (OSRM)`);
   return { segs: ok, bytes };
 }

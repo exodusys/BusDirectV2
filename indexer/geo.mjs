@@ -162,8 +162,9 @@ async function osmColors(cc) {
   }
   rmSync(g);
   const rows = [...seen.values()];
-  const cz = await gzipA(JSON.stringify(rows)); colorsB = cz.length;
-  await currentB.put(`geo/${cc}/colors.json`, cz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
+  const cj = JSON.stringify(rows), cz = await gzipA(cj); colorsB = cz.length;
+  const prevC = await currentB.get(`geo/${cc}/colors.json`).then((o) => (o ? o.text() : null)).catch(() => null);
+  if (prevC !== cj) await currentB.put(`geo/${cc}/colors.json`, cz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
   console.log(`${cc} : ${rows.length} couleurs de lignes (OpenStreetMap)`);
   return rows.length;
 }
@@ -294,7 +295,7 @@ export async function main(B) {
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
         try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); }
         catch (e) { console.error(`${cc} tracés : ${e.message}`); st.errors[cc] = 'tracés : ' + e.message; }
-      } else { const ks = []; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); }
+      } else { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); }
       let walk = null;
       { const W = await import('./walk.mjs');
         if (TYPES.has('walk')) { await status(`${cc} : chemins à pied`, cc);
