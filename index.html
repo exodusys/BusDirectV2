@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-07-cache2'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-08-supp1'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -2990,13 +2990,14 @@ function cutDeviation(coords,stops){
     if(!hasCx||a<0||b>=stops.length) continue;
     const ia=idx[a], ib=idx[b]; if(ib<=ia) continue;
      
-    if(!added.length){ runs.push({A:stops[a],B:stops[b]}); continue }    
-    if(false){ const cx=stops.slice(a+1,b).filter(x=>x.cancelled); const jc=cx.length?nearestIdx(coords.slice(ia,ib+1),[cx[0].lon,cx[0].lat])+ia:-1;
+    // arrêt supprimé sans arrêt de remplacement : le tracé coupe le détour par l'arrêt (raccourci entre les deux rues proches)
+    if(!added.length){ const cx=stops.slice(a+1,b).filter(x=>x.cancelled); const jc=cx.length?nearestIdx(coords.slice(ia,ib+1),[cx[0].lon,cx[0].lat])+ia:-1;
       if(jc>ia&&jc<ib){ const pl=[0]; for(let i=ia+1;i<=ib;i++) pl.push(pl.at(-1)+kmDist(coords[i-1],coords[i]));
         let best=null; for(let j1=ia;j1<jc;j1++) for(let j2=jc+1;j2<=ib;j2++){ const st=kmDist(coords[j1],coords[j2]), L=pl[j2-ia]-pl[j1-ia];
-          if(st<0.2&&L>st*2+0.08){ const gain=L-st; if(!best||gain>best.gain) best={j1,j2,gain} } }
+          if(st<0.35&&L>st*1.6+0.06){ const gain=L-st; if(!best||gain>best.gain) best={j1,j2,gain} } }
         if(best){ out.push(...coords.slice(pos,best.j1+1)); pieces.push(coords.slice(pos,best.j1+1)); dashed.push(coords.slice(best.j1,best.j2+1)); runs.push({A:stops[a],B:stops[b]}); repl.push([coords[best.j1],coords[best.j2]]);
           out.push(coords[best.j2]); pos=best.j2; continue } } }    
+    if(!added.length){ runs.push({A:stops[a],B:stops[b]}); continue }
     out.push(...coords.slice(pos,ia+1)); pieces.push(coords.slice(pos,ia+1));
     if(added.length&&added.every(p=>{ let m=Infinity; for(let i=ia;i<=ib;i++) m=Math.min(m,kmDist(coords[i],p)); return m<0.05 })){ runs.push({A:stops[a],B:stops[b]}); continue }    
     if(added.length){ const path=replRoute([coords[ia],...added,coords[ib]]); repl.push(path); out.push(...added); dashed.push(coords.slice(ia,ib+1)); runs.push({A:stops[a],B:stops[b]}) }    
