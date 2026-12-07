@@ -36,7 +36,7 @@ async function info(env, id) {
   const load = () => { let p = infoP.get(id); if (!p) { p = (async () => {
     const o = await env.BUCKET.get(`idx/${id}/meta.json`);
     let I = null;
-    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8, 9].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
     mem.infos.set(id, { at: Date.now(), I }); return I;
   })().finally(() => infoP.delete(id)); infoP.set(id, p); } return p; };
   if (c) { if (Date.now() - c.at > 120e3) load().catch(() => {}); return c.I; }
@@ -647,7 +647,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     const isRailTr = (tr) => { const ty = tr.ty; return ty === 2 || (ty >= 100 && ty < 200); };
     // ordre : trains d'abord, puis courses montées aux arrêts les plus prometteurs ; jusqu'à 400 courses par étape
     const rank = new Map(marked.map((k, i) => [k, i]));
-    const trList = [...trips.values()].sort((a, b) => (isRailTr(b) - isRailTr(a)) || ((rank.get(a.from) ?? 1e9) - (rank.get(b.from) ?? 1e9))).slice(0, 60); dbg.rounds.at(-1).trips = trips.size; dbg.rounds.at(-1).rail = trList.filter(isRailTr).length;
+    const trList = [...trips.values()].sort((a, b) => (isRailTr(b) - isRailTr(a)) || ((rank.get(a.from) ?? 1e9) - (rank.get(b.from) ?? 1e9))).slice(0, 120); // format 9 : courses d'une ligne dans le même fichier → on peut en suivre plus pour le même coût dbg.rounds.at(-1).trips = trips.size; dbg.rounds.at(-1).rail = trList.filter(isRailTr).length;
     const loaded_ = null; const loaded = await pmap(trList, (tr) => trip(env, tr.I, tr.ti).catch(() => null));
     for (const [ti_, tr] of trList.entries()) {
       const t = loaded[ti_]; if (!t) continue;

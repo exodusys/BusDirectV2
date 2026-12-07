@@ -89,7 +89,7 @@ const hms = (s) => { const p = (s || '').trim().split(':'); return p.length < 3 
 // grid = nombre de dalles par degré (20 dans les anciens index, 10 maintenant : 4× moins de fichiers)
 export const GRID = 10;
 export const tileKey = (lat, lon, grid = 20) => Math.floor(lat * grid) + '_' + Math.floor(lon * grid);
-export const BUCKET_SIZE = 64; // petits paquets de courses : lecture rapide
+export const BUCKET_SIZE = 128; // petits paquets de courses : lecture rapide
 
 // Les gros fichiers (> 30 Mo compressés) sont indexés un par un, même si plusieurs sources tournent en parallèle
 let heavyChain = Promise.resolve();
@@ -153,8 +153,13 @@ async function buildIndexInner(B, f, progress) {
     const ri = rIdx[r[c.route_id]]; if (ri == null) return;
     tIdx.set(r[c.trip_id], trips.length);
     const sh = c.shape_id != null && r[c.shape_id] ? (shIdx.get(r[c.shape_id]) ?? (shIdx.set(r[c.shape_id], nSh), nSh++)) : -1;
-    trips.push([r[c.trip_id], ri, si(r[c.service_id]), hi(r[c.trip_headsign] || ''), sh]);
+    trips.push([r[c.trip_id], ri, si(r[c.service_id]), hi(r[c.trip_headsign] || ''), sh, +(r[c.direction_id] || 0)]);
   });
+  // Format 9 : courses rangées PAR LIGNE (ligne, sens, tracé, destination) : les paquets de courses contiennent
+  // les courses d'une même ligne, le téléphone charge une ligne entière en un fichier au lieu d'un fichier par course
+  trips.sort((a, b) => a[1] - b[1] || a[5] - b[5] || a[4] - b[4] || a[3] - b[3]);
+  for (const t of trips) t.length = 5;
+  tIdx.clear(); trips.forEach((t, i) => tIdx.set(t[0], i));
 
   // Tracés (shapes.txt) : simplifiés (≈ 4 m) et encodés, rangés par paquets de 64 tracés
   const shapes = new Array(nSh).fill(null);
@@ -333,7 +338,7 @@ async function buildIndexInner(B, f, progress) {
   if (failed) throw failed.reason;
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 8, h: HX, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 9, h: HX, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
