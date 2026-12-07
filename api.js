@@ -577,7 +577,9 @@ async function planAt(env, q) {
       }
     }
     // Autant de correspondances que nécessaire : recherche par étapes (RAPTOR simplifié, dans le téléphone)
-    if (!res.itineraries.length && Date.now() - T0 < 30e3) {
+    // aucune course n'arrive à destination dans ce créneau (ex. le soir) : inutile de chercher des correspondances, on passe au créneau suivant
+    if (!reach.size) dbg.skip = 'aucune course vers l’arrivée dans ce créneau';
+    if (reach.size && !res.itineraries.length && Date.now() - T0 < 30e3) {
       let tt = t0; const tR = Date.now();
       for (let k = 0; k < 1; k++) { // un seul calcul : les suivants via « plus tard » (3x plus rapide) // trajets suivants seulement si le premier a été rapide
         const it = await raptor(env, from, to, origins, dests, tt, reach, null, dbg, q.get('maxTransfers') ? Math.max(4, +q.get('maxTransfers')) : 8, Math.max(5e3, 40e3 - (Date.now() - T0)));
@@ -809,6 +811,14 @@ export async function usedIndex(env) {
   for (const id of ids) { const I = await info(env, id).catch(() => null); if (!I || !I.h) continue; ok.add(id);
     for (const m of Object.values(I.h)) for (const h of Object.values(m || {})) used.add(`idx/${id}/o/${h}.json`); }
   return { ids: new Set(ids), ok, used };
+}
+// Préchargement léger à l'ouverture de l'app : index des sources, zones d'arrêts et départs autour de la dernière position,
+// et temps réel en arrière-plan → la première recherche n'attend presque plus le réseau
+export async function warmLight(env, lat, lon) {
+  const I = await infos(env); const p = { lat: +lat, lon: +lon };
+  if (Number.isFinite(p.lat) && Number.isFinite(p.lon)) await Promise.all(I.filter((x) => inBox(x, p, 0.05)).map((x) => Promise.all(tilesAround(x, p, 800).map(async (k) => {
+    const T = await tile(env, x, k).catch(() => null); if (T && x.fmt >= 8) await depFile(env, x, fkey(x, 'D', k)).catch(() => null); }))));
+  [...new Set(I.map((x) => x.country))].forEach((cc) => realtime(env, cc).catch(() => {}));
 }
 export async function warm(env) {
   const I = await infos(env);

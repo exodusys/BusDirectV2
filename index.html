@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-07-pub1'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-07-warm1'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -247,7 +247,7 @@ const SENS={geo:{state:'—',acc:null,t:0,err:null},mot:{heading:null,t:0,perm:n
 const geoWatches=new Map(); let geoWid=0;
 const posHist=[];    
 const geoWrap=ok=>p=>{SENS.geo.acc=Math.round(p.coords.accuracy);SENS.geo.t=Date.now();SENS.geo.err=null;
-  posHist.push({lat:p.coords.latitude,lon:p.coords.longitude,t:Date.now(),h:p.coords.heading,v:p.coords.speed}); while(posHist.length>30) posHist.shift();
+  posHist.push({lat:p.coords.latitude,lon:p.coords.longitude,t:Date.now(),h:p.coords.heading,v:p.coords.speed}); try{ localStorage.setItem('bd-lastpos',p.coords.latitude.toFixed(4)+','+p.coords.longitude.toFixed(4)) }catch{} while(posHist.length>30) posHist.shift();
   renderSensors();ok(p)};
 const geoErr=ko=>e=>{SENS.geo.err=e&&e.code===1?'refusée':'indisponible';renderSensors();ko&&ko(e)};
 const GEO={
@@ -560,7 +560,7 @@ function localApi(){
         customMetadata:{ at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } };
     const env={ BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } },
       CFG:{ get:async k=>{ if(k!=='feeds') return null; /* liste des sources : compartiment public (le Worker seulement si le fichier n'existe pas encore) */ const p=await r2fetchNet('pub/feeds.json').catch(()=>null); if(p&&p.ok) return p.text(); const r=await f0(CF_WORKER+'/pubcfg'); return r.ok?r.text():'[]' }, put:async()=>{} } };
-    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.used=()=>m.usedIndex?m.usedIndex(env):null; return run;
+    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b)=>m.warmLight?m.warmLight(env,a,b):null; return run;
   }).catch(e=>{ localApiP=null; throw e });
 }
 // Préchauffage : liste des sources, index et temps réel chargés dès l'ouverture, puis toutes les 30 s seulement quand une liste ou la carte est ouverte (le flux suisse pèse plusieurs Mo)
@@ -578,6 +578,8 @@ async function cleanR2Cache(){
     localStorage.setItem('bd-cache-clean',String(Date.now())); if(del) console.log('Cache : '+del+' ancien(s) fichier(s) supprimé(s)');
   }catch(e){ console.warn('Nettoyage du cache',e) } }
 setTimeout(()=>{ (window.requestIdleCallback||setTimeout)(()=>cleanR2Cache()) },30000);
+// Préchargement 1 s après l'ouverture : la première recherche de parcours trouve déjà l'index et les arrêts du quartier
+setTimeout(()=>{ try{ const [a,b]=(localStorage.getItem('bd-lastpos')||'').split(','); localApi().then(r=>r.warmLight(a,b)).catch(()=>{}) }catch{} },1000);
 setInterval(()=>{ if(document.visibilityState==='visible'&&(document.body.classList.contains('list-page')||document.getElementById('mapView')?.classList.contains('open'))) localApi().then(r=>r.warm()).catch(()=>{}) },30000);
 window.fetch=async(u,o={})=>{
   if(typeof u==='string'&&u.startsWith(API+'/')){
