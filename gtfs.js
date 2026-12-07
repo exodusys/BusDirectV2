@@ -310,7 +310,7 @@ async function buildIndexInner(B, f, progress) {
   });
   for (const [ym, days] of Object.entries(months)) jobs.push(() => putObj('c', ym, JSON.stringify(days)));
   const tiles = Object.fromEntries(tileKeys.map((k, x) => [k, stopsOfTile[x].length > 0]).filter((e) => e[1]));
-  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? (+process.env.UPLOAD_PAR || 128) : 4; // envois simultanés (8 sur GitHub : chaque dalle est construite en mémoire)
+  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? (+process.env.UPLOAD_PAR || 48) : 4; // envois simultanés (8 sur GitHub : chaque dalle est construite en mémoire)
   let n = 0, next = 0, stop = false, reporting = false, lastAt = Date.now();
   // Progression signalée par les envois eux-mêmes (toutes les 3 s au plus) ; une erreur ou une annulation arrête tout
   const worker = async () => {
