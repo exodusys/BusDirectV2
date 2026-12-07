@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-07-warm1'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-07-walk1'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -3314,10 +3314,23 @@ async function osmWalkArea(me,stop,strict=false){
   // niveau 1 : uniquement chemins piétons, trottoirs, passages, escaliers, quais (réponse petite = rapide)
   const q1=`[out:json][timeout:10];(way["highway"~"^(footway|pedestrian|path|steps|corridor|living_street|elevator)$"]["foot"!~"no|private"](${bb});way["highway"="cycleway"]["foot"~"yes|designated|permissive"](${bb});way["highway"]["highway"!~"^(motorway|motorway_link|trunk|trunk_link|construction|proposed|raceway|bus_guideway|footway|pedestrian|path|steps|corridor|living_street|elevator|cycleway)$"][~"^sidewalk"~"^(both|left|right|yes|separate)$"](${bb});way["railway"="platform"](${bb});way["public_transport"="platform"](${bb});way["conveying"]["highway"](${bb});way["indoor"="corridor"](${bb});way["footway"="crossing"](${bb});way["highway"="elevator"](${bb}););out geom tags qt;`;
   const q2=`[out:json][timeout:15];(way["highway"]["highway"!~"motorway|motorway_link|trunk|trunk_link|construction|proposed|raceway|bus_guideway"]["foot"!~"no|private"]["access"!~"private|no"](${bb});way["railway"="platform"](${bb});way["public_transport"="platform"](${bb}););out geom tags qt;`;
-  const p=overpassRace(strict?q1:q2);
+  const p=walkTilesArea(b); /* chemins à pied : zones préparées dans « Adresses & lieux » (compartiment public), plus Overpass */
   const a={b,p,strict}; osmAreas.push(a); if(osmAreas.length>16) osmAreas.shift();
   p.then(r=>{ if(r?.length) a.data=r }).catch(()=>{});
   const r=await p; if(!r?.length){ const i=osmAreas.indexOf(a); if(i>=0) osmAreas.splice(i,1) } return r }
+// Zones de chemins à pied (geo/<pays>/walk/<lat>_<lon>.json, 0,02°) → éléments au format attendu par osmWalkGraph
+const walkTileMem=new Map(); let walkCCs=null;
+function decPoly5w(s){ const o=[]; let i=0,la=0,lo=0; while(i<s.length){ for(const k of [0,1]){ let r=0,sh=0,b; do{ b=s.charCodeAt(i++)-63; r|=(b&31)<<sh; sh+=5 }while(b>=32); const d=r&1?~(r>>1):r>>1; if(k) lo+=d; else la+=d } o.push({lat:la/1e5,lon:lo/1e5}) } return o }
+async function walkTilesArea(b){
+  try{ if(!walkCCs){ const ix=(await r2json('geo/index.json').catch(()=>null))||{countries:{}}; walkCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.walk).map(([c])=>c) }
+    if(!walkCCs.length) return null;
+    const S=50, keys=[]; for(let la=Math.floor(b[0]*S);la<=Math.floor(b[2]*S);la++) for(let lo=Math.floor(b[1]*S);lo<=Math.floor(b[3]*S);lo++) keys.push(la+'_'+lo);
+    if(keys.length>16) return null;
+    const parts=await Promise.all(keys.flatMap(k=>walkCCs.map(cc=>{ const key='geo/'+cc+'/walk/'+k+'.json'; if(!walkTileMem.has(key)) walkTileMem.set(key,r2json(key).catch(()=>null)); return walkTileMem.get(key) })));
+    const seen=new Set(), els=[];
+    for(const ways of parts) for(const [t,g] of ways||[]){ if(seen.has(g)) continue; seen.add(g); els.push({tags:t,geometry:decPoly5w(g)}) }
+    while(walkTileMem.size>60) walkTileMem.delete(walkTileMem.keys().next().value);
+    return els.length?els:null }catch{ return null } }
 function heapPush(h,x){ h.push(x); let i=h.length-1; while(i){ const j=(i-1)>>1; if(h[j][0]<=h[i][0]) break; [h[i],h[j]]=[h[j],h[i]]; i=j } }
 function heapPop(h){ const top=h[0], last=h.pop(); if(h.length){ h[0]=last; let i=0; for(;;){ const l=2*i+1, r=l+1; let m=i; if(l<h.length&&h[l][0]<h[m][0]) m=l; if(r<h.length&&h[r][0]<h[m][0]) m=r; if(m===i) break; [h[i],h[m]]=[h[m],h[i]]; i=m } } return top }
 /* Marche : uniquement des trottoirs, chemins piétons, passages piétons et escaliers.
@@ -3390,7 +3403,8 @@ async function walkRouteOSM(me,stop){
   if(!res){ const els2=await osmWalkArea(me,stop,false); if(els2?.length) res=osmWalkGraph(els2,me,stop,true)||osmWalkGraph(els2,me,stop,false) }
   osmWalkCache.set(k,res); if(res) walkPersistSet(k,res); return res;
 }
-async function walkRoute(me,stop){ // marche : ligne directe vers l'arrêt (position de l'arrêt / du quai donnée par le fichier GTFS)
+async function walkRoute(me,stop){ // marche : vrai chemin (zones « Chemins à pied » d'Adresses & lieux), sinon ligne directe vers l'arrêt
+  try{ const r=await walkRouteOSM(me,stop); if(r) return r }catch{}
   return [me,[stop.lon,stop.lat]];
 }
 function onOrient(e){
