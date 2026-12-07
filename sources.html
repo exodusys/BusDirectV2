@@ -33,7 +33,7 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
 .ok{background:#22c55e33}.no{background:#ef444440}.wa{background:#f59e0b44}
 .tag.lic{cursor:help}
 #tabs{display:flex;gap:6px}#tabs button{flex:1}#tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
-body.inst header,body.inst #catHead,body.inst #catMain,body.inst #bar,body.geo header,body.geo #catHead,body.geo #catMain,body.geo #bar{display:none}body:not(.inst) #instMain{display:none}body:not(.geo) #geoMain{display:none}
+body.inst header,body.inst #catHead,body.inst #catMain,body.inst #bar,body.geo header,body.geo #catHead,body.geo #catMain,body.geo #bar{display:none}body:not(.inst) #instMain{display:none}body:not(.geo) #geoMain{display:none}body:not(.use) #useMain{display:none}body.use header,body.use #catHead,body.use #catMain,body.use #bar{display:none}
 #geoCC{display:flex;flex-direction:column;gap:3px;margin:8px 0}.geo-row{padding:6px 10px;border-radius:10px;background:var(--card2)}.geo-h{display:flex;align-items:center;gap:8px}.geo-n{flex:1;display:flex;align-items:center;gap:6px;cursor:pointer;font-size:14px;min-width:0}.geo-chip{margin-left:auto;font-size:12px;opacity:.85;white-space:nowrap}.geo-chip i{font-style:normal;opacity:.6}.geo-row .pbar{margin-top:5px}.geo-row label{display:flex;gap:8px;align-items:center;font-size:15px}.pbar i.indet{width:30%;animation:indet 1.2s ease-in-out infinite}@keyframes indet{0%{margin-left:-30%}100%{margin-left:100%}}.geo-t{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.geo-t label{font-size:13px!important;padding:4px 8px;border-radius:8px;background:#8882}
 .st-ok{color:#22c55e}.st-err{color:#ef4444}.st-wait{color:#f59e0b}
 .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
@@ -56,7 +56,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
 <body>
 <div id="top">
   <h1>Sources GTFS / GTFS‑RT (Europe)</h1>
-  <div id="tabs"><button id="tabCat" class="on">Catalogues</button><button id="tabInst">Installées sur Cloudflare</button><button id="tabGeo">Adresses &amp; lieux</button></div>
+  <div id="tabs"><button id="tabCat" class="on">Catalogues</button><button id="tabInst">Installées sur Cloudflare</button><button id="tabGeo">Adresses &amp; lieux</button><button id="tabUse">Consommation</button></div>
 </div>
 <header>
   <div id="catHead">
@@ -118,6 +118,19 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <p class="meta" id="ghRun"></p>
     <p class="meta" id="iSum"></p>
     <div id="iList"><p class="meta">Chargement…</p></div>
+  </section>
+  <section id="useMain">
+    <div class="card" style="display:block">
+      <b>📊 Consommation Cloudflare</b>
+      <div id="useBody" class="meta" style="margin-top:8px">Chargement…</div>
+      <div class="acts" style="margin-top:10px"><button class="sm" id="useRefresh">🔄 Actualiser</button><button class="sm" id="useCfgBtn">⚙️ Identifiants</button></div>
+      <div id="useCfg" style="display:none;margin-top:10px">
+        <p class="meta">Il faut l’<b>identifiant de compte</b> Cloudflare (tableau de bord → Workers, colonne de droite « Account ID ») et un <b>jeton API</b> avec la permission « Account → Account Analytics → Read » (Mon profil → Jetons API → Créer un jeton). Ils sont gardés dans le compartiment privé, jamais affichés.</p>
+        <input id="useAcc" placeholder="Identifiant de compte (Account ID)" style="width:100%;margin:4px 0">
+        <input id="useTok" type="password" placeholder="Jeton API (laisser vide pour garder l’actuel)" style="width:100%;margin:4px 0">
+        <button class="sm" id="useSave">Enregistrer</button>
+      </div>
+    </div>
   </section>
   <section id="geoMain">
     <div class="card" style="display:block">
@@ -865,13 +878,48 @@ $('mUpload').onclick=()=>{
 let inst=[], iTimer=null, iOpen=new Set();
 const auth=()=>({'Authorization':'Bearer '+LS('wtok')});
 function showTab(i){
-  const t=i==='geo'?'geo':i?'inst':'cat';
-  document.body.classList.toggle('inst',t==='inst');document.body.classList.toggle('geo',t==='geo');
+  const t=i==='use'?'use':i==='geo'?'geo':i?'inst':'cat';
+  document.body.classList.toggle('inst',t==='inst');document.body.classList.toggle('geo',t==='geo');document.body.classList.toggle('use',t==='use');$('tabUse').classList.toggle('on',t==='use');
   $('tabInst').classList.toggle('on',t==='inst');$('tabCat').classList.toggle('on',t==='cat');$('tabGeo').classList.toggle('on',t==='geo');
   SS('tab',t);clearTimeout(iTimer);clearTimeout(gTimer);
-  if(t==='inst')loadInst();else if(t==='geo')loadGeo();else loadInstalledSet();
+  if(t==='inst')loadInst();else if(t==='geo')loadGeo();else if(t==='use')loadUse();else loadInstalledSet();
 }
-$('tabCat').onclick=()=>showTab(false);$('tabInst').onclick=()=>showTab(true);$('tabGeo').onclick=()=>showTab('geo');
+$('tabCat').onclick=()=>showTab(false);$('tabInst').onclick=()=>showTab(true);$('tabGeo').onclick=()=>showTab('geo');$('tabUse').onclick=()=>showTab('use');
+// ---------- Onglet « Consommation » ----------
+const fmtN=n=>Math.round(n||0).toLocaleString('fr-CH'), fmtD=s=>new Date(s).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
+const fmtB=b=>b>=1e9?(b/1e9).toFixed(2)+' Go':b>=1e6?(b/1e6).toFixed(1)+' Mo':Math.round((b||0)/1e3)+' Ko';
+const useBar=(v,max)=>{ const p=Math.min(100,(v/max)*100); return `<div class="pbar" style="margin:3px 0 8px"><i style="width:${p}%;${p>=100?'background:#e5484d':p>=80?'background:#f5a524':''}"></i></div>` };
+async function loadUse(fresh){
+  const el=$('useBody'); el.textContent='Chargement…';
+  try{ const r=await fetch(LS('wurl')+'/usage'+(fresh?'?fresh=1':''),{headers:auth(),cache:'no-store'}); const j=await r.json().catch(()=>({error:'réponse illisible ('+r.status+')'}));
+    if(j.needCfg){ el.innerHTML='Renseigne d’abord l’identifiant de compte et le jeton API (bouton ⚙️ Identifiants).'; $('useCfg').style.display='block'; $('useAcc').value=j.account||''; return }
+    if(j.error){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(j.error)+'</span>'; return }
+    const L=j.limits, b=Object.entries(j.buckets||{}).map(([n,x])=>`<li><b>${esc(n)}</b> : ${fmtB(x.size)} · ${fmtN(x.objects)} objets · A ${fmtN(x.a)} · B ${fmtN(x.b)}</li>`).join('');
+    el.innerHTML=`<p><b>Requêtes Worker — aujourd’hui</b> (du ${fmtD(j.day.from)} au ${fmtD(j.day.to)})<br>${fmtN(j.day.requests)} / ${fmtN(L.requestsDay)} par jour</p>${useBar(j.day.requests,L.requestsDay)}
+      <p><b>Requêtes Worker — ce mois</b> (du ${fmtD(j.month.from)} au ${fmtD(j.month.to)})<br>${fmtN(j.month.requests)}</p>
+      <p><b>Taille actuelle de R2</b><br>${fmtB(j.r2.size)} / 10 Go gratuits · ${fmtN(j.r2.objects)} objets</p>${useBar(j.r2.size,L.size)}
+      <p><b>Opérations classe A (écritures, listes) — ce mois</b> (du ${fmtD(j.month.from)} au ${fmtD(j.month.to)})<br>${fmtN(j.month.classA)} / ${fmtN(L.classA)} gratuites</p>${useBar(j.month.classA,L.classA)}
+      <p><b>Opérations classe B (lectures) — ce mois</b> (du ${fmtD(j.month.from)} au ${fmtD(j.month.to)})<br>${fmtN(j.month.classB)} / ${fmtN(L.classB)} gratuites</p>${useBar(j.month.classB,L.classB)}
+      ${(()=>{ // estimation du prix en cas de dépassement (tarifs R2 standard, en dollars US)
+        const oA=Math.max(0,j.month.classA-L.classA), oB=Math.max(0,j.month.classB-L.classB), oS=Math.max(0,j.r2.size-L.size)/1e9;
+        const pA=oA/1e6*4.5, pB=oB/1e6*0.36, pS=oS*0.015, tot=pA+pB+pS;
+        // projection sur le mois entier au rythme actuel
+        const t0=new Date(j.month.from), now=new Date(j.month.to), days=new Date(t0.getUTCFullYear(),t0.getUTCMonth()+1,0).getDate(), k=Math.max(1,(days*86400e3)/Math.max(3600e3,now-t0));
+        const fA=Math.max(0,j.month.classA*k-L.classA)/1e6*4.5, fB=Math.max(0,j.month.classB*k-L.classB)/1e6*0.36, ftot=fA+fB+pS;
+        const $$=v=>v<0.01&&v>0?'< 0,01 $':v.toFixed(2).replace('.',',')+' $';
+        return `<p><b>💰 Estimation du prix (dépassement des quotas gratuits)</b><br>
+          Classe A : ${fmtN(oA)} en trop × 4,50 $ / million = <b>${$$(pA)}</b><br>
+          Classe B : ${fmtN(oB)} en trop × 0,36 $ / million = <b>${$$(pB)}</b><br>
+          Stockage : ${oS.toFixed(2).replace('.',',')} Go en trop × 0,015 $ / Go par mois = <b>${$$(pS)}</b><br>
+          Total à ce jour : <b>${$$(tot)}</b> · projection fin du mois au rythme actuel : <b>${$$(ftot)}</b></p>
+          <p class="meta">Worker (forfait gratuit) : pas de facturation ; au-delà de 100 000 requêtes par jour, les requêtes suivantes échouent jusqu’à minuit UTC (le forfait payant coûte 5 $ par mois). Estimation indicative, hors taxes : la facture Cloudflare fait foi.</p>` })()}
+      <p class="meta">Par compartiment :</p><ul class="meta" style="margin:4px 0 0 18px">${b}</ul>
+      <p class="meta">Heures en UTC pour les périodes Cloudflare (le mois gratuit commence le 1er à 00:00 UTC) · mesure du ${fmtD(j.at)}, actualisée toutes les 5 min au plus. Les chiffres de Cloudflare peuvent avoir quelques minutes de retard.</p>`;
+  }catch(e){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(e.message)+'</span>' } }
+$('useRefresh').onclick=()=>loadUse(true);
+$('useCfgBtn').onclick=()=>{ const c=$('useCfg'); c.style.display=c.style.display==='none'?'block':'none' };
+$('useSave').onclick=async()=>{ const r=await fetch(LS('wurl')+'/usage/cfg',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({account:$('useAcc').value,token:$('useTok').value})}).catch(e=>({ok:false,status:e.message}));
+  $('useTok').value=''; if(r.ok){ $('useCfg').style.display='none'; loadUse(true) } else alert('Erreur '+r.status) };
 // ---------- Onglet « Adresses & lieux » ----------
 const GEO_CC={CH:'Suisse',LI:'Liechtenstein',FR:'France',DE:'Allemagne',IT:'Italie',AT:'Autriche',BE:'Belgique',NL:'Pays-Bas',LU:'Luxembourg',ES:'Espagne',PT:'Portugal',GB:'Royaume-Uni',IE:'Irlande',DK:'Danemark',SE:'Suède',NO:'Norvège',FI:'Finlande',PL:'Pologne',CZ:'Tchéquie',SK:'Slovaquie',HU:'Hongrie',SI:'Slovénie',HR:'Croatie',RO:'Roumanie',BG:'Bulgarie',GR:'Grèce',EE:'Estonie',LV:'Lettonie',LT:'Lituanie',RS:'Serbie',BA:'Bosnie-Herzégovine',ME:'Monténégro',MK:'Macédoine du Nord',AL:'Albanie',XK:'Kosovo',UA:'Ukraine',MD:'Moldavie',IS:'Islande',MT:'Malte',CY:'Chypre',AD:'Andorre',MC:'Monaco'};
 const flagOf=cc=>String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65));
@@ -1185,7 +1233,7 @@ $('showOld').onchange=()=>{SS('showOld',$('showOld').checked?'1':'0');render()};
 $('showInst').onchange=()=>{SS('showInst',$('showInst').checked?'1':'0');render()};
 render();
 loadInstalledSet();
-if(LS('tab')==='inst')showTab(true); else if(LS('tab')==='geo')showTab('geo');
+if(LS('tab')==='inst')showTab(true); else if(LS('tab')==='geo')showTab('geo'); else if(LS('tab')==='use')showTab('use');
 </script>
 </body>
 </html>

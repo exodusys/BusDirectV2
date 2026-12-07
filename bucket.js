@@ -3,7 +3,7 @@
 //  - public (busdirect-public) : index des horaires (idx/), adresses (geo/), copies temps réel (rt/)
 // Le compartiment public est lu directement par l'app (domaine public R2) : ces lectures ne comptent pas
 // dans les 100 000 requêtes par jour du Worker gratuit.
-export const PUBLIC_PREFIXES = ['idx/', 'geo/', 'rt/'];
+export const PUBLIC_PREFIXES = ['idx/', 'geo/', 'rt/', 'pub/']; // pub/ : liste des sources et des fichiers de recherche, lus par l'app
 const isPub = (k) => PUBLIC_PREFIXES.some((p) => String(k || '').startsWith(p));
 
 export function routed(priv, pub) {

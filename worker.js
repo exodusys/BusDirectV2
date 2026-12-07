@@ -226,6 +226,56 @@ const H = {
     // Réglages (fréquence de mise à jour automatique)
     // Adresse publique du compartiment (lecture directe par l'app, sans passer par le Worker)
     if (p === '/public') return json({ base: env.PUBLIC_URL || '' }, 200, { 'Cache-Control': 'public, max-age=300' });
+    // Consommation Cloudflare (requêtes Worker du jour et du mois, taille R2, opérations classe A / B du mois)
+    // via l'API GraphQL Analytics de Cloudflare : identifiant de compte + jeton « Account Analytics : Read » gardés dans le compartiment privé
+    if (p === '/usage/cfg' && req.method === 'PUT') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      const b = await req.json().catch(() => ({}));
+      const cur = JSON.parse((await env.CFG.get('cf_usage')) || '{}');
+      if (b.account != null) cur.account = String(b.account).trim();
+      if (b.token) cur.token = String(b.token).trim();
+      await env.CFG.put('cf_usage', JSON.stringify(cur)); await env.CFG.put('usage_cache', '');
+      return json({ ok: true, account: cur.account, hasToken: !!cur.token });
+    }
+    if (p === '/usage' && req.method === 'GET') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      const cfg = JSON.parse((await env.CFG.get('cf_usage')) || '{}');
+      if (!cfg.account || !cfg.token) return json({ needCfg: true, account: cfg.account || '', hasToken: !!cfg.token });
+      const fresh = q.get('fresh') === '1', cached = JSON.parse((await env.CFG.get('usage_cache')) || 'null');
+      if (!fresh && cached && Date.now() - cached.at < 5 * 60e3) return json(cached, 200, { 'Cache-Control': 'no-store' });
+      const now = new Date(), d0 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+      const m0 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)), st0 = new Date(now - 2 * 86400e3);
+      const query = `query($a:String!,$d0:Time!,$m0:Time!,$t1:Time!,$s0:Time!){viewer{accounts(filter:{accountTag:$a}){
+        wd:workersInvocationsAdaptive(limit:1000,filter:{datetime_geq:$d0,datetime_leq:$t1}){sum{requests}dimensions{scriptName}}
+        wm:workersInvocationsAdaptive(limit:1000,filter:{datetime_geq:$m0,datetime_leq:$t1}){sum{requests}dimensions{scriptName}}
+        ops:r2OperationsAdaptiveGroups(limit:10000,filter:{datetime_geq:$m0,datetime_leq:$t1}){sum{requests}dimensions{actionType bucketName}}
+        st:r2StorageAdaptiveGroups(limit:1000,filter:{datetime_geq:$s0,datetime_leq:$t1},orderBy:[datetime_DESC]){max{payloadSize metadataSize objectCount}dimensions{bucketName datetime}}}}}`;
+      let j;
+      try {
+        const r = await fetch('https://api.cloudflare.com/client/v4/graphql', { method: 'POST', headers: { Authorization: 'Bearer ' + cfg.token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query, variables: { a: cfg.account, d0: d0.toISOString(), m0: m0.toISOString(), t1: now.toISOString(), s0: st0.toISOString() } }) });
+        j = await r.json();
+      } catch (e) { return json({ error: 'API Cloudflare injoignable : ' + e.message }, 502); }
+      if (j.errors?.length) return json({ error: j.errors.map((e) => e.message).join(' · ') }, 502);
+      const A = j.data?.viewer?.accounts?.[0] || {};
+      const sum = (l) => (l || []).reduce((s, x) => s + (x.sum?.requests || 0), 0);
+      const CLASS_A = new Set(['ListBuckets', 'PutBucket', 'ListObjects', 'ListObjectsV2', 'PutObject', 'CopyObject', 'CompleteMultipartUpload', 'CreateMultipartUpload', 'ListMultipartUploads', 'UploadPart', 'UploadPartCopy', 'ListParts', 'PutBucketEncryption', 'PutBucketCors', 'PutBucketLifecycleConfiguration']);
+      const CLASS_B = new Set(['HeadBucket', 'HeadObject', 'GetObject', 'UsageSummary', 'GetBucketEncryption', 'GetBucketLocation', 'GetBucketCors', 'GetBucketLifecycleConfiguration']);
+      const buckets = {}; let ca = 0, cb = 0;
+      for (const x of A.ops || []) { const n = x.sum?.requests || 0, t = x.dimensions?.actionType, bk = x.dimensions?.bucketName || '?';
+        buckets[bk] ||= { a: 0, b: 0, size: 0, objects: 0 };
+        if (CLASS_A.has(t)) { ca += n; buckets[bk].a += n; } else if (CLASS_B.has(t)) { cb += n; buckets[bk].b += n; } }
+      const seen = new Set(); let size = 0, objects = 0;
+      for (const x of A.st || []) { const bk = x.dimensions?.bucketName; if (!bk || seen.has(bk)) continue; seen.add(bk);
+        const sz = (x.max?.payloadSize || 0) + (x.max?.metadataSize || 0); size += sz; objects += x.max?.objectCount || 0;
+        buckets[bk] ||= { a: 0, b: 0, size: 0, objects: 0 }; buckets[bk].size = sz; buckets[bk].objects = x.max?.objectCount || 0; }
+      const out = { at: Date.now(), day: { from: d0.toISOString(), to: now.toISOString(), requests: sum(A.wd) },
+        month: { from: m0.toISOString(), to: now.toISOString(), requests: sum(A.wm), classA: ca, classB: cb },
+        r2: { size, objects }, buckets,
+        limits: { requestsDay: 100000, classA: 1e6, classB: 1e7, size: 10e9 } };
+      await env.CFG.put('usage_cache', JSON.stringify(out));
+      return json(out, 200, { 'Cache-Control': 'no-store' });
+    }
     if (p === '/settings') {
       if (req.method === 'GET') return json(await getSettings(env), 200, { 'Cache-Control': 'no-store' });
       if (req.method === 'PUT') {
@@ -453,11 +503,25 @@ const H = {
     env = withCfg(env);
     const min = new Date(event.scheduledTime || Date.now()).getUTCMinutes();
     ctx.waitUntil(pollRt(env).catch((e) => console.log('GTFS-RT : ' + e.message))); // chaque minute, 2 passages (0 s et 30 s)
+    ctx.waitUntil(publishPub(env).catch((e) => console.log('pub : ' + e.message))); // liste des sources → compartiment public
     if (min % 5 === 0) ctx.waitUntil(sweepGtfs(env).catch(() => {})); // .zip de sources supprimées
     if (min % 10 === 0) ctx.waitUntil((viaGithub(env) ? Promise.resolve() : emptyTrash(env, 100).catch(() => {})).then(() => (viaGithub(env) ? null : runBatch(env))));
   },
 };
 
+// Copie publique de la liste des sources (sans clés ni en-têtes privés) et de la liste des fichiers de recherche :
+// l'app les lit dans le compartiment public au lieu d'appeler /pubcfg et /search (moins de requêtes Worker).
+// Écrites seulement quand elles changent.
+async function publishPub(env) {
+  const [cfg, st] = await Promise.all([getConfig(env), getStatus(env)]);
+  const feeds = JSON.stringify(cfg.map(({ auth, headers, ...f }) => f));
+  const search = JSON.stringify(cfg.filter((f) => f.kind === 'static' && st[f.id]?.search).map((f) => ({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at })));
+  const sig = feeds.length + ':' + search.length + ':' + [...feeds + search].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0);
+  if ((await env.CFG.get('pub_sig')) === sig) return;
+  const o = { httpMetadata: { contentType: 'application/json', cacheControl: 'public, max-age=30' } };
+  await env.BUCKET.put('pub/feeds.json', feeds, o); await env.BUCKET.put('pub/search.json', search, o);
+  await env.CFG.put('pub_sig', sig);
+}
 // geo/index.json est compressé (gzip) : décompression ici si besoin
 async function gunzipJson(o) { let u = new Uint8Array(await o.arrayBuffer());
   if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
