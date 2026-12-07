@@ -617,9 +617,10 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     // moitié « plus tôt », moitié « plus près de l'arrivée » : sinon les arrêts proches du départ évincent la gare d'arrivée (ex. Sion)
     { const dist = (k) => { const x = lab.get(k).s; return km({ lat: x[2], lon: x[3] }, to); };
       const near = [...marked].sort((a, b) => dist(a) - dist(b)).slice(0, 30);
-      marked = [...new Set([...near, ...marked.slice(0, 40)])]; }
+      const rails = marked.filter((k) => railStop.get(k)).slice(0, 25); // gares toujours gardées (ex. Genève pour un TGV vers Paris)
+      marked = [...new Set([...near, ...rails, ...marked.slice(0, 40)])]; }
     const trips = new Map(), next = [];
-    const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + 20 * 60e3); });
+    const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + (railStop.get(key) ? 150 : 20) * 60e3); }); // gares : 2 h 30 (trains longue distance peu fréquents)
     for (const [mi, key] of marked.entries()) {
       const L = lab.get(key), deps = depLists[mi];
       // Comme RAPTOR : à chaque arrêt, seule la première course de chaque ligne et direction compte
@@ -678,7 +679,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     }
     marked = next;
   }
-  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'near2';
+  dbg.labels = lab.size; dbg.found = !!best; dbg.ms = Date.now() - tStart; dbg.budget = BUDGET; dbg.v = 'gare1';
   if (!best) return null;
   // Reconstitution du trajet
   const chain = []; for (let k = best.key; k; ) { const L = lab.get(k); chain.unshift({ key: k, L }); if (L.par.kind === 'start') break; k = L.par.from; }
