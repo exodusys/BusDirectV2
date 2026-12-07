@@ -75,14 +75,15 @@ async function downloadOne(url, file) {
 const lines = (cmd, args) => { const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'inherit'] }); return createInterface({ input: p.stdout, crlfDelay: Infinity }); };
 
 // ---------- Collecte ----------
-export const GEO_TYPES = ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'walk'], GEO_DEFAULT = ['places', 'addr', 'poi', 'colors'];
+export const GEO_TYPES = ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'walk', 'near'], GEO_DEFAULT = ['places', 'addr', 'poi', 'colors'];
 let TYPES = new Set(GEO_DEFAULT); // données choisies pour le pays en cours
+let colorsB = 0; // taille du fichier des couleurs (affichée dans la page)
 const streets = new Map(); // « rue|localité » → { n, z, c, h: [[numéro, lat, lon]] }
 const places = new Map();  // « nom|lat≈|lon≈ » → [nom, détail, lat, lon, poids]
-function addAddr(cc, street, num, loc, la, lo) {
+function addAddr(cc, street, num, loc, la, lo, canton = '') {
   if (!street || !Number.isFinite(la) || !Number.isFinite(lo)) return;
   const k = cc + '|' + street + '|' + loc; let s = streets.get(k);
-  if (!s) streets.set(k, (s = { n: street, z: loc, c: cc, h: [] }));
+  if (!s) streets.set(k, (s = { n: street, z: loc, c: cc, k: canton, h: [] }));
   s.h.push([String(num || ''), la, lo]);
 }
 function addPlace(cc, name, detail, la, lo, w, kind = 'p') {
@@ -100,7 +101,7 @@ async function swisstopo(cc, url) {
     if (!head) { head = Object.fromEntries(c.map((h, i) => [h.trim().toUpperCase().replace(/^﻿/, ''), i])); continue; }
     const E = +c[head.ADR_EASTING], N = +c[head.ADR_NORTHING]; if (!E || !N) continue;
     const [la, lo] = lv95(E, N), zl = c[head.ZIP_LABEL] || '', com = c[head.COM_NAME] || '';
-    addAddr(cc, c[head.STN_LABEL], c[head.ADR_NUMBER], zl, la, lo); n++;
+    addAddr(cc, c[head.STN_LABEL], c[head.ADR_NUMBER], zl, la, lo, head.COM_CANTON != null ? (c[head.COM_CANTON] || '').trim() : ''); n++;
     for (const nm of [zl.replace(/^\d{4}\s+/, ''), com]) if (nm) { const a = loc.get(nm) || [0, 0, 0, zl.slice(0, 4)]; a[0] += la; a[1] += lo; a[2]++; loc.set(nm, a); }
   }
   for (const [nm, a] of loc) if (TYPES.has('places')) addPlace(cc, nm, (a[3] ? a[3] + ' · ' : '') + 'localité', a[0] / a[2], a[1] / a[2], 5 + Math.log10(a[2]));
@@ -161,7 +162,8 @@ async function osmColors(cc) {
   }
   rmSync(g);
   const rows = [...seen.values()];
-  await currentB.put(`geo/${cc}/colors.json`, await gzipA(JSON.stringify(rows)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
+  const cz = await gzipA(JSON.stringify(rows)); colorsB = cz.length;
+  await currentB.put(`geo/${cc}/colors.json`, cz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
   console.log(`${cc} : ${rows.length} couleurs de lignes (OpenStreetMap)`);
   return rows.length;
 }
@@ -175,8 +177,27 @@ function centroid(geo) {
 
 // ---------- Écriture par pays (mise à jour incrémentale : seuls les fichiers modifiés sont envoyés) ----------
 // geo/<CC>/manifest.json + geo/<CC>/o/<empreinte>.json ; geo/index.json résume les pays en ligne
+// Zones (fichiers par clé) écrites seulement si elles ont changé ; taille compressée gardée dans manifest.json
+async function writeTiles(B, pre, tiles) {
+  const mo = await B.get(pre + 'manifest.json').catch(() => null); let old = {};
+  if (mo) { try { old = JSON.parse(await mo.text()); } catch {} }
+  const man = {}, list = [...tiles.entries()]; let i = 0, bytes = 0;
+  await Promise.all(Array.from({ length: 48 }, async () => { while (i < list.length) { const [k, v] = list[i++];
+    const body = JSON.stringify(v), h = createHash('sha1').update(body).digest('hex').slice(0, 12), o = String(old[k] || '').split(':');
+    if (o[0] === h && +o[1]) { man[k] = old[k]; bytes += +o[1]; continue; }
+    const z = await gzipA(body); man[k] = h + ':' + z.length; bytes += z.length;
+    await B.put(pre + k + '.json', z, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=86400' } }); } }));
+  const gone = Object.keys(old).filter((k) => !man[k]).map((k) => pre + k + '.json');
+  for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000)).catch(() => {});
+  await B.put(pre + 'manifest.json', JSON.stringify(man), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
+  return { tiles: list.length, bytes };
+}
+async function removePrefix(B, pre) { const keys = []; let cur;
+  do { const l = await B.list({ prefix: pre, cursor: cur, limit: 1000 }); l.objects.forEach((o) => keys.push(o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
+  for (let j = 0; j < keys.length; j += 1000) await B.delete(keys.slice(j, j + 1000)).catch(() => {}); }
 async function writeCountry(B, cc) {
-  const shards = new Map(), push = (k, e) => { let a = shards.get(k); if (!a) shards.set(k, (a = [])); a.push(e); };
+  const shards = new Map(), raw = { addr: 0, places: 0, poi: 0, stops: 0 }, TY = { p: 'places', o: 'poi', s: 'stops' };
+  const push = (k, e) => { let a = shards.get(k); if (!a) shards.set(k, (a = [])); a.push(e); raw[e[0] === 0 ? 'addr' : TY[e[6]] || 'places'] += JSON.stringify(e).length; };
   for (const s of streets.values()) {
     s.h.sort((a, b) => (parseInt(a[0]) || 0) - (parseInt(b[0]) || 0) || a[0].localeCompare(b[0]));
     let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } la /= s.h.length; lo /= s.h.length;
@@ -188,13 +209,14 @@ async function writeCountry(B, cc) {
   for (const p of places.values()) { const e = [1, p[0], p[1], +p[2].toFixed(5), +p[3].toFixed(5), Math.round(p[4] * 10) / 10, p[6]]; for (const k of keysOf(p[0])) push(k, e); }
   const pre = `geo/${cc}/o/`, have = new Set(); let cur;
   do { const l = await B.list({ prefix: pre, cursor: cur, limit: 1000 }); l.objects.forEach((o) => have.add(o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
-  const man = {}, used = new Set(), jobs = [...shards]; let written = 0, bytes = 0, i = 0;
+  const man = {}, used = new Set(), jobs = [...shards]; let written = 0, bytes = 0, i = 0, gzTot = 0, rawTot = 0;
   await Promise.all([...Array(64)].map(async () => {
     while (i < jobs.length) {
       const [k, list] = jobs[i++], body = JSON.stringify(list), h = createHash('sha1').update('gz|').update(body).digest('hex').slice(0, 16), key = pre + h + '.json';
       man[k] = h; bytes += body.length;
       if (used.has(key)) continue; used.add(key);
-      if (!have.has(key)) { const gz = await gzipA(body); await B.put(key, gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); written++; }
+      const gz = await gzipA(body); gzTot += gz.length; rawTot += body.length;
+      if (!have.has(key)) { await B.put(key, gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); written++; }
       if (i % 200 === 0) PROG(90 + (i / jobs.length) * 9, `écriture ${i} / ${jobs.length} fichiers`);
     }
   }));
@@ -202,7 +224,19 @@ async function writeCountry(B, cc) {
   const gone = [...have].filter((k) => !used.has(k));
   for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000));
   const cnt = { p: 0, o: 0, s: 0 }; for (const p of places.values()) cnt[p[6]]++;
-  const r = { at: new Date().toISOString(), streets: streets.size, places: cnt.p, poi: cnt.o, stops: cnt.s, types: [...TYPES], files: shards.size, bytes, written, removed: gone.length };
+  // adresse de ma position : rues regroupées par zones de 0,05° (≈ 5 km), avec leurs numéros
+  let nearB = 0, nearN = 0;
+  if (TYPES.has('near')) { const tiles = new Map();
+    for (const s of streets.values()) { if (!s.h.length) continue;
+      let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } la /= s.h.length; lo /= s.h.length;
+      const L = Math.round(la * 1e5), O = Math.round(lo * 1e5);
+      const nums = s.h.map((h) => (h[0] || '').replace(/[|:]/g, '') + ':' + (Math.round(h[1] * 1e5) - L) + ':' + (Math.round(h[2] * 1e5) - O)).join('|');
+      const k = Math.floor(la * 20) + '_' + Math.floor(lo * 20); let a = tiles.get(k); if (!a) tiles.set(k, (a = [])); a.push([s.n, s.z, L / 1e5, O / 1e5, nums, s.k || '']); }
+    const w = await writeTiles(B, `geo/${cc}/near/`, tiles); nearB = w.bytes; nearN = w.tiles;
+  } else await removePrefix(B, `geo/${cc}/near/`);
+  const ratio = rawTot ? gzTot / rawTot : 0.3, sizes = {}; for (const t of Object.keys(raw)) if (raw[t]) sizes[t] = Math.round(raw[t] * ratio);
+  if (nearB) sizes.near = nearB;
+  const r = { at: new Date().toISOString(), sizes, near: nearN, streets: streets.size, places: cnt.p, poi: cnt.o, stops: cnt.s, types: [...TYPES], files: shards.size, bytes, written, removed: gone.length };
   console.log(`${cc} : ${r.streets} rues, ${r.places} lieux, ${r.files} fichiers (${written} écrits, ${gone.length} supprimés)`);
   streets.clear(); places.clear();
   return r;
@@ -251,7 +285,7 @@ export async function main(B) {
     try {
       if (cc === 'CH' || cc === 'LI') { if (TYPES.has('addr')) await swisstopo(cc, cc === 'CH' ? SWISSTOPO_CSV : SWISSTOPO_LI); await osm(cc, false); }
       else await osm(cc, true);
-      let colors = 0;
+      let colors = 0; colorsB = 0;
       if (TYPES.has('colors')) colors = await osmColors(cc); else await B.delete([`geo/${cc}/colors.json`]).catch(() => {});
       let shapes = null;
       if (TYPES.has('shapes')) { // tracés des lignes qui suivent la route / les voies (OSRM)
@@ -269,7 +303,7 @@ export async function main(B) {
         else await W.removeWalk(B, cc).catch(() => {}); }
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
       PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
-      index.countries[cc] = { ...(await writeCountry(B, cc)), colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
+      const wc = await writeCountry(B, cc); index.countries[cc] = { ...wc, colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, sizes: { ...(wc.sizes || {}), ...(colorsB ? { colors: colorsB } : {}), ...(shapes?.bytes ? { shapes: shapes.bytes } : {}), ...(walk?.bytes ? { walk: walk.bytes } : {}) }, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
       await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
       st.done.push(cc); st.cpct = 100;
     } catch (e) { console.error(`${cc} : ${e.message}`); st.errors[cc] = e.message; streets.clear(); places.clear(); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); }
