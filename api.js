@@ -226,7 +226,9 @@ async function geoShape(env, I, rtype, pts) {
   // retire les allers-retours (arrêt accroché à une petite rue voisine : « bras » en T vers une impasse)
   const kx = Math.cos(out[0][1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320, res = [];
   for (const p of out) { if (res.length && dm(res[res.length - 1], p) < 1) continue;
-    let cut = -1; for (let j = res.length - 2; j >= Math.max(0, res.length - 40); j--) if (dm(res[j], p) < 6) { cut = j; break; }
+    // vrai aller-retour seulement : on revient près d'un point déjà passé après un détour d'au moins 30 m
+    let cut = -1, run = dm(res[res.length - 1], p);
+    for (let j = res.length - 2; j >= Math.max(0, res.length - 200); j--) { run += dm(res[j], res[j + 1]); if (run > 30 && dm(res[j], p) < 6) { cut = j; break; } if (run > 1500) break; }
     if (cut >= 0) res.length = cut + 1; else res.push(p); }
   return res.length > 1 ? res : null;
 }
