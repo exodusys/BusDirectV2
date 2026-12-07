@@ -210,7 +210,12 @@ async function geoShape(env, I, rtype, pts) {
   let out = []; let any = false;
   for (let j = 0; j + 1 < pts.length; j++) {
     const a = pts[j], b = pts[j + 1], h = fnv(k + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5));
-    const pk = `geo/${cc}/sh/${(h & 255).toString(16).padStart(2, '0')}.json`;
+    const nm = (h & 255).toString(16).padStart(2, '0');
+    // version du paquet (empreinte dans sh/manifest.json) : une mise à jour des tracés change l'adresse → jamais d'ancien paquet en cache
+    let man = mem.geoSh.get('man:' + cc);
+    if (man === undefined) { man = env.BUCKET.get(`geo/${cc}/sh/manifest.json`).then((o) => (o ? textOf(o).then(JSON.parse) : {})).catch(() => ({})); mem.geoSh.set('man:' + cc, man); }
+    man = await man; const ver = String(man[nm] || '').split(':')[0];
+    const pk = `geo/${cc}/sh/${nm}.json` + (ver ? '#' + ver : '');
     let pack = mem.geoSh.get(pk);
     if (pack === undefined) { const p = (async () => { const o = await env.BUCKET.get(pk).catch(() => null); return o ? textOf(o).then(JSON.parse).catch(() => null) : null; })(); mem.geoSh.set(pk, p); pack = p; }
     pack = await pack; if (pack === null && j === 0) return null; // pas de tracés pour ce pays
