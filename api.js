@@ -203,11 +203,11 @@ async function shapeSlice(env, I, sh, A, Bs, mids) {
   return [[A[3], A[2]], ...c.slice(a, b + 1), [Bs[3], Bs[2]]];
 }
 // Tracés « Adresses & lieux » (OSRM) : un par tronçon arrêt → arrêt suivant, mêmes clés que indexer/osrm.mjs
-const segKind = (t) => (t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'c' : t === 0 || t === 1 || t === 2 || t === 5 || t === 7 || t === 12 || (t >= 100 && t < 200) || (t >= 400 && t < 500) || (t >= 900 && t < 1000) || t === 1400 ? 'r' : null);
+const segKind = (t) => (t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'C' : t === 0 || t === 1 || t === 2 || t === 5 || t === 7 || t === 12 || (t >= 100 && t < 200) || (t >= 400 && t < 500) || (t >= 900 && t < 1000) || t === 1400 ? 'R' : null);
 const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
 async function geoShape(env, I, rtype, pts) {
   const k = segKind(rtype), cc = String(I.country || '').toUpperCase(); if (!k || !cc || pts.length < 2) return null;
-  const out = [pts[0]]; let any = false;
+  let out = []; let any = false;
   for (let j = 0; j + 1 < pts.length; j++) {
     const a = pts[j], b = pts[j + 1], h = fnv(k + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5));
     const pk = `geo/${cc}/sh/${(h & 255).toString(16).padStart(2, '0')}.json`;
@@ -215,9 +215,15 @@ async function geoShape(env, I, rtype, pts) {
     if (pack === undefined) { const p = (async () => { const o = await env.BUCKET.get(pk).catch(() => null); return o ? textOf(o).then(JSON.parse).catch(() => null) : null; })(); mem.geoSh.set(pk, p); pack = p; }
     pack = await pack; if (pack === null && j === 0) return null; // pas de tracés pour ce pays
     const enc = pack && pack[h.toString(36)];
-    if (enc) { out.push(...decPoly5(enc, a), b); any = true; } else out.push(b); // points intermédiaires, relatifs à l'arrêt de départ
+    if (enc) { out.push(...decPoly5(enc, a)); any = true; } else out.push(a, b); // tracé posé sur la route (sinon ligne droite entre arrêts)
   }
-  return any ? out : null;
+  if (!any) return null;
+  // retire les allers-retours (arrêt accroché à une petite rue voisine : « bras » en T vers une impasse)
+  const kx = Math.cos(out[0][1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320, res = [];
+  for (const p of out) { if (res.length && dm(res[res.length - 1], p) < 1) continue;
+    let cut = -1; for (let j = res.length - 2; j >= Math.max(0, res.length - 40); j--) if (dm(res[j], p) < 6) { cut = j; break; }
+    if (cut >= 0) res.length = cut + 1; else res.push(p); }
+  return res.length > 1 ? res : null;
 }
 async function transitLeg(env, I, ti, ymd, i0, i1) {
   const { tr, B } = await trip(env, I, ti), st = tr[4], base = dayBase(I.tz, ymd);
