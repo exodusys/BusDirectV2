@@ -353,12 +353,13 @@ async function planCheck(env, q) {
 }
 async function plan(env, q) {
   // Comme l'app CFF : toujours les 5 prochains trajets, quitte à chercher plus tard ou le lendemain
-  if (q.get('pageCursor') || q.get('arriveBy') === 'true') return planAt(env, q);
+  if (q.get('arriveBy') === 'true') return planAt(env, q);
+  const pc = q.get('pageCursor'); // page suivante : même recherche (créneaux successifs, lendemain compris) à partir de l'heure du curseur
   // affichage dès le 1er trajet trouvé ; les suivants arrivent ensuite (index.html)
-  const WANT = +(q.get('want') || 1), T0 = Date.now(), t00 = +new Date(q.get('time') || Date.now());
+  const WANT = +(q.get('want') || 1), T0 = Date.now(), t00 = pc && !isNaN(+new Date(pc)) ? +new Date(pc) : +new Date(q.get('time') || Date.now());
   let t = t00, first = null, its = [], dbg = [];
   for (let k = 0; k < 14 && its.length < WANT && t < t00 + 36 * 3600e3 && Date.now() - T0 < 35e3; k++) {
-    const q2 = new URLSearchParams(q); q2.set('time', new Date(t).toISOString()); q2.set('searchWindow', '7200');
+    const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('time', new Date(t).toISOString()); q2.set('searchWindow', '7200');
     const j = await (await planAt(env, q2)).json().catch(() => null);
     if (!j || j.error) return json(j || { error: 'erreur' });
     first ||= j; if (j.debug) dbg.push(j.debug);
