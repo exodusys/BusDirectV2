@@ -93,7 +93,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   const work2 = async () => { while (i < rest.length) { const [, [k, a, b]] = rest[i++];
     const r = await routeLine(k === 'C' ? srv.car : srv.rail, [a, b]).catch(() => null); if (r) keep(1e9, k, a, b, r.coords, r.dist); } };
   await Promise.all(Array.from({ length: 48 }, work2));
-  for (const [key, [, a, coords]] of best) { const h = fnv(key); packs[h & 255][h.toString(36)] = enc5(simplify(coords, 0.00002), a); ok++; } // ≈ 2 m : giratoires bien ronds
+  for (const [key, [, a, coords]] of best) { const h = fnv(key); packs[h & 255][h.toString(36)] = enc5(simplify(coords, 0.00001), a); ok++; } // ≈ 1 m : courbes des voies et giratoires fidèles
   const list = [...segs.keys()];
   let bytes = 0;
   const { gzipSync } = await import('node:zlib'), { createHash } = await import('node:crypto');
