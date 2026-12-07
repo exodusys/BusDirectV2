@@ -282,12 +282,15 @@ async function buildIndexInner(B, f, progress) {
       a.push(last ? cA[i] : cD[i], ti, p, tr[2], tr[1], tr[3], last ? 1 : 0);
       t.r[tr[1]] ||= R(tr[1]); if (!(tr[3] in t.h)) t.h[tr[3]] = H(tr[3]);
     }
+    // départs de chaque arrêt de la dalle : envoyés en parallèle (avant : un par un)
+    const dj = [];
     for (const [g, a] of per) {
       const n = a.length / 7, idx = Array.from({ length: n }, (_, j) => j).sort((u, v) => a[u * 7] - a[v * 7]), out = new Int32Array(a.length);
       idx.forEach((j, o) => { for (let c = 0; c < 7; c++) out[o * 7 + c] = a[j * 7 + c]; });
       t.n[g] = n;
-      await putObj('d', g, new Uint8Array(out.buffer));
+      dj.push(putObj('d', g, new Uint8Array(out.buffer)));
     }
+    await Promise.all(dj);
     return putObj('t', tileKeys[x], JSON.stringify(t));
   });
   for (let b = 0; b * BUCKET_SIZE < nT; b++) jobs.push(() => {
@@ -307,7 +310,7 @@ async function buildIndexInner(B, f, progress) {
   });
   for (const [ym, days] of Object.entries(months)) jobs.push(() => putObj('c', ym, JSON.stringify(days)));
   const tiles = Object.fromEntries(tileKeys.map((k, x) => [k, stopsOfTile[x].length > 0]).filter((e) => e[1]));
-  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? (+process.env.UPLOAD_PAR || 64) : 4; // envois simultanés (8 sur GitHub : chaque dalle est construite en mémoire)
+  const total = jobs.length, PAR = typeof process !== 'undefined' && process.versions?.node ? (+process.env.UPLOAD_PAR || 128) : 4; // envois simultanés (8 sur GitHub : chaque dalle est construite en mémoire)
   let n = 0, next = 0, stop = false, reporting = false, lastAt = Date.now();
   // Progression signalée par les envois eux-mêmes (toutes les 3 s au plus) ; une erreur ou une annulation arrête tout
   const worker = async () => {
