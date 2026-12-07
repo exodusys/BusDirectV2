@@ -435,7 +435,7 @@ async function planAt(env, q) {
   // 1) courses qui arrivent à destination → tous leurs arrêts précédents sont des « pôles de correspondance »
   // 2) aux pôles (et arrêts à moins de 250 m), on cherche les courses venant de l'arrêt de départ
   // Aucune course de départ n'est chargée inutilement : seules les dalles des pôles sont lues.
-  if (q.get('maxTransfers') !== '0' && res.itineraries.length < 3 && Date.now() - T0 < 15e3) {
+  if (q.get('maxTransfers') !== '0' && !res.itineraries.length && Date.now() - T0 < 15e3) { // trajet direct trouvé : on l'affiche tout de suite
     const MIN_TR = 120e3, MAX_WAIT = 60 * 60e3;
     const hubs = new Map(); // I.id|g → [{ I, ti, ymd, p, dep, r }]
     const reachList = [...reach.entries()].sort((a, b) => a[1].sc - b[1].sc).slice(0, 40);
