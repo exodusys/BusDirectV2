@@ -9,6 +9,8 @@ import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createHash } from 'node:crypto';
+import { gzip } from 'node:zlib';
+import { open } from 'node:fs/promises';
 import { withCfg, getConfig } from '../refresh.js';
 
 export const GEOFABRIK = { CH: 'switzerland', LI: 'liechtenstein', DE: 'germany', FR: 'france', IT: 'italy', AT: 'austria', NL: 'netherlands', BE: 'belgium',
@@ -38,7 +40,30 @@ function lv95(E, N) {
 
 // Progression du pays en cours (0-100), envoyée à sources.html toutes les 5 s au plus
 let PROG = () => {};
+const gzipA = (b) => new Promise((res, rej) => gzip(b, { level: 6 }, (e, x) => (e ? rej(e) : res(x))));
+// Téléchargement rapide : 8 connexions en parallèle sur des morceaux de 32 Mo (si le serveur l'accepte)
 async function download(url, file) {
+  const UA = { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' };
+  const h = await fetch(url, { method: 'HEAD', headers: UA, redirect: 'follow' }).catch(() => null);
+  const size = +(h?.headers.get('content-length') || 0);
+  if (h?.ok && size > 64e6 && h.headers.get('accept-ranges') === 'bytes') {
+    if (existsSync(file)) rmSync(file);
+    const fh = await open(file, 'w'), CH = 32 * 1024 * 1024, parts = Math.ceil(size / CH), base = PROG.base ?? 0, span = PROG.span ?? 30;
+    let next = 0, got = 0, lastP = 0;
+    try {
+      await Promise.all(Array.from({ length: 8 }, async () => { while (next < parts) { const p = next++, a = p * CH, b = Math.min(size, a + CH) - 1;
+        for (let t = 0; ; t++) { try {
+          const r = await fetch(h.url || url, { headers: { ...UA, Range: `bytes=${a}-${b}` } }); if (r.status !== 206) throw new Error('HTTP ' + r.status);
+          let off = a; for await (const c of r.body) { await fh.write(c, 0, c.length, off); off += c.length; got += c.length;
+            if (Date.now() - lastP > 3000) { lastP = Date.now(); PROG(base + (got / size) * span, `téléchargement ${Math.round(got / 1e6)} / ${Math.round(size / 1e6)} Mo`); } }
+          if (off !== b + 1) throw new Error('morceau incomplet'); break;
+        } catch (e) { if (t >= 4) throw e; await new Promise((r) => setTimeout(r, 2000 * (t + 1))); } } } }));
+    } finally { await fh.close(); }
+    return;
+  }
+  return downloadOne(url, file);
+}
+async function downloadOne(url, file) {
   if (existsSync(file)) rmSync(file);
   const r = await fetch(url, { headers: { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' } });
   if (!r.ok) throw new Error(url + ' : HTTP ' + r.status);
@@ -136,7 +161,7 @@ async function osmColors(cc) {
   }
   rmSync(g);
   const rows = [...seen.values()];
-  await currentB.put(`geo/${cc}/colors.json`, JSON.stringify(rows));
+  await currentB.put(`geo/${cc}/colors.json`, await gzipA(JSON.stringify(rows)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
   console.log(`${cc} : ${rows.length} couleurs de lignes (OpenStreetMap)`);
   return rows.length;
 }
@@ -164,16 +189,16 @@ async function writeCountry(B, cc) {
   const pre = `geo/${cc}/o/`, have = new Set(); let cur;
   do { const l = await B.list({ prefix: pre, cursor: cur, limit: 1000 }); l.objects.forEach((o) => have.add(o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
   const man = {}, used = new Set(), jobs = [...shards]; let written = 0, bytes = 0, i = 0;
-  await Promise.all([...Array(32)].map(async () => {
+  await Promise.all([...Array(64)].map(async () => {
     while (i < jobs.length) {
-      const [k, list] = jobs[i++], body = JSON.stringify(list), h = createHash('sha1').update(body).digest('hex').slice(0, 16), key = pre + h + '.json';
+      const [k, list] = jobs[i++], body = JSON.stringify(list), h = createHash('sha1').update('gz|').update(body).digest('hex').slice(0, 16), key = pre + h + '.json';
       man[k] = h; bytes += body.length;
       if (used.has(key)) continue; used.add(key);
-      if (!have.has(key)) { await B.put(key, body); written++; }
+      if (!have.has(key)) { const gz = await gzipA(body); await B.put(key, gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); written++; }
       if (i % 200 === 0) PROG(90 + (i / jobs.length) * 9, `écriture ${i} / ${jobs.length} fichiers`);
     }
   }));
-  await B.put(`geo/${cc}/manifest.json`, JSON.stringify({ at: new Date().toISOString(), shards: man }));
+  await B.put(`geo/${cc}/manifest.json`, await gzipA(JSON.stringify({ at: new Date().toISOString(), shards: man })), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
   const gone = [...have].filter((k) => !used.has(k));
   for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000));
   const cnt = { p: 0, o: 0, s: 0 }; for (const p of places.values()) cnt[p[6]]++;
