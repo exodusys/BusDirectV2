@@ -2,14 +2,18 @@
 // Serveurs OSRM locaux dans GitHub Actions, construits à partir d'OpenStreetMap (© contributeurs OpenStreetMap, ODbL).
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { GEOFABRIK } from './geo.mjs';
+import { GEOFABRIK, download } from './geo.mjs';
+import { existsSync, mkdirSync } from 'node:fs';
 
 const up = new Map(); let nextPort = 5100;
 export function routerFor(cc, pbf) {
   if (up.has(cc)) return up.get(cc);
   const p = (async () => {
     if (!GEOFABRIK[cc]) return null;
-    const pc = nextPort++, pr = nextPort++;
+    const pc = nextPort++, pr = nextPort++, D = `/tmp/osrm-${cc}`;
+    // carte OpenStreetMap : celle déjà téléchargée pour les adresses, sinon téléchargement en 8 connexions
+    if (!(pbf && existsSync(pbf)) && !existsSync(`${D}/map.osm.pbf`)) { mkdirSync(D, { recursive: true });
+      try { await download(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`, `${D}/map.osm.pbf`); } catch (e) { console.error('téléchargement OSRM : ' + e.message); } }
     const ok = await new Promise((res) => {
       const ch = spawn('bash', [fileURLToPath(new URL('./osrm.sh', import.meta.url)), cc, GEOFABRIK[cc], String(pc), String(pr), pbf || ''], { stdio: 'inherit' });
       ch.on('exit', (c) => res(c === 0)); ch.on('error', () => res(false));
@@ -49,17 +53,17 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   for (const f of feeds) {
     const mo = await B.get(`idx/${f.id}/meta.json`); if (!mo) continue;
     const meta = await mo.json(), hb = meta.h?.b || {};
-    const names = Object.keys(hb); let n = 0;
-    for (const name of names) {
-      const o = await B.get(`idx/${f.id}/o/${hb[name]}.json`); if (!o) continue;
+    const names = Object.keys(hb); let n = 0, ni = 0;
+    // paquets de courses lus en parallèle (32 à la fois) au lieu d'un par un
+    await Promise.all(Array.from({ length: 32 }, async () => { while (ni < names.length) { const name = names[ni++];
+      const o = await B.get(`idx/${f.id}/o/${hb[name]}.json`).catch(() => null); if (!o) continue;
       const pk = await o.json();
-      for (const t of pk.t) { if (t[5] >= 0 && meta.shapes) continue; // la source a déjà un vrai tracé
+      for (const t of pk.t) { if (t[5] >= 0 && meta.shapes) continue;
         const k = kindOf((pk.r[t[1]] || [])[2]); if (!k) continue;
         const st = t[4];
         for (let j = 0; j + 1 < st.length; j++) { const A = pk.s[st[j][0]], Z = pk.s[st[j + 1][0]]; if (!A || !Z) continue;
           const a = [A[3], A[2]], b = [Z[3], Z[2]], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b]); } }
-      if (++n % 20 === 0) prog(5 + (n / names.length) * 20, `tracés : lecture des courses ${f.name || f.id} (${n}/${names.length})`);
-    }
+      if (++n % 50 === 0) prog(5 + (n / names.length) * 20, `tracés : lecture des courses ${f.name || f.id} (${n}/${names.length})`); } }));
   }
   if (!segs.size) throw new Error(feeds.length ? 'aucune course lue : attends la fin de l’indexation de l’horaire puis relance « Mettre à jour »' : 'aucun horaire GTFS installé pour ce pays');
   prog(25, `tracés : préparation des cartes routières et ferroviaires`);
@@ -72,7 +76,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
       const mid = simplify([a, ...r.coords, b], 0.00006).slice(1, -1);
       if (mid.length) { const h = fnv(key); packs[h & 255][h.toString(36)] = enc5(mid, a); ok++; } }
     if (++done - lastP >= 2000) { lastP = done; prog(30 + (done / list.length) * 60, `tracés : ${done.toLocaleString('fr-CH')}/${list.length.toLocaleString('fr-CH')} tronçons`); } } };
-  await Promise.all(Array.from({ length: 24 }, work));
+  await Promise.all(Array.from({ length: 64 }, work)); // 64 requêtes OSRM simultanées
   let bytes = 0;
   const { gzipSync } = await import('node:zlib');
   for (let x = 0; x < 256; x++) { const body = gzipSync(JSON.stringify(packs[x]), { level: 9 }); bytes += body.length; // compressé (gzip, décompressé par le navigateur)

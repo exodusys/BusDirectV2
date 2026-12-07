@@ -42,7 +42,7 @@ function lv95(E, N) {
 let PROG = () => {};
 const gzipA = (b) => new Promise((res, rej) => gzip(b, { level: 6 }, (e, x) => (e ? rej(e) : res(x))));
 // Téléchargement rapide : 8 connexions en parallèle sur des morceaux de 32 Mo (si le serveur l'accepte)
-async function download(url, file) {
+export async function download(url, file) {
   const UA = { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' };
   const h = await fetch(url, { method: 'HEAD', headers: UA, redirect: 'follow' }).catch(() => null);
   const size = +(h?.headers.get('content-length') || 0);
@@ -264,11 +264,11 @@ export async function main(B) {
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
       PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
       index.countries[cc] = { ...(await writeCountry(B, cc)), colors, shapes: shapes?.segs || 0, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
-      await B.put('geo/index.json', JSON.stringify(index));
+      await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
       st.done.push(cc); st.cpct = 100;
     } catch (e) { console.error(`${cc} : ${e.message}`); st.errors[cc] = e.message; streets.clear(); places.clear(); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); }
   }
-  await B.put('geo/index.json', JSON.stringify(index));
+  await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
   st.running = false; st.endedAt = new Date().toISOString(); await status('terminé');
   await env.CFG.put('geo_stop', 'false');
 }

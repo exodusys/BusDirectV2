@@ -9,7 +9,7 @@ mkdir -p "$D/car" "$D/rail"
 [ -f "$D/map.osm.pbf" ] || curl -sSfL --retry 3 -o "$D/map.osm.pbf" "https://download.geofabrik.de/europe/$NAME-latest.osm.pbf"
 ln -f "$D/map.osm.pbf" "$D/car/map.osm.pbf"; ln -f "$D/map.osm.pbf" "$D/rail/map.osm.pbf"
 cp "$(dirname "$0")/rail.lua" "$D/rail/rail.lua"
-docker pull -q "$IMG" >/dev/null
+docker image inspect "$IMG" >/dev/null 2>&1 || docker pull -q "$IMG" >/dev/null
 build() { # $1 dossier, $2 profil
   [ -f "$D/$1/map.osrm.mldgr" ] && return 0
   docker run --rm -v "$D/$1:/data" "$IMG" osrm-extract -p "$2" /data/map.osm.pbf
@@ -19,8 +19,8 @@ build() { # $1 dossier, $2 profil
 build car /opt/car.lua
 build rail /data/rail.lua
 docker rm -f "osrm-car-$CC" "osrm-rail-$CC" >/dev/null 2>&1 || true
-docker run -d --name "osrm-car-$CC" -p "$PCAR:5000" -v "$D/car:/data" "$IMG" osrm-routed --algorithm mld --max-viaroute-size 2000 /data/map.osrm >/dev/null
-docker run -d --name "osrm-rail-$CC" -p "$PRAIL:5000" -v "$D/rail:/data" "$IMG" osrm-routed --algorithm mld --max-viaroute-size 2000 /data/map.osrm >/dev/null
+docker run -d --name "osrm-car-$CC" -p "$PCAR:5000" -v "$D/car:/data" "$IMG" osrm-routed --algorithm mld --threads "$(nproc)" --max-viaroute-size 2000 /data/map.osrm >/dev/null
+docker run -d --name "osrm-rail-$CC" -p "$PRAIL:5000" -v "$D/rail:/data" "$IMG" osrm-routed --algorithm mld --threads "$(nproc)" --max-viaroute-size 2000 /data/map.osrm >/dev/null
 for p in "$PCAR" "$PRAIL"; do
   for i in $(seq 120); do
     c=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$p/route/v1/driving/7.0,46.0;7.001,46.001" || true)
