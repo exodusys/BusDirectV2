@@ -101,12 +101,13 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   //    de chaque arrêt et on garde le chemin le plus court
   { const plen = (c) => { let L = 0; for (let j = 1; j < c.length; j++) L += hav(c[j - 1], c[j]); return L; };
     const near = async (p) => { const r = await fetch(`${srv.car}/nearest/v1/driving/${p[0].toFixed(6)},${p[1].toFixed(6)}?number=3`).then((x) => x.json()).catch(() => null);
-      return (r?.waypoints || []).filter((w) => w.distance < 60).map((w) => w.location); };
-    const bad = [...best.entries()].filter(([key, [, a, coords]]) => key[0] === 'C' && segs.get(key) && plen(coords) > hav(a, segs.get(key)[2]) * 1.15 + 40);
+      return (r?.waypoints || []).filter((w) => w.distance < 50).map((w) => w.location); };
+    // tous les tronçons de bus qui ne vont pas à peu près tout droit (plus de 5 % + 15 m au-delà de la distance directe)
+    const bad = [...best.entries()].filter(([key, [, a, coords]]) => key[0] === 'C' && segs.get(key) && plen(coords) > hav(a, segs.get(key)[2]) * 1.05 + 15);
     let fixed = 0; i = 0;
     const work3 = async () => { while (i < bad.length) { const [key, v] = bad[i++], [, a, b] = segs.get(key);
       const A = [a, ...(await near(a))], Bq = [b, ...(await near(b))]; let bestC = v[2], bestL = plen(v[2]);
-      for (const p of A) for (const q of Bq) { const r = await routeLine(srv.car, [p, q]).catch(() => null); if (r && r.coords.length > 1 && r.dist < bestL - 20) { bestL = r.dist; bestC = r.coords; } }
+      for (const p of A) for (const q of Bq) { const r = await routeLine(srv.car, [p, q]).catch(() => null); if (r && r.coords.length > 1 && r.dist < bestL - 10) { bestL = r.dist; bestC = r.coords; } }
       // détour causé par un sens unique ou une interdiction de tourner (souvent levés pour les bus sans que ce soit indiqué) : chemin libre gardé s'il est nettement plus court
       if (srv.free) { const f = await routeLine(srv.free, [a, b]).catch(() => null); if (f && f.coords.length > 1 && f.dist < bestL * 0.8 - 30) { bestL = f.dist; bestC = f.coords; } }
       if (bestC !== v[2]) { best.set(key, [v[0], a, bestC]); fixed++; } } };
