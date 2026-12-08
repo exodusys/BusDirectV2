@@ -266,9 +266,10 @@ async function legShape(env, I, tr, r, B, i0, i1) {
   const src = tr[5] >= 0 ? await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]])).catch(() => null) : null;
   if (src && src.length > (i1 - i0) * 3 + 4) {
     let L = 0; for (let j = 1; j < src.length; j++) L += Math.hypot((src[j][0] - src[j - 1][0]) * Math.cos(src[j][1] * Math.PI / 180), src[j][1] - src[j - 1][1]) * 111320;
-    if (src.length >= L / 200) return src; // au moins un point tous les 200 m : vrai tracé, pas des lignes droites entre arrêts
+    if (src.length >= L / 200) { mem.shSrc = 'horaire (' + src.length + ' pts)'; return src; } // au moins un point tous les 200 m : vrai tracé, pas des lignes droites entre arrêts
   }
   const g = await geoShape(env, I, r[2], st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])).catch(() => null);
+  mem.shSrc = g ? 'OSRM (' + g.length + ' pts)' : src ? 'horaire grossier (' + src.length + ' pts)' : 'aucun : lignes droites';
   return g || src;
 }
 // Tracé d'une étape déjà affichée (la carte le redemande si la liste a été calculée avant que les tracés soient prêts)
@@ -296,6 +297,7 @@ async function transitLeg(env, I, ti, ymd, i0, i1) {
     tripId: `${I.id}|${ti}|${ymd}`,
     intermediateStops: st.slice(i0 + 1, i1).map((_, k) => P(i0 + 1 + k)),
     legGeometry: { points: encPoly((await legShape(env, I, tr, r, B, i0, i1)) || st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])), precision: 6 },
+    shapeSrc: mem.shSrc,
     source: I.attribution || I.name,
   };
 }
