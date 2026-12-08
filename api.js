@@ -206,7 +206,7 @@ async function shapeSlice(env, I, sh, A, Bs, mids) {
 const segKind = (t) => (t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'C' : t === 0 || t === 1 || t === 2 || t === 5 || t === 7 || t === 12 || (t >= 100 && t < 200) || (t >= 400 && t < 500) || (t >= 900 && t < 1000) || t === 1400 ? 'R' : null);
 const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
 async function geoShape(env, I, rtype, pts) {
-  const k = segKind(rtype), cc = String(I.country || '').toUpperCase(); mem.shDbg = { cc, k, t: rtype, n: pts.length - 1, hit: 0, pk: 0, man: 0 }; if (!k || !cc || pts.length < 2) return null;
+  const k = segKind(rtype), cc = String(I.country || '').toUpperCase(); if (!k || !cc || pts.length < 2) return null;
   let out = []; let any = false;
   for (let j = 0; j + 1 < pts.length; j++) {
     const a = pts[j], b = pts[j + 1], h = fnv(k + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5));
@@ -214,18 +214,18 @@ async function geoShape(env, I, rtype, pts) {
     // version du paquet (empreinte dans sh/manifest.json) : une mise à jour des tracés change l'adresse → jamais d'ancien paquet en cache
     let man = mem.geoSh.get('man:' + cc);
     if (man === undefined) { man = env.BUCKET.get(`geo/${cc}/sh/manifest.json`).then((o) => (o ? textOf(o).then(JSON.parse) : {})).catch(() => ({})); mem.geoSh.set('man:' + cc, man); }
-    man = await man; mem.shDbg.man = Object.keys(man || {}).length; const ver = String(man[nm] || '').split(':')[0];
+    man = await man; const ver = String(man[nm] || '').split(':')[0];
     const pk = `geo/${cc}/sh/${nm}.json` + (ver ? '#' + ver : '');
     let pack = mem.geoSh.get(pk);
     if (pack === undefined) { const p = (async () => { const o = await env.BUCKET.get(pk).catch(() => null); return o ? textOf(o).then(JSON.parse).catch(() => null) : null; })(); mem.geoSh.set(pk, p); pack = p; }
-    pack = await pack; if (pack) mem.shDbg.pk++; if (j === 0) mem.shDbg.key = k + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5); if (pack === null && j === 0) return null; // pas de tracés pour ce pays
+    pack = await pack; if (pack === null && j === 0) return null; // pas de tracés pour ce pays
     const enc = pack && pack[h.toString(36)];
-    if (enc) { out.push(...decPoly5(enc, a)); any = true; mem.shDbg.hit++; } else out.push(a, b); // tracé posé sur la route (sinon ligne droite entre arrêts)
+    if (enc) { out.push(...decPoly5(enc, a)); any = true; } else out.push(a, b); // tracé posé sur la route (sinon ligne droite entre arrêts)
   }
   if (!any) return null;
   // retire les allers-retours (arrêt accroché à une petite rue voisine : « bras » en T vers une impasse)
   const kx = Math.cos(out[0][1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320, res = [];
-  for (const p of out) { if (res.length && dm(res[res.length - 1], p) < 1) continue;
+  for (const p of out) { if (!res.length) { res.push(p); continue; } if (dm(res[res.length - 1], p) < 1) continue;
     // vrai aller-retour seulement : on revient près d'un point déjà passé après un détour d'au moins 30 m
     let cut = -1, run = dm(res[res.length - 1], p);
     for (let j = res.length - 2; j >= Math.max(0, res.length - 200); j--) { run += dm(res[j], res[j + 1]); if (run > 30 && dm(res[j], p) < 6) { cut = j; break; } if (run > 1500) break; }
@@ -248,7 +248,7 @@ async function legShapeEp(env, q) {
   const i0 = near(+q.get('alat'), +q.get('alon'), 0), i1 = near(+q.get('blat'), +q.get('blon'), Math.max(0, i0 + 1)); if (i0 < 0 || i1 <= i0) return json({});
   const S = (j) => B.s[st[j][0]];
   const g = await legShape(env, I, tr, r, B, i0, i1);
-  return json(g ? { points: encPoly(g), precision: 6, dbg: mem.shDbg, src: tr[5] } : { dbg: mem.shDbg, src: tr[5] });
+  return json(g ? { points: encPoly(g), precision: 6 } : {});
 }
 async function transitLeg(env, I, ti, ymd, i0, i1) {
   const { tr, B } = await trip(env, I, ti), st = tr[4], base = dayBase(I.tz, ymd);
