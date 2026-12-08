@@ -561,7 +561,7 @@ async function planAt(env, q) {
     for (const c of cands) {
       const rk = c.o.I.id + '|' + c.dep.e[4] + '|' + c.dep.e[5]; if (perRoute.has(rk)) continue; perRoute.add(rk);
       const k = c.o.I.id + '|' + c.dep.e[1] + '|' + c.dep.ymd; if (!firstBy.has(k)) firstBy.set(k, c);
-      if (firstBy.size >= 60) break;
+      if (firstBy.size >= 40) break;
     }
     const firstArr = [...firstBy.values()], firstTrips = await pmap(firstArr, (c) => trip(env, c.o.I, c.dep.e[1]).catch(() => null));
     const bestBy = new Map();
@@ -724,11 +724,11 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     marked.sort((a, b) => score(a) - score(b));
     // moitié « plus tôt », moitié « plus près de l'arrivée » : sinon les arrêts proches du départ évincent la gare d'arrivée (ex. Sion)
     { const dist = (k) => { const x = lab.get(k).s; return km({ lat: x[2], lon: x[3] }, to); };
-      const near = [...marked].sort((a, b) => dist(a) - dist(b)).slice(0, 30);
-      const rails = marked.filter((k) => railStop.get(k)).slice(0, 25); // gares toujours gardées (ex. Genève pour un TGV vers Paris)
-      marked = [...new Set([...near, ...rails, ...marked.slice(0, 40)])]; }
+      const near = [...marked].sort((a, b) => dist(a) - dist(b)).slice(0, 20);
+      const rails = marked.filter((k) => railStop.get(k)).slice(0, 20); // gares toujours gardées (ex. Genève pour un TGV vers Paris)
+      marked = [...new Set([...near, ...rails, ...marked.slice(0, 25)])]; } // moins d'arrêts examinés par étape (avant 30 + 25 + 40)
     const trips = new Map(), next = [];
-    const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + (railStop.get(key) ? 150 : 60) * 60e3); }); // gares : 2 h 30 (trains longue distance peu fréquents)
+    const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + (railStop.get(key) ? 100 : 45) * 60e3); }); // gares : 2 h 30 (trains longue distance peu fréquents)
     for (const [mi, key] of marked.entries()) {
       const L = lab.get(key), deps = depLists[mi];
       // Comme RAPTOR : à chaque arrêt, seule la première course de chaque ligne et direction compte
@@ -742,7 +742,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     const isRailTr = (tr) => { const ty = tr.ty; return ty === 2 || (ty >= 100 && ty < 200); };
     // ordre : trains d'abord, puis courses montées aux arrêts les plus prometteurs ; jusqu'à 400 courses par étape
     const rank = new Map(marked.map((k, i) => [k, i]));
-    const trList = [...trips.values()].sort((a, b) => (isRailTr(b) - isRailTr(a)) || ((rank.get(a.from) ?? 1e9) - (rank.get(b.from) ?? 1e9))).slice(0, 120); // format 9 : courses d'une ligne dans le même fichier → on peut en suivre plus pour le même coût dbg.rounds.at(-1).trips = trips.size; dbg.rounds.at(-1).rail = trList.filter(isRailTr).length;
+    const trList = [...trips.values()].sort((a, b) => (isRailTr(b) - isRailTr(a)) || ((rank.get(a.from) ?? 1e9) - (rank.get(b.from) ?? 1e9))).slice(0, 80); // (avant 120) format 9 : courses d'une ligne dans le même fichier → on peut en suivre plus pour le même coût dbg.rounds.at(-1).trips = trips.size; dbg.rounds.at(-1).rail = trList.filter(isRailTr).length;
     const loaded_ = null; const loaded = await pmap(trList, (tr) => trip(env, tr.I, tr.ti).catch(() => null));
     for (const [ti_, tr] of trList.entries()) {
       const t = loaded[ti_]; if (!t) continue;
