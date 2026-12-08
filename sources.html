@@ -166,6 +166,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="sm" id="geoFeeds">Pays de mes sources</button><button class="sm" id="geoNone">Aucun</button><input id="geoQ" placeholder="Filtrer les pays…" style="flex:1;min-width:120px"></div>
       <div id="geoCC"></div>
       <div class="row" style="flex-wrap:wrap"><button class="pri" id="geoRun">💾 Préparer tous les pays cochés</button><button id="geoStop" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter</button></div>
+      <div class="meta" id="geoMsg" style="margin-top:6px;white-space:pre-wrap"></div>
       <div class="meta" style="margin-top:6px">Mise à jour automatique chaque lundi. Un pays décoché est retiré de R2 à la prochaine préparation. Seuls les fichiers modifiés sont réécrits.</div>
     </div>
   </section>
@@ -177,6 +178,8 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <input id="wurl" placeholder="https://busdirectv2.zdhmch4gnb-2ab.workers.dev" style="flex:1">
       <input id="wtok" type="password" placeholder="Jeton">
     </div>
+    <div class="row" style="margin-top:6px;flex-wrap:wrap"><button class="sm" type="button" id="tokShow">👁 Afficher le jeton</button><button class="sm" type="button" id="tokCopy">📋 Copier le jeton</button></div>
+    <p class="meta">📱 iPhone : l'app ajoutée à l'écran d'accueil a sa propre mémoire, séparée de Safari. Elle crée donc un autre jeton, que le Worker refuse. Copie le jeton dans Safari (bouton ci-dessus), colle-le ici dans l'app, puis appuie sur Enregistrer.</p>
     <p class="meta">Clé API opentransportdata.swiss (gratuite, nécessaire pour le temps réel suisse) :</p>
     <input id="otdkey" style="width:100%" placeholder="eyJ…">
     <p class="meta">Clé API Transitland (gratuite sur transit.land) :</p>
@@ -288,7 +291,10 @@ const $=id=>document.getElementById(id);
 const LS=k=>{try{return localStorage.getItem('bdsrc_'+k)||''}catch(e){return ''}};
 const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const SS=(k,v)=>{try{localStorage.setItem('bdsrc_'+k,v)}catch(e){}};
+const isApp=()=>{ try{ return navigator.standalone===true||matchMedia('(display-mode: standalone)').matches }catch(e){ return false } };
 const log=m=>{
+  if(/\b401\b|jeton/i.test(m)&&isApp()) m+='\n→ Mode app iPhone : cette app a sa propre mémoire et donc un autre jeton que Safari. Dans Safari, ouvre Réglages → « Copier le jeton », puis colle-le ici dans Réglages et appuie sur Enregistrer.';
+  if($('geoMsg')) $('geoMsg').textContent=m;
   if(/\b401\b/.test(m)&&!log.shown){log.shown=1;m+='\n→ Jeton refusé par le Worker. Ouvre « Réglages » et colle le bon jeton : la valeur du secret ADMIN_TOKEN si tu en as créé un dans Cloudflare, sinon le jeton du premier appareil qui a synchronisé. Pour repartir de zéro : supprime l’objet cfg/admin_token dans le bucket R2 busdirect-gtfs, puis réessaie.';}
   $('log').textContent+=m+'\n';$('log').scrollTop=1e9};
 const flag=cc=>/^[A-Z]{2}$/.test(cc)?String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65)):'🌐';
@@ -303,6 +309,8 @@ if(!LS('wurl'))SS('wurl',DEF_WORKER);
 // Jeton créé automatiquement la première fois (enregistré par le Worker à la première synchro)
 if(!LS('wtok'))SS('wtok',[...crypto.getRandomValues(new Uint8Array(24))].map(b=>b.toString(16).padStart(2,'0')).join(''));
 ['wurl','wtok','gzurl','tlkey','otdkey'].forEach(k=>$(k).value=LS(k));
+$('tokShow').onclick=()=>{ const i=$('wtok'); i.type=i.type==='password'?'text':'password' };
+$('tokCopy').onclick=async()=>{ const v=$('wtok').value; try{ await navigator.clipboard.writeText(v); log('Jeton copié.') }catch(e){ const i=$('wtok'); i.type='text'; i.select(); log('Sélectionne le jeton affiché et copie-le.') } };
 $('wsave').onclick=()=>{['wurl','wtok','gzurl','tlkey','otdkey'].forEach(k=>SS(k,$(k).value.trim()));log('Réglages enregistrés.')};
 $('countries').innerHTML=EU.map(c=>`<option value="${cname(c)}">`).join('');
 $('src').value=LS('src')||'all';
