@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-08-shp44'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-08-shp46'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -210,6 +210,8 @@ function openList(){
   const vl=$('#v-list'); vl.classList.remove('pg-out','pg-back'); void vl.offsetWidth; vl.classList.add('pg-in');    
   setTimeout(()=>vl.classList.remove('pg-in'),420);    
 }
+// après « Suivre ce parcours » : on ferme les pages ouvertes et on affiche l'onglet Suivis
+function showSuivis(){ try{ goHome() }catch{} setTimeout(()=>{ document.querySelector('#tabs button[data-v="suivis"]')?.click(); try{ renderTracked() }catch{} },30) }
 function goHome(){
  if(document.getElementById('mapView')?.classList.contains('open'))closeMap();
  clearInterval(jpTimer);clearInterval(jpVehTimer);jpOpenLegs=new Set();
@@ -1540,7 +1542,7 @@ function bindJourneys(box,list,tracked){
     if(act==='map'){e.stopPropagation();openMap(it);return}
     const wr=e.target.closest('.leg.walk-row'); if(act==='walk'||wr){e.stopPropagation();openMap(it,+(wr||e.target).dataset.leg);return}
     const stopRow=e.target.closest('.legs > .leg[data-act="stops"]'); if(act==='stops'||stopRow){e.preventDefault();e.stopPropagation();const li=+(stopRow||e.target).dataset.leg;if(Number.isInteger(li)&&it?.legs?.[li]){jpIt=it;jpKey=jkey(it);jpTracked=!!tracked;openStopsPage(li)}return}
-    if(act==='track'){e.stopPropagation();trackIt(it);return}
+    if(act==='track'){e.stopPropagation();trackIt(it);showSuivis();return}
     if(act==='untrack'){e.stopPropagation();S.tracked.splice(+el.dataset.i,1);save();updateSuivisTab();renderTracked();toast('Suivi retiré');if(!S.tracked.length)showHorairesHome();return}
     openJourneyPage(it,tracked);
   });
@@ -1592,7 +1594,7 @@ function renderJourneyPage(){
   if(actionBar) actionBar.onclick=e=>{
     const act=e.target.closest('[data-act]')?.dataset.act;
     if(act==='map'){openMap(jpIt);return}
-    if(act==='track'){trackIt(jpIt);jpTracked=true;renderJourneyPage();return}    
+    if(act==='track'){trackIt(jpIt);jpTracked=true;showSuivis();return}    
     if(act==='untrack'){const ix=S.tracked.findIndex(x=>jkey(x.it||x)===jpKey);if(ix>=0)S.tracked.splice(ix,1);save();jpTracked=false;updateSuivisTab();renderTracked();toast('Suivi retiré');
       if(jpFromSuivis||$('#v-suivis')?.classList.contains('active')){ closeJourneyPage(); if(!S.tracked.length) showHorairesHome() }    
       else renderJourneyPage() }
