@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-08-shp51'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-08-shp53'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -471,7 +471,7 @@ let planVersion=(()=>{try{return localStorage.getItem('bd_planv')}catch{return n
 const placeOf=p=>p.type==='STOP'&&p.id?p.id:`${p.lat},${p.lon}`;
 /* Départ depuis une dalle : comme « Ma position », on part des coordonnées de la dalle pour que le trajet inclue la marche jusqu'à l'arrêt de départ. */
 const fromPlaceOf=p=>Number.isFinite(+p.lat)&&Number.isFinite(+p.lon)?`${p.lat},${p.lon}`:placeOf(p);
-async function plan(dest, time, cursor, from, quick){
+async function plan(dest, time, cursor, from, quick, par){
   if(!from&&!pos) throw new Error('nopos');
   const P=(!from&&listPos)?listPos:pos;    
   const to = dest.type==='STOP' && dest.id ? dest.id : `${dest.lat},${dest.lon}`;
@@ -480,6 +480,7 @@ async function plan(dest, time, cursor, from, quick){
     +`&nearR=${nearR()}&numItineraries=10&maxPreTransitTime=900&preTransitModes=WALK&searchWindow=5400&detailedTransfers=true&joinInterlinedLegs=false`;
   if(dest.type==='STOP'&&dest.id&&nearOn()) qs+=dest===selDest?.nearStop?`&maxPostTransitTime=0`:`&maxPostTransitTime=600`;    
   if(cursor) qs+=`&pageCursor=${encodeURIComponent(cursor)}`;
+  if(par) qs+='&par=1'; // calcul simultané : ne fait pas la queue derrière les autres
    
   const tries=[...(planVersion?[planVersion]:[]),...PLAN_VERSIONS.filter(v=>v!==planVersion)];
   const light=qs.replace('numItineraries=10','numItineraries=4').replace('searchWindow=5400','searchWindow=1800').replace('maxPreTransitTime=900','maxPreTransitTime=600');
@@ -610,7 +611,7 @@ window.fetch=async(u,o={})=>{
   if(typeof u==='string'&&u.startsWith(API+'/')){
     try{ const url=new URL(u), run=await localApi(), path=url.pathname.replace(/^.*?\/api\//,'/api/');
       // Un seul calcul de trajet à la fois (sinon la mémoire du téléphone déborde et Safari ferme la page)
-      if(/\/plan$/.test(path)){ const prev=window.__planQ||Promise.resolve(); let done; window.__planQ=new Promise(r=>done=r); await prev.catch(()=>{}); try{ return await run(path,url.searchParams) } finally{ done() } }
+      if(/\/plan$/.test(path)&&!url.searchParams.get('par')){ const prev=window.__planQ||Promise.resolve(); let done; window.__planQ=new Promise(r=>done=r); await prev.catch(()=>{}); try{ return await run(path,url.searchParams) } finally{ done() } }
       return await run(path,url.searchParams) }
     catch(e){ console.warn('Calcul local impossible :',e);
       // Le Worker gratuit ne peut pas calculer les longs trajets (10 ms de calcul) : on affiche la vraie erreur plutôt que de l'appeler
@@ -632,6 +633,8 @@ async function nextDepartures(dest,from,onMore){
         const k=L.lastIndexOf(lt), legs=L.slice(0,k+1); return {...it,legs,endTime:lt.endTime,duration:it.duration!=null&&it.startTime?Math.round((Date.parse(lt.endTime)-Date.parse(it.startTime))/1000):it.duration} }) }
     if(from&&from.name) l=l.map(it=>{ const w=it.legs?.[0]; if(w&&w.mode==='WALK'&&/^start$/i.test(w.from?.name||'')) return {...it,legs:[{...w,from:{...w.from,name:from.name}},...it.legs.slice(1)]}; return it });
     return l };
+  // 5 calculs en même temps : l'heure demandée et +30, +60, +90, +120 min (trajets 1 à 5)
+  let par=null; if(onMore&&!window.__nearOff){ const t0=+(planTime||new Date()); par=[30,60,90,120].map(m=>plan(dest,new Date(t0+m*60e3),null,from,true,true).catch(()=>null)); par.run=(window.__parRun=(window.__parRun||0)+1) }
   const d=await plan(dest,planTime,null,from,true);    
   window.__noData=d&&d.noData||null; window.__dbg=d&&d.debug||null;
   const onlyStop=its=>{ if(dest.type!=='STOP'||!nearOn()||dest===origDest) return its||[];    
@@ -639,7 +642,11 @@ async function nextDepartures(dest,from,onMore){
     return (its||[]).filter(it=>{ const lt=[...it.legs].reverse().find(l=>l.mode!=='WALK'); if(!lt) return false;
       return lt.to?.stopId===dest.id||(norm2?norm2(lt.to?.name):String(lt.to?.name).toLowerCase())===nm }) };
   let all=onlyStop(d.itineraries); if(!all.length&&(d.itineraries||[]).length) all=d.itineraries;    
-  const curs={prev:d.previousPageCursor||null,next:d.nextPageCursor||null};    
+  const curs={prev:d.previousPageCursor||null,next:d.nextPageCursor||null};
+  // résultats des calculs simultanés : ceux déjà arrivés sont ajoutés tout de suite, les autres dès qu'ils arrivent
+  if(par){ let ready=true; for(const p of par) p.then(async n=>{ if(par.run!==window.__parRun||!n) return; all=nearestBoard(all.concat(onlyStop(n.itineraries)));
+      if(ready&&onMore){ onMore(await fin(cleanList(all))); showProf() } }).catch(()=>{});
+    await Promise.race([Promise.allSettled(par),new Promise(r=>setTimeout(r,0))]); }    
   if(d.nextPageCursor&&onMore) (async()=>{ let cur=d.nextPageCursor;
     for(let p=0;p<8&&cur&&all.length<5;p++){ /* complète jusqu'à 5 trajets, affichés au fur et à mesure */ try{const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null; onMore(await fin(cleanList(all))); showProf() }catch{break} } showProf(true) })();
   if(!all.length&&nearOn()&&(dest!==origDest||origDest.type==='STOP')){ // aucun trajet jusqu'à l'arrêt le plus proche : on essaie tous les arrêts proches
