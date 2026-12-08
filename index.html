@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-08-shp49'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-08-shp50'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -107,7 +107,7 @@ const r2Free=()=>{ const n=r2Wait.shift(); if(n) n(); else r2Active-- };
 const R2_IMMUTABLE=k=>/\/o\/[0-9a-f]{8,}\.json$/.test(k);
 let r2CacheP=null; const r2Cache=()=>r2CacheP||(r2CacheP=(self.caches?caches.open('bd-r2-v1'):Promise.resolve(null)).catch(()=>null));
 async function r2fetch(k){
-  if(R2_IMMUTABLE(k)){ const c=await r2Cache(); if(c){ const hit=await c.match(k).catch(()=>null); if(hit) return hit;
+  if(R2_IMMUTABLE(k)){ const c=await r2Cache(); if(c){ const hit=await c.match(k).catch(()=>null); if(hit) return hit; (window.__prof||(window.__prof={n:0,ms:0})).net=((window.__prof.net)||0)+1;
     const r=await r2fetchNet(k); if(!r||!r.ok) return r;
     // le navigateur décompresse les fichiers reçus : on les recompresse (gzip) avant de les garder → cache 3 à 6 fois plus petit.
     // L'app reconnaît les fichiers compressés et les décompresse à la lecture.
@@ -571,7 +571,7 @@ const f0=window.fetch.bind(window);
 let localApiP=null;
 function localApi(){
   return localApiP||=import('./api.js?v='+BD_BUILD).then(m=>{
-    const get=async(k)=>{ const r=await r2fetch(k); if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
+    const get=async(k)=>{ const P=window.__prof||(window.__prof={n:0,ms:0}), t=performance.now(); const r=await r2fetch(k); P.n++; P.ms+=performance.now()-t; if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
       return { json:()=>r.json(), text:()=>r.text(), arrayBuffer:()=>r.arrayBuffer(), body:r.body, httpEtag:r.headers.get('ETag'),
         customMetadata:{ at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } };
     const env={ BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } },
@@ -611,7 +611,7 @@ window.fetch=async(u,o={})=>{
   return f0(u,o);
 };
 async function nextDepartures(dest,from,onMore){
-  const origDest=dest;
+  const origDest=dest; if(!window.__nearOff){ window.__prof={n:0,ms:0,net:0}; window.__pt0=performance.now(); window.__pt1=0 }
   dest=await nearestStop(dest);
   const addFW=(origDest.type!=='STOP'&&dest!==origDest&&dest.type==='STOP'&&nearOn());
   const fwP=addFW?finalWalkFor(origDest,dest):null;
@@ -632,11 +632,12 @@ async function nextDepartures(dest,from,onMore){
   let all=onlyStop(d.itineraries); if(!all.length&&(d.itineraries||[]).length) all=d.itineraries;    
   const curs={prev:d.previousPageCursor||null,next:d.nextPageCursor||null};    
   if(d.nextPageCursor&&onMore) (async()=>{ let cur=d.nextPageCursor;
-    for(let p=0;p<8&&cur&&all.length<5;p++){ /* complète jusqu'à 5 trajets, affichés au fur et à mesure */ try{const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null; onMore(await fin(cleanList(all)))}catch{break} } })();
+    for(let p=0;p<8&&cur&&all.length<5;p++){ /* complète jusqu'à 5 trajets, affichés au fur et à mesure */ try{const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null; onMore(await fin(cleanList(all))); showProf() }catch{break} } showProf(true) })();
   if(!all.length&&nearOn()&&(dest!==origDest||origDest.type==='STOP')){ // aucun trajet jusqu'à l'arrêt le plus proche : on essaie tous les arrêts proches
     window.__nearOff=true; try{ return await nextDepartures(origDest,from,onMore) } finally{ window.__nearOff=false } }
   all=nearestBoard(all);
   const out=await fin(cleanList(all)); out._cur=curs;
+  if(!window.__pt1&&out.length){ window.__pt1=performance.now(); showProf() }
   { const pk=(selFrom?.uid||'me')+'>'+selDest?.uid; walkOnlyFor(d,origDest,from).then(w=>{ if(pk!==(selFrom?.uid||'me')+'>'+selDest?.uid) return; const had=!!walkIt; walkIt=w; if((w||had)&&listOpen()) renderJourneyList() }).catch(()=>{}) }    
   return out;
 }
@@ -649,6 +650,10 @@ function nearestBoard(its){
   for(const it of its||[]){ const k=key(it); if(!k) continue; const d=walk0(it), b=best.get(k); if(!b||d<b.d) best.set(k,{d,s:bName(first(it).from?.name)}) }
   return (its||[]).filter(it=>{ const k=key(it); if(!k) return true; return bName(first(it).from?.name)===best.get(k).s });
 }
+// Mesure temporaire de la vitesse (ligne grise sous la liste)
+function showProf(done){ try{ const P=window.__prof||{}, t=performance.now()-(window.__pt0||performance.now()), f=window.__pt1?window.__pt1-window.__pt0:0;
+  let el=document.getElementById('jprof'); if(!el){ el=document.createElement('div'); el.id='jprof'; el.style.cssText='font-size:11px;color:var(--muted);text-align:center;margin:6px 0 14px'; document.getElementById('journeys')?.after(el) }
+  el.textContent=`⏱ 1er trajet ${(f/1000).toFixed(1)} s · ${done?'fin':'en cours'} ${(t/1000).toFixed(1)} s · fichiers lus ${P.n||0} (dont ${P.net||0} téléchargés, attente ${((P.ms||0)/1000).toFixed(1)} s)` }catch{} }
 let walkIt=null;
 async function walkOnlyFor(d,dest,from){
   const isW=x=>x&&x.legs&&x.legs.length&&x.legs.every(l=>l.mode==='WALK');
