@@ -205,6 +205,17 @@ async function shapeSlice(env, I, sh, A, Bs, mids) {
 // Tracés « Adresses & lieux » (OSRM) : un par tronçon arrêt → arrêt suivant, mêmes clés que indexer/osrm.mjs
 const segKind = (t) => (t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'C' : t === 0 || t === 1 || t === 2 || t === 5 || t === 7 || t === 12 || (t >= 100 && t < 200) || (t >= 400 && t < 500) || (t >= 900 && t < 1000) || t === 1400 ? 'R' : null);
 const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
+// Tronçon d'un arrêt à l'autre : retire les détours au départ et à l'arrivée (arrêt accroché à la mauvaise chaussée → boucle ou demi-tour) :
+// on repart du dernier passage près de l'arrêt de départ et on s'arrête au premier passage près de l'arrêt d'arrivée.
+function trimSeg(c, a, b) {
+  if (c.length < 3) return c;
+  const kx = Math.cos(a[1] * Math.PI / 180), d = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320, R = 35;
+  let i0 = 0, i1 = c.length - 1, run = 0;
+  for (let i = 1; i < c.length; i++) { run += d(c[i - 1], c[i]); if (run > 600) break; if (d(c[i], a) < R) i0 = i; }
+  run = 0;
+  for (let i = c.length - 2; i > i0; i--) { run += d(c[i + 1], c[i]); if (run > 600) break; if (d(c[i], b) < R) i1 = i; }
+  return i1 - i0 >= 1 ? c.slice(i0, i1 + 1) : c;
+}
 async function geoShape(env, I, rtype, pts) {
   const k = segKind(rtype), cc = String(I.country || '').toUpperCase(); if (!k || !cc || pts.length < 2) return null;
   let out = []; let any = false;
@@ -220,7 +231,7 @@ async function geoShape(env, I, rtype, pts) {
     if (pack === undefined) { const p = (async () => { const o = await env.BUCKET.get(pk).catch(() => null); return o ? textOf(o).then(JSON.parse).catch(() => null) : null; })(); mem.geoSh.set(pk, p); pack = p; }
     pack = await pack; if (pack === null && j === 0) return null; // pas de tracés pour ce pays
     const enc = pack && pack[h.toString(36)];
-    if (enc) { out.push(...decPoly5(enc, a)); any = true; } else out.push(a, b); // tracé posé sur la route (sinon ligne droite entre arrêts)
+    if (enc) { out.push(...trimSeg(decPoly5(enc, a), a, b)); any = true; } else out.push(a, b); // tracé posé sur la route (sinon ligne droite entre arrêts)
   }
   if (!any) return null;
   // retire les allers-retours (arrêt accroché à une petite rue voisine : « bras » en T vers une impasse)
