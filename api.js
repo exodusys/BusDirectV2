@@ -36,7 +36,7 @@ async function info(env, id) {
   const load = () => { let p = infoP.get(id); if (!p) { p = (async () => {
     const o = await env.BUCKET.get(`idx/${id}/meta.json`);
     let I = null;
-    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8, 9].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8, 9, 10].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
     mem.infos.set(id, { at: Date.now(), I }); return I;
   })().finally(() => infoP.delete(id)); infoP.set(id, p); } return p; };
   if (c) { if (Date.now() - c.at > 120e3) load().catch(() => {}); return c.I; }
@@ -901,7 +901,8 @@ async function reverse(env, q) {
 export async function usedIndex(env) {
   const ids = (await config(env)).filter((f) => f.kind === 'static').map((f) => f.id), used = new Set(), ok = new Set();
   for (const id of ids) { const I = await info(env, id).catch(() => null); if (!I || !I.h) continue; ok.add(id);
-    for (const m of Object.values(I.h)) for (const h of Object.values(m || {})) used.add(`idx/${id}/o/${h}.json`); }
+    for (const m of Object.values(I.h)) for (const h of Object.values(m || {})) used.add(`idx/${id}/o/${h}.json`);
+    if (I.bx) { used.add(`idx/${id}/o/${I.bx}.json`); try { const o = await env.BUCKET.get(`idx/${id}/o/${I.bx}.json`); const man = o ? JSON.parse(await textOf(o)) : {}; for (const e of Object.values(man)) used.add(`idx/${id}/o/${e[0]}.json`); } catch {} } }
   return { ids: new Set(ids), ok, used };
 }
 // Préchargement léger à l'ouverture de l'app : index des sources, zones d'arrêts et départs autour de la dernière position,

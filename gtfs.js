@@ -265,12 +265,14 @@ async function buildIndexInner(B, f, progress) {
   // Un fichier identique à la version précédente a la même empreinte : il n'est pas renvoyé.
   const have = new Set(); { let cur; do { const l = await B.list({ prefix: `idx/${f.id}/o/`, cursor: cur, limit: 1000 }); l.objects.forEach((o) => have.add(o.key)); cur = l.truncated ? l.cursor : null; } while (cur); }
   const HX = { t: {}, b: {}, c: {}, sh: {}, D: {} }, used = new Set();
+  const BUNDLE = typeof process !== 'undefined' && !!process.versions?.node, RAW = {};
   const putObj = async (kind, name, body) => {
     // format 7 : fichiers compressés (gzip, décompressés par le navigateur) ; départs en binaire brut
     const raw = typeof body === 'string' ? new TextEncoder().encode(body) : body;
     const d = await sha7(raw);
     const h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`;
     HX[kind][name] = h; used.add(key);
+    if (BUNDLE) (RAW[kind] ||= new Map()).set(String(name), [h, raw]); // gardé pour les paquets regroupés (lecture rapide dans le téléphone)
     if (have.has(key)) { skipped++; return; }
     const gz = await gzip7(raw);
     have.add(key); wb += gz.length; written++; await slot7(); try { await B.put(key, gz, { httpMetadata: { contentType: typeof body === 'string' ? 'application/json' : 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); } finally { free7(); }
@@ -336,9 +338,30 @@ async function buildIndexInner(B, f, progress) {
   const results = await Promise.allSettled([...Array(Math.min(PAR, total || 1))].map(worker));
   const failed = results.find((x) => x.status === 'rejected');
   if (failed) throw failed.reason;
+  // Paquets regroupés (format 10) : des milliers de petits fichiers réunis en paquets d'environ 1,5 Mo.
+  // Le téléphone lit un paquet entier d'un coup (une dalle + ses départs voisins, des courses de lignes proches) au lieu de centaines de fichiers.
+  let bx = null;
+  if (BUNDLE) {
+    const order = [];
+    for (const k of tileKeys) for (const kd of ['t', 'D']) { const e = RAW[kd]?.get(String(k)); if (e) order.push(e); } // dalle + départs côte à côte, dans l'ordre de la grille
+    for (const kd of ['b', 'c', 'sh']) for (const e of [...(RAW[kd]?.entries() || [])].sort((x, y) => (+x[0] - +y[0]) || (x[0] < y[0] ? -1 : 1)).map((x) => x[1])) order.push(e);
+    const man = {}, seen = new Set(), TARGET = 1.5e6; let cur = [], sz = 0, nb = 0;
+    const flushB = async () => { if (!cur.length) return; const tot = cur.reduce((a, e) => a + e[1].byteLength, 0), buf = new Uint8Array(tot); let off = 0; const ent = [];
+      for (const [h, raw] of cur) { buf.set(raw instanceof Uint8Array ? raw : new Uint8Array(raw), off); ent.push([h, off, raw.byteLength]); off += raw.byteLength; }
+      const d = await sha7(buf), bh = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${bh}.json`; used.add(key);
+      for (const [h, o, l] of ent) man[h] = [bh, o, l];
+      if (!have.has(key)) { const gz = await gzip7(buf); have.add(key); wb += gz.length; written++; await B.put(key, gz, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); }
+      nb++; cur = []; sz = 0; };
+    for (const e of order) { if (seen.has(e[0])) continue; seen.add(e[0]); cur.push(e); sz += e[1].byteLength; if (sz >= TARGET) await flushB(); }
+    await flushB();
+    const mj = new TextEncoder().encode(JSON.stringify(man)), md = await sha7(mj), mh = [...md.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), mk = `idx/${f.id}/o/${mh}.json`; used.add(mk);
+    if (!have.has(mk)) { const gz = await gzip7(mj); have.add(mk); await B.put(mk, gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); }
+    bx = mh; console.log(`${f.id} : ${seen.size} fichiers regroupés en ${nb} paquets`);
+    for (const k in RAW) RAW[k].clear();
+  }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 9, h: HX, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 10, h: HX, ...(bx ? { bx } : {}), shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
