@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-08-shp11'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-08-shp12'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -612,6 +612,11 @@ async function nextDepartures(dest,from,onMore){
   const addFW=(origDest.type!=='STOP'&&dest!==origDest&&dest.type==='STOP'&&S.settings.nearestOnly!==false);
   const fwP=addFW?finalWalkFor(origDest,dest):null;
   const fin=async l=>{ l=addFW?withFinalWalk(l,origDest,dest,await fwP):l;
+    // destination = un arrêt : pas de marche finale quand le dernier véhicule s'arrête déjà à cet arrêt (autre quai du même arrêt)
+    if(origDest.type==='STOP'){ const nmD=x=>norm2?norm2(x):String(x||'').toLowerCase();
+      l=l.map(it=>{ const L=it.legs||[], lt=[...L].reverse().find(x=>x.mode!=='WALK'); if(!lt||L[L.length-1].mode!=='WALK') return it;
+        if(!(lt.to?.stopId===origDest.id||nmD(lt.to?.name)===nmD(origDest.name))) return it;
+        const k=L.lastIndexOf(lt), legs=L.slice(0,k+1); return {...it,legs,endTime:lt.endTime,duration:it.duration!=null&&it.startTime?Math.round((Date.parse(lt.endTime)-Date.parse(it.startTime))/1000):it.duration} }) }
     if(from&&from.name) l=l.map(it=>{ const w=it.legs?.[0]; if(w&&w.mode==='WALK'&&/^start$/i.test(w.from?.name||'')) return {...it,legs:[{...w,from:{...w.from,name:from.name}},...it.legs.slice(1)]}; return it });
     return l };
   const d=await plan(dest,planTime,null,from,true);    
