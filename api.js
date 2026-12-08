@@ -702,6 +702,9 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
   const MIN_TR = 120e3, V = 40; // 40 m/s ≈ 144 km/h : borne de vitesse pour élaguer
   const lb = (s, t) => t + (km({ lat: s[2], lon: s[3] }, to) * 1000 / V) * 1000;
   const lab = new Map(); let marked = [], best = null, bestT = Infinity;
+  // Long trajet : au milieu du parcours, seules les gares comptent (réseau des trains) ; bus, trams et marche seulement près du départ et de l'arrivée
+  const LONG = km(from, to) > 25, END_KM = 6;
+  const nearEnds = (x) => km(from, { lat: x[2], lon: x[3] }) < END_KM || km(to, { lat: x[2], lon: x[3] }) < END_KM;
   const tryDest = (key, t) => { const d = dests.get(key); if (!d) return; const at = t + walkSec(d.d) * 1000; if (at < bestT) { bestT = at; best = { key, d }; } };
   for (const o of origins) {
     const key = o.I.id + '|' + o.g, t = t0 + (o.d ? walkSec(o.d) * 1000 : 0);
@@ -717,6 +720,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     // De proche en proche : on repart des arrêts d'arrivée les plus proches de la destination
     // Les gares (arrêts desservis par des trains) passent devant : c'est là qu'on change pour aller loin
     marked = [...new Set(marked)].filter((k) => lb(lab.get(k).s, lab.get(k).t) < bestT);
+    if (LONG) marked = marked.filter((k) => { const L = lab.get(k); return L.rail || L.par.kind === 'start' || nearEnds(L.s) || /\b(gare|bahnhof|stazione|station|hbf|bf)\b/i.test(L.s[1] || ''); });
     // Gare : reconnue sans téléchargement (nom « gare / Bahnhof / stazione / station » ou voie numérotée)
     const railStop = new Map(marked.map((k) => { const s = lab.get(k).s; return [k, /\b(gare|bahnhof|stazione|station|hbf|bf)\b/i.test(s[1] || '') || /^\d{1,2}[A-H]?$/.test(String(s[4] || ''))]; }));
     const score = (k) => lb(lab.get(k).s, lab.get(k).t) - (railStop.get(k) ? 40 * 60e3 : 0);
@@ -726,7 +730,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
       const near = [...marked].sort((a, b) => dist(a) - dist(b)).slice(0, 30);
       const rails = marked.filter((k) => railStop.get(k)).slice(0, 25); // gares toujours gardées (ex. Genève pour un TGV vers Paris)
       marked = [...new Set([...near, ...rails, ...marked.slice(0, 40)])]; }
-    const trips = new Map(), next = [];
+    const trips = new Map(), next = [], neK = new Map(), nearEndsK = (k) => { let v = neK.get(k); if (v === undefined) { v = nearEnds(lab.get(k).s); neK.set(k, v); } return v; };
     const depLists = await pmap(marked, (key) => { const L = lab.get(key), ready = L.t + (L.par.kind === 'start' ? 0 : MIN_TR); return departures(env, { I: L.I, g: L.g, k: L.k }, ready, ready + (railStop.get(key) ? 150 : 60) * 60e3); }); // gares : 2 h 30 (trains longue distance peu fréquents)
     for (const [mi, key] of marked.entries()) {
       const L = lab.get(key), deps = depLists[mi];
@@ -734,6 +738,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
       const perRoute = new Set();
       for (const x of deps) {
         const rk = L.I.id + '|' + x.e[4] + '|' + x.e[5]; if (perRoute.has(rk)) continue; perRoute.add(rk);
+        if (LONG && !nearEndsK(key)) { const ty = x.T?.r?.[x.e[4]]?.[2]; if (!(ty === 2 || (ty >= 100 && ty < 200))) continue; } // milieu d'un long trajet : trains seulement
         const tk = L.I.id + '|' + x.e[1] + '|' + x.ymd, cur = trips.get(tk);
         if (!cur || x.e[2] < cur.bp) trips.set(tk, { I: L.I, ti: x.e[1], ymd: x.ymd, bp: x.e[2], from: key, ty: x.T?.r?.[x.e[4]]?.[2] });
       }
@@ -762,14 +767,14 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
         // on ne descend pas là où la ligne éloigne nettement de la destination
         if (!dests.has(key) && km({ lat: s[2], lon: s[3] }, to) > dBoard * 1.1 + 3) continue; // pas de détour vers l'opposé
         if (!cur || at < cur.t) {
-          lab.set(key, { t: at, I: tr.I, g, k: s[5], s, par: { kind: 'trip', I: tr.I, ti: tr.ti, ymd: tr.ymd, bp: tr.bp, ap: p, from: tr.from } });
+          lab.set(key, { t: at, I: tr.I, g, k: s[5], s, rail: isRailTr(tr), par: { kind: 'trip', I: tr.I, ti: tr.ti, ymd: tr.ymd, bp: tr.bp, ap: p, from: tr.from } });
           next.push(key); tryDest(key, at);
         }
       }
     }
     // Correspondances à pied (moins de 250 m, même dalle)
     // Correspondances à pied (moins de 250 m, y compris dans la dalle voisine)
-    const nx = [...new Set(next)];
+    const nx = [...new Set(next)].filter((k) => !LONG || nearEnds(lab.get(k).s) || lab.get(k).rail); // long trajet : correspondances à pied seulement aux gares et près des extrémités
     // toutes les sources installées : on peut changer d'horaire à pied (ex. horaire officiel ↔ autre source)
     const allI = (await infos(env)).filter((J) => !ACTIVE || ACTIVE.has(J.id));
     const nTiles = await pmap(nx, async (key) => { const L = lab.get(key), p = { lat: L.s[2], lon: L.s[3] };
