@@ -501,6 +501,11 @@ async function planAt(env, q) {
   const dbg = res.debug = { origins: origins.length, dests: dests.size, oF: [...new Set(origins.map((o) => o.I.id))].join(','), dF: [...new Set([...dests.values()].map((d) => d.I.id))].join(',') }; // diagnostic affiché si aucun trajet
   if (!origins.length || !dests.size) return json(res);
 
+  // Moteur rapide (horaire compact du jour en mémoire) : trajets en quelques dizaines de millisecondes ; sinon calcul classique ci-dessous
+  try { const its = await fastPlan(env, from, to, origins, dests, t0, win, n, dbg); if (its && its.length) { res.itineraries = its; dbg.fast = true;
+    const last = its.at(-1); res.nextPageCursor = iso(+new Date(last.legs.find((l) => l.mode !== 'WALK').scheduledStartTime) + 60e3); return json(res); } }
+  catch (e) { dbg.fastErr = String(e && e.message || e); }
+
   // Courses qui passent par un arrêt d'arrivée (lu dans les dalles d'arrivée : aucun paquet de courses à charger)
   const horizon = t0 + win + 3.5 * 3600e3, reach = new Map();
   const destArr = [...dests.values()], destDeps = await pmap(destArr, (d) => departures(env, d, t0, horizon, true));
@@ -695,6 +700,92 @@ async function planAt(env, q) {
 async function pmap(list, fn, conc = 64) { // 64 fichiers lus en même temps (avant 24)
   const out = new Array(list.length); let i = 0;
   await Promise.all([...Array(Math.min(conc, list.length))].map(async () => { while (i < list.length) { const j = i++; out[j] = await fn(list[j], j); } }));
+  return out;
+}
+
+// ---------- Moteur rapide : RAPTOR sur l'horaire compact d'un jour (fichier « rt » préparé par l'indexation, format 10) ----------
+const rtMem = new Map();
+async function rtData(env, I, ymd) {
+  const h = I.rt && I.rt[ymd]; if (!h) return null;
+  const key = `idx/${I.id}/o/${h}.json`; let p = rtMem.get(key);
+  if (!p) { p = (async () => { const o = await env.BUCKET.get(key); if (!o) return null; const u = await bytesOf(o), a = new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2);
+      const np = a[0], sec = (i) => a.subarray(a[1 + i], i + 1 < np ? a[2 + i] : a.length);
+      const c = sec(0); return { nS: c[0], R: c[1], nTr: c[2], rSO: sec(1), rStops: sec(2), rTO: sec(3), tTi: sec(4), tSh: sec(5), rHO: sec(6), tm: sec(7), srO: sec(8), srR: sec(9), srP: sec(10), trO: sec(11), trTo: sec(12), trSec: sec(13) }; })();
+    rtMem.set(key, p); while (rtMem.size > 3) rtMem.delete(rtMem.keys().next().value); p.catch(() => rtMem.delete(key)); }
+  return p;
+}
+function rtRaptor(D, starts, targets, t0s, K = 7) {
+  const INF = 0x3fffffff, nS = D.nS, best = new Int32Array(nS).fill(INF), taus = [], par = [];
+  let tau = new Int32Array(nS).fill(INF), pr = { k: new Int8Array(nS), a: new Int32Array(nS), b: new Int32Array(nS), c: new Int32Array(nS), d: new Int32Array(nS) };
+  let marked = [];
+  for (const [g, w] of starts) { const t = t0s + w; if (t < tau[g]) { tau[g] = t; best[g] = t; pr.k[g] = 1; marked.push(g); } }
+  taus.push(tau); par.push(pr);
+  let bestT = INF; const destT = () => { let m = INF; for (const [g, w] of targets) { const v = best[g]; if (v < INF && v + w < m) m = v + w; } return m; };
+  for (let k = 1; k <= K && marked.length; k++) {
+    const prev = taus[k - 1], cur = prev.slice(), P = { k: new Int8Array(nS), a: new Int32Array(nS), b: new Int32Array(nS), c: new Int32Array(nS), d: new Int32Array(nS) };
+    const Q = new Map();
+    for (const s of new Set(marked)) for (let o = D.srO[s]; o < D.srO[s + 1]; o++) { const r = D.srR[o], p = D.srP[o], q = Q.get(r); if (q === undefined || p < q) Q.set(r, p); }
+    const nm = []; const MINCH = k > 1 ? 60 : 0;
+    for (const [r, p0] of Q) {
+      const so = D.rSO[r], n = D.rSO[r + 1] - so, to = D.rTO[r], m = D.rTO[r + 1] - to, ho = D.rHO[r];
+      let j = -1, bp = -1, bs = -1;
+      for (let p = p0; p < n; p++) {
+        const s = D.rStops[so + p];
+        if (j >= 0) { const arr = D.tm[ho + (j * n + p) * 2]; if (arr < best[s] && arr < bestT) { cur[s] = arr; best[s] = arr; P.k[s] = 2; P.a[s] = r; P.b[s] = j; P.c[s] = bp; P.d[s] = bs; nm.push(s); } }
+        const need = prev[s]; if (need >= INF) continue;
+        const nd = need + MINCH;
+        if (j >= 0 && D.tm[ho + (j * n + p) * 2 + 1] < nd) continue; // la course actuelle part avant qu'on soit là : rien de mieux
+        let lo = 0, hi = j >= 0 ? j : m; // plus tôt possible (courses triées par heure)
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (D.tm[ho + (mid * n + p) * 2 + 1] >= nd) hi = mid; else lo = mid + 1; }
+        if (lo < (j >= 0 ? j : m) && D.tm[ho + (lo * n + p) * 2 + 1] >= nd) { j = lo; bp = p; bs = s; }
+      }
+    }
+    // correspondances à pied
+    const nm2 = [];
+    for (const s of nm) for (let e = D.trO[s]; e < D.trO[s + 1]; e++) { const s2 = D.trTo[e], t2 = cur[s] + D.trSec[e]; if (t2 < best[s2] && t2 < bestT) { cur[s2] = t2; best[s2] = t2; P.k[s2] = 3; P.a[s2] = s; nm2.push(s2); } }
+    taus.push(cur); par.push(P); bestT = destT(); marked = nm.concat(nm2);
+  }
+  // meilleur résultat : arrivée la plus tôt, puis le moins de correspondances
+  let bk = -1, bg = -1, bt = INF;
+  for (let k = 1; k < taus.length; k++) for (const [g, w] of targets) { const v = taus[k][g]; if (v < INF && v + w < bt) { bt = v + w; bk = k; bg = g; } }
+  if (bk < 0) return null;
+  const chain = []; let k = bk, s = bg;
+  for (let guard = 0; guard < 60 && k > 0; guard++) { while (k > 0 && !par[k].k[s]) k--; if (k <= 0) break; const P = par[k];
+    if (P.k[s] === 3) { chain.unshift({ walk: true, from: P.a[s], to: s }); s = P.a[s]; continue; }
+    if (P.k[s] === 2) { chain.unshift({ r: P.a[s], j: P.b[s], bp: P.c[s], ap: null, to: s, from: P.d[s] }); s = P.d[s]; k--; continue; }
+    return null; }
+  return { chain, dest: bg, arr: bt, origin: s };
+}
+async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
+  const I = origins[0]?.I; if (!I || !I.rt) return null;
+  const ymd = localYmd(I.tz, t0), D = await rtData(env, I, ymd); if (!D) return null;
+  const base = dayBase(I.tz, ymd), starts = [], targets = [];
+  for (const o of origins) if (o.I === I) starts.push([o.g, o.d ? walkSec(o.d) : 0]);
+  for (const d of dests.values()) if (d.I === I) targets.push([d.g, walkSec(d.d || 0)]);
+  if (!starts.length || !targets.length) return null;
+  const T0 = Date.now(), out = []; let ts = Math.round((t0 - base) / 1000);
+  const oByG = new Map(origins.filter((o) => o.I === I).map((o) => [o.g, o])), dByG = new Map([...dests.values()].filter((d) => d.I === I).map((d) => [d.g, d]));
+  for (let k = 0; k < Math.max(1, n) && ts < (t0 - base) / 1000 + win / 1000 && Date.now() - T0 < 8e3; k++) {
+    const r = rtRaptor(D, starts, targets, ts); if (!r || !r.chain.length) break;
+    const legs = [], trips = r.chain.filter((c) => !c.walk); if (!trips.length) break;
+    let firstDep = null, ok = true, prevTo = null;
+    for (const c of r.chain) {
+      if (c.walk) continue;
+      const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; } if (ap < 0) { ok = false; break; }
+      const gi = D.rTO[c.r] + c.j, ti = D.tTi[gi], tymd = D.tSh[gi] ? addDays(ymd, -1) : ymd;
+      const leg = await transitLeg(env, I, ti, tymd, c.bp, ap); if (leg.from.cancelled) { ok = false; break; }
+      if (!legs.length) { const o = oByG.get(c.from); if (o && o.d > 30) legs.push(walkLeg(from, { ...leg.from }, +new Date(leg.startTime) - walkSec(o.d) * 1000)); firstDep = D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1]; }
+      if (prevTo && km(prevTo, leg.from) * 1000 > 30) legs.push(walkLeg({ ...prevTo }, { ...leg.from }, +new Date(prevTo.arrival || legs.at(-1).endTime)));
+      legs.push(leg); prevTo = { ...leg.to, arrival: leg.endTime };
+    }
+    if (!ok || !legs.length) { ts += 120; continue; }
+    const dd = dByG.get(r.dest); if (dd && dd.d > 30) legs.push(walkLeg({ ...prevTo }, to, +new Date(prevTo.arrival)));
+    if ((firstDep ?? 0) > (t0 - base) / 1000 + win / 1000) break;
+    const st = legs[0].startTime, en = legs.at(-1).endTime;
+    out.push({ duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: Math.max(0, legs.filter((l) => l.mode !== 'WALK').length - 1), legs });
+    ts = (firstDep ?? ts) + 60;
+  }
+  dbg.fastMs = Date.now() - T0;
   return out;
 }
 const TENT = new WeakMap();

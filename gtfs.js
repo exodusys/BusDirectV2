@@ -336,9 +336,63 @@ async function buildIndexInner(B, f, progress) {
   const results = await Promise.allSettled([...Array(Math.min(PAR, total || 1))].map(worker));
   const failed = results.find((x) => x.status === 'rejected');
   if (failed) throw failed.reason;
+  // ---------- Moteur rapide (format 10) : horaire compact d'un jour, chargé en mémoire par le téléphone ----------
+  // Pour chaque jour (aujourd'hui − 1 → + 7) : courses groupées par parcours identique (« routes » RAPTOR), heures en tableaux d'entiers,
+  // lignes passant par chaque arrêt et correspondances à pied (≤ 400 m). Un seul fichier par jour → calcul en mémoire, en millisecondes.
+  const RT = {};
+  if (typeof process !== 'undefined' && process.versions?.node && nT) {
+    await progress(99, 'Moteur rapide : préparation');
+    const nS = stops.length;
+    // parcours (suite d'arrêts) de chaque course
+    const patOf = new Int32Array(nT), patKey = new Map(), patStops = [];
+    for (let t = 0; t < nT; t++) { const a = []; for (let k = start[t]; k < start[t + 1]; k++) a.push(cS[ord[k]]);
+      const key = a.join(','); let id = patKey.get(key); if (id == null) { id = patStops.length; patKey.set(key, id); patStops.push(a); } patOf[t] = id; }
+    // correspondances à pied entre arrêts proches (grille de ~400 m)
+    const G = 0.004, cell = new Map(), gk = (la, lo) => Math.floor(la / G) + ':' + Math.floor(lo / G);
+    stops.forEach((x, i) => { const k = gk(x[2], x[3]); (cell.get(k) || cell.set(k, []).get(k)).push(i); });
+    const trTo = [], trSec = [], trOff = new Int32Array(nS + 1);
+    for (let i = 0; i < nS; i++) { const x = stops[i], cy = Math.floor(x[2] / G), cx = Math.floor(x[3] / G), kx = Math.cos(x[2] * Math.PI / 180);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) for (const j of cell.get((cy + dy) + ':' + (cx + dx)) || []) { if (j === i) continue;
+        const y = stops[j], d = Math.hypot((y[3] - x[3]) * kx, y[2] - x[2]) * 111320; if (d > 400) continue;
+        trTo.push(j); trSec.push(Math.round(60 + d * 1.3 / 1.25)); }
+      trOff[i + 1] = trTo.length; }
+    const unb = (b) => { const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
+    const bitsOf = (ymd) => { const v = months[String(ymd).slice(0, 6)]?.[String(ymd).slice(6)]; return v ? unb(v) : null; };
+    const isOn = (b, si) => !!b && !!(b[si >> 3] & (1 << (si & 7)));
+    const addD = (ymd, n) => { const d = new Date(Date.UTC(Math.floor(ymd / 10000), Math.floor(ymd / 100) % 100 - 1, ymd % 100) + n * 864e5); return ymdNum(d); };
+    const t0d = ymdNum(new Date());
+    for (let dd = -1; dd <= 7; dd++) {
+      const ymd = addD(t0d, dd), bt = bitsOf(ymd), bp = bitsOf(addD(ymd, -1)); if (!bt && !bp) continue;
+      // courses du jour (+ celles de la veille qui roulent après minuit, heures décalées de −24 h)
+      const byPat = new Map();
+      for (let t = 0; t < nT; t++) { if (start[t + 1] - start[t] < 2) continue; const sv = trips[t][2]; let sh;
+        if (isOn(bt, sv)) sh = 0; else if (isOn(bp, sv) && cA[ord[start[t + 1] - 1]] >= 86400) sh = 86400; else continue;
+        const p = patOf[t]; (byPat.get(p) || byPat.set(p, []).get(p)).push([t, sh]); }
+      const pats = [...byPat.keys()], R = pats.length;
+      const rSO = new Int32Array(R + 1), rTO = new Int32Array(R + 1), rHO = new Int32Array(R + 1);
+      let nRS = 0, nTr = 0, nTm = 0;
+      for (let r = 0; r < R; r++) { const n = patStops[pats[r]].length, m = byPat.get(pats[r]).length; nRS += n; nTr += m; nTm += n * m * 2; rSO[r + 1] = nRS; rTO[r + 1] = nTr; rHO[r + 1] = nTm; }
+      const rStops = new Int32Array(nRS), tTi = new Int32Array(nTr), tSh = new Int32Array(nTr), tm = new Int32Array(nTm);
+      const srCnt = new Int32Array(nS + 1);
+      for (let r = 0; r < R; r++) { const st = patStops[pats[r]], list = byPat.get(pats[r]);
+        st.forEach((x, i) => { rStops[rSO[r] + i] = x; srCnt[x + 1]++; });
+        list.sort((a, b) => (cD[ord[start[a[0]]]] - a[1]) - (cD[ord[start[b[0]]]] - b[1]));
+        const n = st.length; list.forEach(([t, sh], j) => { tTi[rTO[r] + j] = t; tSh[rTO[r] + j] = sh;
+          for (let i = 0; i < n; i++) { const q = ord[start[t] + i], o = rHO[r] + (j * n + i) * 2; tm[o] = cA[q] - sh; tm[o + 1] = cD[q] - sh; } }); }
+      for (let i = 0; i < nS; i++) srCnt[i + 1] += srCnt[i];
+      const srR = new Int32Array(nRS), srP = new Int32Array(nRS), fillS = srCnt.slice(0, nS);
+      for (let r = 0; r < R; r++) for (let i = rSO[r]; i < rSO[r + 1]; i++) { const x = rStops[i], o = fillS[x]++; srR[o] = r; srP[o] = i - rSO[r]; }
+      const parts = [Int32Array.of(nS, R, nTr), rSO, rStops, rTO, tTi, tSh, rHO, tm, srCnt, srR, srP, trOff, Int32Array.from(trTo), Int32Array.from(trSec)];
+      const head = new Int32Array(1 + parts.length); head[0] = parts.length; let off = head.length; parts.forEach((a, i) => { head[1 + i] = off; off += a.length; });
+      const all = new Int32Array(off); all.set(head, 0); parts.forEach((a, i) => all.set(a, head[1 + i]));
+      const raw = new Uint8Array(all.buffer), d = await sha7(raw), h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`; used.add(key);
+      if (!have.has(key)) { const gz = await gzip7(raw); have.add(key); wb += gz.length; written++; await B.put(key, gz, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); }
+      RT[ymd] = h; console.log(`${f.id} : moteur rapide ${ymd} — ${R} parcours, ${nTr} courses, ${(raw.length / 1e6).toFixed(1)} Mo`);
+    }
+  }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 9, h: HX, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 10, h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
