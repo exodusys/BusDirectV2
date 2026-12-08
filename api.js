@@ -215,11 +215,16 @@ function trimSeg(c, a, b) {
     let t = L ? ((S[0] - P[0]) * vx + (S[1] - P[1]) * vy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
     return { d: Math.hypot(P[0] + t * vx - S[0], P[1] + t * vy - S[1]), pt: [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])] }; };
   // départ : dernier passage près de l'arrêt de départ (dans les 2 premiers km)
-  let s0 = -1, p0 = null, run = 0;
-  for (let i = 0; i + 1 < c.length; i++) { const r = proj(c[i], c[i + 1], a); if (r.d < R) { s0 = i; p0 = r.pt; } run += d(c[i], c[i + 1]); if (run > MAX) break; }
+  // (dans le dernier passage, on prend le point le plus proche de l'arrêt, pas la fin du passage)
+  let s0 = -1, p0 = null, run = 0, bd = Infinity, inRun = false;
+  for (let i = 0; i + 1 < c.length; i++) { const r = proj(c[i], c[i + 1], a);
+    if (r.d < R) { if (!inRun) { bd = Infinity; inRun = true; } if (r.d < bd) { bd = r.d; s0 = i; p0 = r.pt; } } else inRun = false;
+    run += d(c[i], c[i + 1]); if (run > MAX) break; }
   // arrivée : premier passage près de l'arrêt d'arrivée (dans les 2 derniers km), après le départ
-  let s1 = -1, p1 = null; run = 0;
-  for (let i = c.length - 2; i >= Math.max(0, s0); i--) { const r = proj(c[i], c[i + 1], b); if (r.d < R && !(i === s0 && p0 && d(c[i], r.pt) < d(c[i], p0))) { s1 = i; p1 = r.pt; } run += d(c[i], c[i + 1]); if (run > MAX) break; }
+  let s1 = -1, p1 = null; run = 0; bd = Infinity; inRun = false;
+  for (let i = c.length - 2; i >= Math.max(0, s0); i--) { const r = proj(c[i], c[i + 1], b);
+    if (r.d < R && !(i === s0 && p0 && d(c[i], r.pt) < d(c[i], p0))) { if (!inRun) { bd = Infinity; inRun = true; } if (r.d < bd) { bd = r.d; s1 = i; p1 = r.pt; } } else inRun = false;
+    run += d(c[i], c[i + 1]); if (run > MAX) break; }
   const st = s0 < 0 ? 0 : s0, en = s1 < 0 ? c.length - 2 : s1;
   let out = en < st ? c.slice() : [s0 < 0 ? c[0] : p0, ...c.slice(st + 1, en + 1), s1 < 0 ? c[c.length - 1] : p1];
   // petit détour près d'un arrêt (sens unique pour les voitures, voie de bus à contresens non connue) :
