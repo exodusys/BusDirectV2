@@ -426,13 +426,21 @@ async function plan(env, q) {
   // affichage dès le 1er trajet trouvé ; les suivants arrivent ensuite (index.html)
   const WANT = +(q.get('want') || 1), T0 = Date.now(), t00 = pc && !isNaN(+new Date(pc)) ? +new Date(pc) : +new Date(q.get('time') || Date.now());
   let t = t00, first = null, its = [], dbg = [];
-  for (let k = 0; k < 24 && its.length < WANT && t < t00 + 36 * 3600e3 && Date.now() - T0 < 35e3; k++) {
-    const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('time', new Date(t).toISOString()); q2.set('searchWindow', '7200');
-    const j = await (await planAt(env, q2)).json().catch(() => null);
+  for (let k = 0, kk = 0; k < 16 && kk < 60 && its.length < WANT && t < t00 + 36 * 3600e3 && Date.now() - T0 < 35e3; kk++) { // créneaux vides (nuit) : non comptés dans la limite
+    // 3 créneaux calculés en même temps (t, t+40 min, t+80 min) : plusieurs trajets par appel au lieu d'un seul
+    const run1 = async (tt) => { const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('time', new Date(tt).toISOString()); q2.set('searchWindow', '3600'); // créneaux d'1 h (3 en parallèle) : 2× moins de départs à examiner par créneau
+      return (await planAt(env, q2)).json().catch(() => null); };
+    const ST = 40 * 60e3, js = await Promise.all([t, t + ST, t + 2 * ST].map(run1)), j = js[0];
     if (!j || j.error) return json(j || { error: 'erreur' });
     first ||= j; if (j.debug) dbg.push(j.debug);
-    const fresh = (j.itineraries || []).filter((x) => !its.some((y) => y.startTime === x.startTime && y.endTime === x.endTime));
+    // un créneau suivant n'est gardé que s'il touche le précédent (aucun départ sauté entre les deux)
+    let got = [...(j.itineraries || [])];
+    for (let w = 1; w < js.length; w++) { const lastS = Math.max(0, ...got.map((x) => +new Date(x.legs.find((l) => l.mode !== 'WALK')?.scheduledStartTime || x.startTime)));
+      if (!js[w] || js[w].error || lastS < t + w * ST - 60e3) break; got.push(...(js[w].itineraries || [])); }
+    const fresh = got.filter((x, i) => got.findIndex((y) => y.startTime === x.startTime && y.endTime === x.endTime) === i && !its.some((y) => y.startTime === x.startTime && y.endTime === x.endTime))
+      .sort((x, y) => new Date(x.startTime) - new Date(y.startTime));
     its.push(...fresh);
+    if (fresh.length || (j.debug && !j.debug.skip)) k++;
     if (fresh.length) { const ft = fresh.at(-1).legs.find((l) => l.mode !== 'WALK'); t = +new Date(ft.scheduledStartTime || ft.startTime) + 60e3; }
     else { const dg = j.debug || {}; t = dg.nextDep && dg.nextDep > t ? dg.nextDep - 60e3 : !dg.skip ? t + 3600e3 : t + 2 * 3600e3; } // créneau vide : on repart du prochain départ réel (sans sauter les départs des 2 h suivantes) // créneau vide : on repart du prochain départ réel // rien dans ce créneau : +2 h, ou +6 h si aucune course n'arrive à destination dans les 6 h (nuit)
   }
@@ -475,7 +483,7 @@ async function planAt(env, q) {
   if (to.ref && ACTIVE && !ACTIVE.has(to.ref.I.id)) delete to.ref;
   const NR = [250, 500, 750, 1000].includes(+q.get('nearR')) ? +q.get('nearR') : 500; // rayon des arrêts proches (Paramètres)
   const radius = (p, maxS) => (p.ref ? 250 : NR);
-  let origins = await nearStops(env, from, radius(from, preMax), 12);
+  let origins = await nearStops(env, from, radius(from, preMax), 40); // 40 quais : un gros arrêt (beaucoup de quais) ne cache plus les arrêts voisins
   // depuis une position : uniquement l'arrêt le plus proche (tous ses quais, même nom)
   // + les autres arrêts dans le rayon choisi seulement s'ils ont des lignes qu'on n'a pas déjà à l'arrêt le plus proche
   if (!from.ref && origins.length) { const nm = String(origins[0].s[1] || '').toLowerCase(), same = (o) => String(o.s[1] || '').toLowerCase() === nm;
@@ -494,7 +502,7 @@ async function planAt(env, q) {
   if (!origins.length || !dests.size) return json(res);
 
   // Courses qui passent par un arrêt d'arrivée (lu dans les dalles d'arrivée : aucun paquet de courses à charger)
-  const horizon = t0 + win + 4 * 3600e3, reach = new Map();
+  const horizon = t0 + win + 3.5 * 3600e3, reach = new Map();
   const destArr = [...dests.values()], destDeps = await pmap(destArr, (d) => departures(env, d, t0, horizon, true));
   for (const [di_, d] of destArr.entries())
     for (const x of destDeps[di_]) {
