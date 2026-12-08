@@ -436,12 +436,13 @@ async function planAt(env, q) {
     ACTIVE = new Set(all.filter((x, i) => ok[i]).map((x) => x.id)); if (!ACTIVE.size) ACTIVE = null; }
   if (from.ref && ACTIVE && !ACTIVE.has(from.ref.I.id)) delete from.ref; // arrêt d'un horaire inactif : on prend l'arrêt équivalent de l'horaire actif
   if (to.ref && ACTIVE && !ACTIVE.has(to.ref.I.id)) delete to.ref;
-  const radius = (p, maxS) => (p.ref ? 250 : Math.min(1000, (maxS * WALK) / 1.3));
+  const NR = [250, 500, 750, 1000].includes(+q.get('nearR')) ? +q.get('nearR') : 500; // rayon des arrêts proches (Paramètres)
+  const radius = (p, maxS) => (p.ref ? 250 : NR);
   let origins = await nearStops(env, from, radius(from, preMax), 12);
   // depuis une position : uniquement l'arrêt le plus proche (tous ses quais, même nom)
-  // + les autres arrêts à moins de 300 m seulement s'ils ont des lignes qu'on n'a pas déjà à l'arrêt le plus proche
+  // + les autres arrêts dans le rayon choisi seulement s'ils ont des lignes qu'on n'a pas déjà à l'arrêt le plus proche
   if (!from.ref && origins.length) { const nm = String(origins[0].s[1] || '').toLowerCase(), same = (o) => String(o.s[1] || '').toLowerCase() === nm;
-    const main = origins.filter((o, i) => i === 0 || (same(o) && o.d - origins[0].d < 300)), others = origins.filter((o) => !same(o) && o.d < 300);
+    const main = origins.filter((o, i) => i === 0 || (same(o) && o.d - origins[0].d < 300)), others = origins.filter((o) => !same(o) && o.d <= NR);
     const lines = async (o) => { const T = await tile(env, o.I, o.k).catch(() => null), a = T && (await stopDeps(env, o.I, o.g, T, o.k).catch(() => null)), out = new Set();
       if (a) for (let j = 0; j + 6 < a.length; j += 7) { const r = T.r?.[a[j + 4]]; out.add(o.I.id + '|' + (r ? r[0] || r[1] : a[j + 4])); } return out; };
     const have = new Set(); for (const L of await Promise.all(main.map(lines))) L.forEach((x) => have.add(x));
