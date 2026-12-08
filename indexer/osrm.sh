@@ -12,7 +12,7 @@ cp "$(dirname "$0")/rail.lua" "$D/rail/rail.lua"
 # profil « bus » : profil voiture d'OSRM + voies réservées aux bus (access=bus/psv, highway=busway, sens unique levé pour les bus)
 docker image inspect "$IMG" >/dev/null 2>&1 || docker pull -q "$IMG" >/dev/null
 docker run --rm -v "$D/car:/out" "$IMG" sh -c 'rm -rf /out/prof && cp -r /opt /out/prof && chmod -R a+rwX /out/prof'
-B="$D/car/prof/car.lua"; CARP=/data/prof/car.lua
+B="$D/car/prof/car.lua"; CARP=/data/prof/bus.lua; cp "$(dirname "$0")/bus.lua" "$D/car/prof/bus.lua"
 if [ -f "$B" ]; then
 sed -i "s/access_tag_whitelist = Set {/access_tag_whitelist = Set { 'psv', 'bus',/" "$B"
 sed -i "s/access_tags_hierarchy = Sequence {/access_tags_hierarchy = Sequence { 'bus', 'psv',/" "$B"
