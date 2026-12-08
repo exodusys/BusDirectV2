@@ -421,7 +421,7 @@ async function plan(env, q) {
   // affichage dès le 1er trajet trouvé ; les suivants arrivent ensuite (index.html)
   const WANT = +(q.get('want') || 1), T0 = Date.now(), t00 = pc && !isNaN(+new Date(pc)) ? +new Date(pc) : +new Date(q.get('time') || Date.now());
   let t = t00, first = null, its = [], dbg = [];
-  for (let k = 0; k < 14 && its.length < WANT && t < t00 + 36 * 3600e3 && Date.now() - T0 < 35e3; k++) {
+  for (let k = 0; k < 24 && its.length < WANT && t < t00 + 36 * 3600e3 && Date.now() - T0 < 35e3; k++) {
     const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('time', new Date(t).toISOString()); q2.set('searchWindow', '7200');
     const j = await (await planAt(env, q2)).json().catch(() => null);
     if (!j || j.error) return json(j || { error: 'erreur' });
@@ -429,7 +429,7 @@ async function plan(env, q) {
     const fresh = (j.itineraries || []).filter((x) => !its.some((y) => y.startTime === x.startTime && y.endTime === x.endTime));
     its.push(...fresh);
     if (fresh.length) { const ft = fresh.at(-1).legs.find((l) => l.mode !== 'WALK'); t = +new Date(ft.scheduledStartTime || ft.startTime) + 60e3; }
-    else { const dg = j.debug || {}; t = !dg.skip ? t + 2 * 3600e3 : dg.oDeps === 0 && dg.nextDep ? Math.max(t + 2 * 3600e3, dg.nextDep - 60e3) : t + 6 * 3600e3; } // créneau vide : on repart du prochain départ réel // rien dans ce créneau : +2 h, ou +6 h si aucune course n'arrive à destination dans les 6 h (nuit)
+    else { const dg = j.debug || {}; t = dg.nextDep && dg.nextDep > t ? dg.nextDep - 60e3 : !dg.skip ? t + 3600e3 : t + 2 * 3600e3; } // créneau vide : on repart du prochain départ réel (sans sauter les départs des 2 h suivantes) // créneau vide : on repart du prochain départ réel // rien dans ce créneau : +2 h, ou +6 h si aucune course n'arrive à destination dans les 6 h (nuit)
   }
   if (!its.length) return planOld(env, q, first);
   const tz = (await infos(env))[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t00);
