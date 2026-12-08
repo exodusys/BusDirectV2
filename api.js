@@ -232,6 +232,14 @@ async function geoShape(env, I, rtype, pts) {
     if (cut >= 0) res.length = cut + 1; else res.push(p); }
   return res.length > 1 ? res : null;
 }
+// Tracé d'un tronçon de course : celui de la source s'il est détaillé, sinon celui posé sur la route / les voies (OSRM).
+// Beaucoup de sources (trains suisses notamment) donnent un « tracé » qui relie simplement les gares en ligne droite.
+async function legShape(env, I, tr, r, B, i0, i1) {
+  const st = tr[4], S = (j) => B.s[st[j][0]];
+  const src = await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]])).catch(() => null);
+  if (src && src.length > (i1 - i0) * 2 + 3) return src;
+  return (await geoShape(env, I, r[2], st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])).catch(() => null)) || src;
+}
 // Tracé d'une étape déjà affichée (la carte le redemande si la liste a été calculée avant que les tracés soient prêts)
 async function legShapeEp(env, q) {
   const [id, ti] = String(q.get('trip') || '').split('|'), I = (await infos(env)).find((x) => x.id === id); if (!I) return json({});
@@ -239,7 +247,7 @@ async function legShapeEp(env, q) {
   const near = (la, lo, from) => { let bi = -1, bd = Infinity; for (let j = from; j < st.length; j++) { const s = B.s[st[j][0]]; if (!s) continue; const d = (s[2] - la) ** 2 + (s[3] - lo) ** 2; if (d < bd) { bd = d; bi = j; } } return bi; };
   const i0 = near(+q.get('alat'), +q.get('alon'), 0), i1 = near(+q.get('blat'), +q.get('blon'), Math.max(0, i0 + 1)); if (i0 < 0 || i1 <= i0) return json({});
   const S = (j) => B.s[st[j][0]];
-  const g = (await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]]))) || (await geoShape(env, I, r[2], st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])).catch(() => null));
+  const g = await legShape(env, I, tr, r, B, i0, i1);
   return json(g ? { points: encPoly(g), precision: 6 } : {});
 }
 async function transitLeg(env, I, ti, ymd, i0, i1) {
@@ -256,7 +264,7 @@ async function transitLeg(env, I, ti, ymd, i0, i1) {
     agencyName: I.agencies?.[r[5]] || Object.values(I.agencies || {})[0] || '', headsign: B.h[tr[3]] || S(st.length - 1)[1],
     tripId: `${I.id}|${ti}|${ymd}`,
     intermediateStops: st.slice(i0 + 1, i1).map((_, k) => P(i0 + 1 + k)),
-    legGeometry: { points: encPoly((await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]]))) || (await geoShape(env, I, r[2], st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])).catch(() => null)) || st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])), precision: 6 },
+    legGeometry: { points: encPoly((await legShape(env, I, tr, r, B, i0, i1)) || st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])), precision: 6 },
     source: I.attribution || I.name,
   };
 }
@@ -800,7 +808,7 @@ async function mapTrips(env, q) {
         if (L[j].cancelled) continue;
         if (!(L[j].d <= t1 && L[j + 1].a >= now)) continue;
         const r = B.r[tr[1]] || ['', '', 3, '', '', ''], A = B.s[st[j][0]], Z = B.s[st[j + 1][0]];
-        const shp = (await shapeSlice(env, I, tr[5], A, Z, []).catch(() => null)) || (await geoShape(env, I, r[2], [[A[3], A[2]], [Z[3], Z[2]]]).catch(() => null));
+        const shp = await legShape(env, I, tr, r, B, j, j + 1);
         out.push({ trips: [{ tripId: `${I.id}|${d.e[1]}|${d.ymd}`, routeShortName: r[0] || r[1] }], routeShortName: r[0] || r[1], mode: modeOf(r[2]),
           routeColor: r[3] || undefined, realTime: live.rt,
           from: { name: A[1], lat: A[2], lon: A[3], stopId: sid(I, st[j][0], A[5]) }, to: { name: Z[1], lat: Z[2], lon: Z[3], stopId: sid(I, st[j + 1][0], Z[5]) },
