@@ -228,7 +228,6 @@ function trimSeg(c, a, b) {
     for (let i = n - 2; i >= 0; i--) rem[i] = rem[i + 1] + d(c2[i], c2[i + 1]);
     for (let i = 0; i < n - 2; i++) { const dd = d(c2[i], end); if (dd < 300 && rem[i] > dd * 1.3 + 20) return [...c2.slice(0, i + 1), c2[n - 1]]; }
     return c2; };
-  if (out.length > 2) { out = sc(out, out[out.length - 1]); if (out.length > 2) out = sc(out.slice().reverse(), out[0]).reverse(); }
   return out.length > 1 ? out : c;
 }
 async function geoShape(env, I, rtype, pts) {
@@ -246,7 +245,7 @@ async function geoShape(env, I, rtype, pts) {
     if (pack === undefined) { const p = (async () => { const o = await env.BUCKET.get(pk).catch(() => null); return o ? textOf(o).then(JSON.parse).catch(() => null) : null; })(); mem.geoSh.set(pk, p); pack = p; }
     pack = await pack; if (pack === null && j === 0) return null; // pas de tracés pour ce pays
     const enc = pack && pack[h.toString(36)];
-    if (enc) { out.push(...trimSeg(decPoly5(enc, a), a, b)); any = true; } else out.push(a, b); // tracé posé sur la route (sinon ligne droite entre arrêts)
+    if (enc) { out.push(...trimSeg(decPoly5(enc, a), a, b)); any = true; mem.shHit = (mem.shHit || 0) + 1; } else { out.push(a, b); mem.shMiss = (mem.shMiss || 0) + 1; } // tracé posé sur la route (sinon ligne droite entre arrêts)
   }
   if (!any) return null;
   // retire les allers-retours (arrêt accroché à une petite rue voisine : « bras » en T vers une impasse)
@@ -268,8 +267,9 @@ async function legShape(env, I, tr, r, B, i0, i1) {
     let L = 0; for (let j = 1; j < src.length; j++) L += Math.hypot((src[j][0] - src[j - 1][0]) * Math.cos(src[j][1] * Math.PI / 180), src[j][1] - src[j - 1][1]) * 111320;
     if (src.length >= L / 200) { mem.shSrc = 'horaire (' + src.length + ' pts)'; return src; } // au moins un point tous les 200 m : vrai tracé, pas des lignes droites entre arrêts
   }
+  mem.shHit = 0; mem.shMiss = 0;
   const g = await geoShape(env, I, r[2], st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])).catch(() => null);
-  mem.shSrc = g ? 'OSRM (' + g.length + ' pts)' : src ? 'horaire grossier (' + src.length + ' pts)' : 'aucun : lignes droites';
+  mem.shSrc = g ? 'OSRM (' + g.length + ' pts, tronçons trouvés ' + mem.shHit + ', manquants ' + mem.shMiss + ', kind ' + segKind(r[2]) + ' t' + r[2] + ')' : src ? 'horaire grossier (' + src.length + ' pts)' : 'aucun : lignes droites';
   return g || src;
 }
 // Tracé d'une étape déjà affichée (la carte le redemande si la liste a été calculée avant que les tracés soient prêts)
