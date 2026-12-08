@@ -124,7 +124,14 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <div class="card" style="display:block">
       <b>📊 Consommation Cloudflare</b>
       <div id="useBody" class="meta" style="margin-top:8px">Chargement…</div>
-      <div class="acts" style="margin-top:10px"><button class="sm" id="useRefresh">🔄 Actualiser</button><button class="sm" id="useCfgBtn">⚙️ Identifiants</button></div>
+      <div class="acts" style="margin-top:10px"><button class="sm" id="useRefresh">🔄 Actualiser</button><button class="sm" id="useCfgBtn">❓ Aide identifiants</button></div>
+      <div style="margin-top:10px">
+        <input id="useAcc" placeholder="Identifiant de compte (Account ID)" style="width:100%;margin:4px 0">
+        <input id="useTok" type="password" placeholder="Jeton API Cloudflare (Account Analytics : lecture)" style="width:100%;margin:4px 0">
+        <div class="acts"><button class="sm" id="useSave">💾 Enregistrer</button><button class="sm" type="button" id="useTokShow">👁 Afficher le jeton</button><button class="sm" type="button" id="useTokCopy">📋 Copier le jeton</button></div>
+        <div class="meta" style="margin-top:4px">L'identifiant et le jeton restent affichés ici et sont gardés sur cet appareil.</div>
+      </div>
+      <div class="meta" id="useMsg" style="margin-top:6px;white-space:pre-wrap"></div>
       <div id="useCfg" style="display:none;margin-top:10px">
         <div class="meta" style="line-height:1.5">
           <p><b>1️⃣ Identifiant de compte (Account ID)</b></p>
@@ -146,9 +153,6 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
           </ol>
           <p><b>3️⃣ Enregistrer</b> : appuie sur « Enregistrer ». Les deux valeurs sont gardées dans le compartiment privé et ne sont jamais réaffichées. Ce jeton ne peut que <b>lire</b> des statistiques : il ne permet de rien modifier.</p>
         </div>
-        <input id="useAcc" placeholder="Identifiant de compte (Account ID)" style="width:100%;margin:4px 0">
-        <input id="useTok" type="password" placeholder="Jeton API (laisser vide pour garder l’actuel)" style="width:100%;margin:4px 0">
-        <button class="sm" id="useSave">Enregistrer</button>
       </div>
     </div>
   </section>
@@ -294,7 +298,8 @@ const SS=(k,v)=>{try{localStorage.setItem('bdsrc_'+k,v)}catch(e){}};
 const isApp=()=>{ try{ return navigator.standalone===true||matchMedia('(display-mode: standalone)').matches }catch(e){ return false } };
 const log=m=>{
   if(/\b401\b|jeton/i.test(m)&&isApp()) m+='\n→ Mode app iPhone : cette app a sa propre mémoire et donc un autre jeton que Safari. Dans Safari, ouvre Réglages → « Copier le jeton », puis colle-le ici dans Réglages et appuie sur Enregistrer.';
-  if($('geoMsg')) $('geoMsg').textContent=m;
+  { const t=new Date().toLocaleTimeString('fr-CH',{hour:'2-digit',minute:'2-digit',second:'2-digit'}); // messages gardés à l'écran (les 8 derniers)
+    for(const id of ['geoMsg','useMsg']){ const e=$(id); if(!e) continue; const L=(e.dataset.l?JSON.parse(e.dataset.l):[]); L.push(t+' · '+m); while(L.length>8) L.shift(); e.dataset.l=JSON.stringify(L); e.textContent=L.join('\n') } }
   if(/\b401\b/.test(m)&&!log.shown){log.shown=1;m+='\n→ Jeton refusé par le Worker. Ouvre « Réglages » et colle le bon jeton : la valeur du secret ADMIN_TOKEN si tu en as créé un dans Cloudflare, sinon le jeton du premier appareil qui a synchronisé. Pour repartir de zéro : supprime l’objet cfg/admin_token dans le bucket R2 busdirect-gtfs, puis réessaie.';}
   $('log').textContent+=m+'\n';$('log').scrollTop=1e9};
 const flag=cc=>/^[A-Z]{2}$/.test(cc)?String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65)):'🌐';
@@ -922,8 +927,8 @@ async function loadUse(fresh){
   const el=$('useBody'); el.textContent='Chargement…';
   try{ const r=await fetch(LS('wurl')+'/usage'+(fresh?'?fresh=1':''),{cache:'no-store'});
     if(r.status===404||r.status===405){ el.innerHTML='<span style="color:#e5484d">⚠️ Erreur '+r.status+' : le Worker en ligne est une ancienne version qui ne connaît pas encore cet onglet. Redéploie-le avec le dernier zip (<code>wrangler deploy</code> dans le dossier qui contient <code>wrangler.toml</code>), puis appuie sur 🔄 Actualiser.</span>'; return } const j=await r.json().catch(()=>({error:'réponse illisible ('+r.status+')'}));
-    if(j.needCfg){ el.innerHTML='Renseigne d’abord l’identifiant de compte et le jeton API (bouton ⚙️ Identifiants).'; $('useCfg').style.display='block'; $('useAcc').value=j.account||''; return }
-    if(j.error){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(j.error)+'</span>'; return }
+    if(j.needCfg){ el.innerHTML='Renseigne d’abord l’identifiant de compte et le jeton API (champs ci-dessous, aide : ❓).'; if(!$('useAcc').value) $('useAcc').value=j.account||''; return }
+    if(j.error){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(j.error)+'</span>'; log('Consommation : '+j.error); return }
     if(!j.day||!j.month){ el.innerHTML='<span style="color:#e5484d">⚠️ Le Worker ne connaît pas encore cette fonction : redéploie-le (<code>wrangler deploy</code>) avec le dernier zip, puis appuie sur 🔄 Actualiser.</span>'; return }
     const L=j.limits, b=Object.entries(j.buckets||{}).map(([n,x])=>`<li><b>${esc(n)}</b> : ${fmtB(x.size)} · ${fmtN(x.objects)} objets · A ${fmtN(x.a)} · B ${fmtN(x.b)}</li>`).join('');
     el.innerHTML=`<p><b>Requêtes Worker — aujourd’hui</b> (du ${fmtD(j.day.from)} au ${fmtD(j.day.to)})<br>${fmtN(j.day.requests)} / ${fmtN(L.requestsDay)} par jour</p>${useBar(j.day.requests,L.requestsDay)}
@@ -946,11 +951,14 @@ async function loadUse(fresh){
           <p class="meta">Worker (forfait gratuit) : pas de facturation ; au-delà de 100 000 requêtes par jour, les requêtes suivantes échouent jusqu’à minuit UTC (le forfait payant coûte 5 $ par mois). Estimation indicative, hors taxes : la facture Cloudflare fait foi.</p>` })()}
       <p class="meta">Par compartiment :</p><ul class="meta" style="margin:4px 0 0 18px">${b}</ul>
       <p class="meta">Heures en UTC pour les périodes Cloudflare (le mois gratuit commence le 1er à 00:00 UTC) · mesure du ${fmtD(j.at)}, actualisée toutes les 5 min au plus. Les chiffres de Cloudflare peuvent avoir quelques minutes de retard.</p>`;
-  }catch(e){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(e.message)+'</span>' } }
+  }catch(e){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(e.message)+'</span>'; log('Consommation : '+e.message) } }
 $('useRefresh').onclick=()=>loadUse(true);
+$('useAcc').value=LS('cfacc'); $('useTok').value=LS('cftok');
+$('useTokShow').onclick=()=>{ const i=$('useTok'); i.type=i.type==='password'?'text':'password'; $('useTokShow').textContent=i.type==='password'?'👁 Afficher le jeton':'🙈 Masquer le jeton' };
+$('useTokCopy').onclick=async()=>{ const v=$('useTok').value; if(!v){ log('Aucun jeton saisi.'); return } try{ await navigator.clipboard.writeText(v); log('Jeton API copié.') }catch(e){ const i=$('useTok'); i.type='text'; i.select(); log('Sélectionne le jeton affiché et copie-le.') } };
 $('useCfgBtn').onclick=()=>{ const c=$('useCfg'); c.style.display=c.style.display==='none'?'block':'none' };
 $('useSave').onclick=async()=>{ const r=await fetch(LS('wurl')+'/usage/cfg',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({account:$('useAcc').value,token:$('useTok').value})}).catch(e=>({ok:false,status:e.message}));
-  $('useTok').value=''; if(r.ok){ $('useCfg').style.display='none'; loadUse(true) } else alert(r.status===405||r.status===404?'Erreur '+r.status+' : redéploie d’abord le Worker avec le dernier zip (wrangler deploy).':r.status===401?'Jeton d’administration BusDirect manquant ou refusé : colle-le dans Réglages.':'Erreur '+r.status) };
+  SS('cfacc',$('useAcc').value.trim()); SS('cftok',$('useTok').value.trim()); if(r.ok){ log('Identifiants Cloudflare enregistrés.'); loadUse(true) } else log(r.status===405||r.status===404?'Erreur '+r.status+' : redéploie d’abord le Worker avec le dernier zip (wrangler deploy).':r.status===401?'Jeton d’administration BusDirect manquant ou refusé : colle-le dans Réglages.':'Erreur '+r.status) };
 // ---------- Onglet « Adresses & lieux » ----------
 const GEO_CC={CH:'Suisse',LI:'Liechtenstein',FR:'France',DE:'Allemagne',IT:'Italie',AT:'Autriche',BE:'Belgique',NL:'Pays-Bas',LU:'Luxembourg',ES:'Espagne',PT:'Portugal',GB:'Royaume-Uni',IE:'Irlande',DK:'Danemark',SE:'Suède',NO:'Norvège',FI:'Finlande',PL:'Pologne',CZ:'Tchéquie',SK:'Slovaquie',HU:'Hongrie',SI:'Slovénie',HR:'Croatie',RO:'Roumanie',BG:'Bulgarie',GR:'Grèce',EE:'Estonie',LV:'Lettonie',LT:'Lituanie',RS:'Serbie',BA:'Bosnie-Herzégovine',ME:'Monténégro',MK:'Macédoine du Nord',AL:'Albanie',XK:'Kosovo',UA:'Ukraine',MD:'Moldavie',IS:'Islande',MT:'Malte',CY:'Chypre',AD:'Andorre',MC:'Monaco'};
 const flagOf=cc=>String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65));
