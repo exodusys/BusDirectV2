@@ -297,7 +297,6 @@ async function transitLeg(env, I, ti, ymd, i0, i1) {
     tripId: `${I.id}|${ti}|${ymd}`,
     intermediateStops: st.slice(i0 + 1, i1).map((_, k) => P(i0 + 1 + k)),
     legGeometry: { points: encPoly((await legShape(env, I, tr, r, B, i0, i1)) || st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])), precision: 6 },
-    shapeSrc: mem.shSrc,
     source: I.attribution || I.name,
   };
 }
