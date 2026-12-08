@@ -77,6 +77,9 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   if (!segs.size) throw new Error(feeds.length ? 'aucune course lue : attends la fin de l’indexation de l’horaire puis relance « Mettre à jour »' : 'aucun horaire GTFS installé pour ce pays');
   prog(25, `tracés : préparation des cartes routières et ferroviaires`);
   const srv = await routerFor(cc, pbf); if (!srv) throw new Error('OSRM indisponible');
+  // test : Genève → Lausanne sur les voies (diagnostic dans le journal)
+  { const t = await fetch(`${srv.rail}/route/v1/driving/6.1424,46.2104;6.6291,46.5167?overview=false`).then((r) => r.text()).catch((e) => 'erreur ' + e.message);
+    console.log(`${cc} : test rail Genève → Lausanne : ${String(t).slice(0, 300)}`); }
   // 1) Parcours entiers (tous les arrêts d'une course comme étapes, sans demi-tour aux arrêts) : chaque tronçon suit la route
   //    dans le bon sens, sans boucle autour d'un giratoire ni aller-retour. Un tronçon partagé garde le tracé du 1er parcours (ordre fixe).
   const packs = Array.from({ length: 256 }, () => ({})), best = new Map(), plist = [...pats.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1));
@@ -110,5 +113,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   await B.put(`geo/${cc}/sh/manifest.json`, JSON.stringify(man), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
   console.log(`${cc} : ${written}/256 paquets de tracés écrits (les autres n'ont pas changé)`);
   console.log(`${cc} : ${ok}/${list.length} tronçons tracés (OSRM)`);
+  { const n = { C: [0, 0], R: [0, 0] }; for (const [key, [k]] of segs) { n[k][1]++; if (best.has(key)) n[k][0]++; }
+    console.log(`${cc} : bus ${n.C[0]}/${n.C[1]}, trains ${n.R[0]}/${n.R[1]} tronçons tracés`); }
   return { segs: ok, bytes };
 }
