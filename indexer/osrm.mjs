@@ -1,35 +1,11 @@
 // Tracés des lignes qui suivent la route (bus) ou les voies (trains, trams) quand le GTFS n'a pas de shapes.txt.
 // Serveurs OSRM locaux dans GitHub Actions, construits à partir d'OpenStreetMap (© contributeurs OpenStreetMap, ODbL).
-import { spawn, execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { createReadStream } from 'node:fs';
-import { createInterface } from 'node:readline';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { GEOFABRIK, download } from './geo.mjs';
 import { existsSync, mkdirSync } from 'node:fs';
 
 const up = new Map(); let nextPort = 5100;
-// Points d'arrêt OpenStreetMap posés sur la chaussée / la voie (public_transport=stop_position, railway=stop|halt|tram_stop)
-const normN = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/^[^,]*,\s*/, '').replace(/[^a-z0-9]+/g, ' ').trim();
-async function osmStops(cc, pbf) {
-  const g = `/tmp/osmstops-${cc}.osm.pbf`, out = `/tmp/osmstops-${cc}.geojsonseq`, ex = promisify(execFile);
-  await ex('osmium', ['tags-filter', pbf, 'n/public_transport=stop_position', 'n/railway=stop,halt,tram_stop', '-o', g, '--overwrite'], { maxBuffer: 1 << 26 });
-  await ex('osmium', ['export', g, '-f', 'geojsonseq', '-o', out, '--overwrite', '-x', 'print_record_separator=false'], { maxBuffer: 1 << 26 });
-  const grid = new Map(); let n = 0;
-  for await (const line of createInterface({ input: createReadStream(out) })) {
-    let f; try { f = JSON.parse(line); } catch { continue; } const c = f.geometry?.coordinates, t = f.properties || {}; if (!c || f.geometry.type !== 'Point') continue;
-    const rail = t.railway === 'stop' || t.railway === 'halt' || t.railway === 'tram_stop' || t.train === 'yes' || t.tram === 'yes' || t.light_rail === 'yes' || t.subway === 'yes';
-    const bus = t.bus === 'yes' || t.trolleybus === 'yes' || (!rail && t.public_transport === 'stop_position');
-    const p = { c, n: normN(t.name), R: rail, C: bus }, key = Math.floor(c[0] * 500) + '_' + Math.floor(c[1] * 500);
-    if (!grid.has(key)) grid.set(key, []); grid.get(key).push(p); n++;
-  }
-  console.log(`${cc} : ${n} points d'arrêt OpenStreetMap`);
-  // arrêt de l'horaire → point d'arrêt OSM le plus proche du même type (nom identique favorisé), à moins de 150 m
-  return (k, q, name) => { const nm = normN(name), gx = Math.floor(q[0] * 500), gy = Math.floor(q[1] * 500); let best = null, bd = Infinity;
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const p of grid.get((gx + dx) + '_' + (gy + dy)) || []) { if (!p[k]) continue;
-      let d = hav(q, p.c); if (d > 150) continue; if (nm && p.n && (p.n === nm || p.n.includes(nm) || nm.includes(p.n))) d *= 0.3; if (d < bd) { bd = d; best = p.c; } }
-    return best; };
-}
 export function routerFor(cc, pbf) {
   if (up.has(cc)) return up.get(cc);
   const p = (async () => {
@@ -92,21 +68,15 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
       for (const t of pk.t) {
         const k = kindOf((pk.r[t[1]] || [])[2]); if (!k) continue;
         // toutes les courses (bus et trains) sont tracées : les tracés des sources relient souvent les arrêts en ligne droite
-        const st = t[4], ss = st.map((x) => pk.s[x[0]]).filter(Boolean), pp = ss.map((A) => [A[3], A[2]]), nn = ss.map((A) => A[1]);
-        if (pp.length > 1) { const pkey = k + pp.map((q) => q[0].toFixed(5) + ',' + q[1].toFixed(5)).join(';'); if (!pats.has(pkey)) pats.set(pkey, [k, pp, nn]); }
+        const st = t[4], pp = st.map((x) => pk.s[x[0]]).filter(Boolean).map((A) => [A[3], A[2]]);
+        if (pp.length > 1) { const pkey = k + pp.map((q) => q[0].toFixed(5) + ',' + q[1].toFixed(5)).join(';'); if (!pats.has(pkey)) pats.set(pkey, [k, pp]); }
         for (let j = 0; j + 1 < st.length; j++) { const A = pk.s[st[j][0]], Z = pk.s[st[j + 1][0]]; if (!A || !Z) continue;
-          const a = [A[3], A[2]], b = [Z[3], Z[2]], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b, A[1], Z[1]]); } }
+          const a = [A[3], A[2]], b = [Z[3], Z[2]], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b]); } }
       if (++n % 50 === 0) prog(5 + (n / names.length) * 20, `tracés : lecture des courses ${f.name || f.id} (${n}/${names.length})`); } }));
   }
   if (!segs.size) throw new Error(feeds.length ? 'aucune course lue : attends la fin de l’indexation de l’horaire puis relance « Mettre à jour »' : 'aucun horaire GTFS installé pour ce pays');
   prog(25, `tracés : préparation des cartes routières et ferroviaires`);
   const srv = await routerFor(cc, pbf); if (!srv) throw new Error('OSRM indisponible');
-  // arrêts OpenStreetMap à la place des arrêts de l'horaire pour calculer les tracés
-  let OSM = () => null;
-  try { OSM = await osmStops(cc, existsSync(`/tmp/osrm-${cc}/map.osm.pbf`) ? `/tmp/osrm-${cc}/map.osm.pbf` : pbf); } catch (e) { console.error(`${cc} : points d'arrêt OpenStreetMap illisibles : ${e.message}`); }
-  const osmCache = new Map(), O = (k, q, name) => { const ck = k + q[0].toFixed(5) + q[1].toFixed(5) + name; if (!osmCache.has(ck)) osmCache.set(ck, OSM(k, q, name)); return osmCache.get(ck) || q; };
-  { let hit = 0, tot = 0; for (const [, [k, a, b, na, nb]] of segs) { tot += 2; if (OSM(k, a, na)) hit++; if (OSM(k, b, nb)) hit++; }
-    console.log(`${cc} : arrêts remplacés par le point OpenStreetMap : ${hit}/${tot}`); }
   // test : Genève → Lausanne sur les voies (diagnostic dans le journal)
   { const t = await fetch(`${srv.rail}/route/v1/driving/6.1424,46.2104;6.6291,46.5167?overview=false`).then((r) => r.text()).catch((e) => 'erreur ' + e.message);
     console.log(`${cc} : test rail Genève → Lausanne : ${String(t).slice(0, 300)}`); }
@@ -116,16 +86,16 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   let i = 0, done = 0, ok = 0, lastP = 0;
   const keep = (pi, k, a, b, coords, dist) => { if (!coords || coords.length < 2 || !(dist < hav(a, b) * 2.5 + 800)) return;
     const key = segKey(k, a, b), cur = best.get(key); if (!cur || pi < cur[0]) best.set(key, [pi, a, coords]); };
-  const work = async () => { while (i < plist.length) { const pi = i++, [, [k, pts, nms]] = plist[pi]; const opts = pts.map((q, j) => O(k, q, nms[j]));
+  const work = async () => { while (i < plist.length) { const pi = i++, [, [k, pts]] = plist[pi];
     for (let s0 = 0; s0 < pts.length - 1; s0 += 79) { const part = pts.slice(s0, s0 + 80);
-      const legs = await routeLegs(k === 'C' ? srv.car : srv.rail, opts.slice(s0, s0 + 80)).catch(() => null);
+      const legs = await routeLegs(k === 'C' ? srv.car : srv.rail, part).catch(() => null);
       if (legs) legs.forEach((L, j) => keep(pi, k, part[j], part[j + 1], L.coords, L.dist)); }
     if (++done - lastP >= 1000) { lastP = done; prog(30 + (done / plist.length) * 45, `tracés : ${done.toLocaleString('fr-CH')}/${plist.length.toLocaleString('fr-CH')} parcours`); } } };
   await Promise.all(Array.from({ length: 48 }, work));
   // 2) Tronçons restés sans tracé (parcours refusé par OSRM) : un par un
   const rest = [...segs.entries()].filter(([key]) => !best.has(key)); i = 0;
-  const work2 = async () => { while (i < rest.length) { const [, [k, a, b, na, nb]] = rest[i++];
-    const r = await routeLine(k === 'C' ? srv.car : srv.rail, [O(k, a, na), O(k, b, nb)]).catch(() => null); if (r) keep(1e9, k, a, b, r.coords, r.dist); } };
+  const work2 = async () => { while (i < rest.length) { const [, [k, a, b]] = rest[i++];
+    const r = await routeLine(k === 'C' ? srv.car : srv.rail, [a, b]).catch(() => null); if (r) keep(1e9, k, a, b, r.coords, r.dist); } };
   await Promise.all(Array.from({ length: 48 }, work2));
   // 3) Tronçons de bus trop longs (arrêt accroché à une petite rue voisine → détour) : on essaie les 3 routes les plus proches
   //    de chaque arrêt et on garde le chemin le plus court
@@ -135,11 +105,11 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
     // tous les tronçons de bus qui ne vont pas à peu près tout droit (plus de 5 % + 15 m au-delà de la distance directe)
     const bad = [...best.entries()].filter(([key, [, a, coords]]) => key[0] === 'C' && segs.get(key) && plen(coords) > hav(a, segs.get(key)[2]) * 1.05 + 15);
     let fixed = 0; i = 0;
-    const work3 = async () => { while (i < bad.length) { const [key, v] = bad[i++], [, a, b, na, nb] = segs.get(key), oa = O('C', a, na), ob = O('C', b, nb);
-      const A = [oa, ...(await near(oa))], Bq = [ob, ...(await near(ob))]; let bestC = v[2], bestL = plen(v[2]);
+    const work3 = async () => { while (i < bad.length) { const [key, v] = bad[i++], [, a, b] = segs.get(key);
+      const A = [a, ...(await near(a))], Bq = [b, ...(await near(b))]; let bestC = v[2], bestL = plen(v[2]);
       for (const p of A) for (const q of Bq) { const r = await routeLine(srv.car, [p, q]).catch(() => null); if (r && r.coords.length > 1 && r.dist < bestL - 10) { bestL = r.dist; bestC = r.coords; } }
       // détour causé par un sens unique ou une interdiction de tourner (souvent levés pour les bus sans que ce soit indiqué) : chemin libre gardé s'il est nettement plus court
-      if (srv.free) { const f = await routeLine(srv.free, [oa, ob]).catch(() => null); if (f && f.coords.length > 1 && f.dist < bestL * 0.8 - 30) { bestL = f.dist; bestC = f.coords; } }
+      if (srv.free) { const f = await routeLine(srv.free, [a, b]).catch(() => null); if (f && f.coords.length > 1 && f.dist < bestL * 0.8 - 30) { bestL = f.dist; bestC = f.coords; } }
       if (bestC !== v[2]) { best.set(key, [v[0], a, bestC]); fixed++; } } };
     await Promise.all(Array.from({ length: 48 }, work3));
     console.log(`${cc} : ${fixed}/${bad.length} tronçons de bus raccourcis (arrêt accroché à la mauvaise rue)`); }
