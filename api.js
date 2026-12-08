@@ -262,9 +262,14 @@ async function geoShape(env, I, rtype, pts) {
 // Beaucoup de sources (trains suisses notamment) donnent un « tracé » qui relie simplement les gares en ligne droite.
 async function legShape(env, I, tr, r, B, i0, i1) {
   const st = tr[4], S = (j) => B.s[st[j][0]];
-  // tracé posé sur la route / les voies en premier ; celui de la source seulement s'il n'y en a pas
+  // tracé de la source s'il est détaillé (il suit le vrai parcours du bus, ex. TPG) ; sinon celui posé sur la route / les voies
+  const src = tr[5] >= 0 ? await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]])).catch(() => null) : null;
+  if (src && src.length > (i1 - i0) * 3 + 4) {
+    let L = 0; for (let j = 1; j < src.length; j++) L += Math.hypot((src[j][0] - src[j - 1][0]) * Math.cos(src[j][1] * Math.PI / 180), src[j][1] - src[j - 1][1]) * 111320;
+    if (src.length >= L / 200) return src; // au moins un point tous les 200 m : vrai tracé, pas des lignes droites entre arrêts
+  }
   const g = await geoShape(env, I, r[2], st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])).catch(() => null);
-  return g || (await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]])).catch(() => null));
+  return g || src;
 }
 // Tracé d'une étape déjà affichée (la carte le redemande si la liste a été calculée avant que les tracés soient prêts)
 async function legShapeEp(env, q) {
