@@ -208,13 +208,23 @@ const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h 
 // Tronçon d'un arrêt à l'autre : retire les détours au départ et à l'arrivée (arrêt accroché à la mauvaise chaussée → boucle ou demi-tour) :
 // on repart du dernier passage près de l'arrêt de départ et on s'arrête au premier passage près de l'arrêt d'arrivée.
 function trimSeg(c, a, b) {
-  if (c.length < 3) return c;
-  const kx = Math.cos(a[1] * Math.PI / 180), d = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320, R = 35;
-  let i0 = 0, i1 = c.length - 1, run = 0;
-  for (let i = 1; i < c.length; i++) { run += d(c[i - 1], c[i]); if (run > 600) break; if (d(c[i], a) < R) i0 = i; }
-  run = 0;
-  for (let i = c.length - 2; i > i0; i--) { run += d(c[i + 1], c[i]); if (run > 600) break; if (d(c[i], b) < R) i1 = i; }
-  return i1 - i0 >= 1 ? c.slice(i0, i1 + 1) : c;
+  if (c.length < 2) return c;
+  const kx = Math.cos(a[1] * Math.PI / 180), X = (p) => [p[0] * kx * 111320, p[1] * 111320], d = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320, R = 30, MAX = 2000;
+  // projection d'un point sur le segment [p,q] : distance et point projeté
+  const proj = (p, q, s) => { const P = X(p), Q = X(q), S = X(s), vx = Q[0] - P[0], vy = Q[1] - P[1], L = vx * vx + vy * vy;
+    let t = L ? ((S[0] - P[0]) * vx + (S[1] - P[1]) * vy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return { d: Math.hypot(P[0] + t * vx - S[0], P[1] + t * vy - S[1]), pt: [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])] }; };
+  // départ : dernier passage près de l'arrêt de départ (dans les 2 premiers km)
+  let s0 = -1, p0 = null, run = 0;
+  for (let i = 0; i + 1 < c.length; i++) { const r = proj(c[i], c[i + 1], a); if (r.d < R) { s0 = i; p0 = r.pt; } run += d(c[i], c[i + 1]); if (run > MAX) break; }
+  // arrivée : premier passage près de l'arrêt d'arrivée (dans les 2 derniers km), après le départ
+  let s1 = -1, p1 = null; run = 0;
+  for (let i = c.length - 2; i >= Math.max(0, s0); i--) { const r = proj(c[i], c[i + 1], b); if (r.d < R && !(i === s0 && p0 && d(c[i], r.pt) < d(c[i], p0))) { s1 = i; p1 = r.pt; } run += d(c[i], c[i + 1]); if (run > MAX) break; }
+  if (s0 < 0 && s1 < 0) return c;
+  const st = s0 < 0 ? 0 : s0, en = s1 < 0 ? c.length - 2 : s1;
+  if (en < st) return c;
+  const out = [s0 < 0 ? c[0] : p0, ...c.slice(st + 1, en + 1), s1 < 0 ? c[c.length - 1] : p1];
+  return out.length > 1 ? out : c;
 }
 async function geoShape(env, I, rtype, pts) {
   const k = segKind(rtype), cc = String(I.country || '').toUpperCase(); if (!k || !cc || pts.length < 2) return null;
