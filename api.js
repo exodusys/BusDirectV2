@@ -697,6 +697,7 @@ async function pmap(list, fn, conc = 64) { // 64 fichiers lus en même temps (av
   await Promise.all([...Array(Math.min(conc, list.length))].map(async () => { while (i < list.length) { const j = i++; out[j] = await fn(list[j], j); } }));
   return out;
 }
+const TENT = new WeakMap();
 async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTransfers = 8, BUDGET = 25e3) {
   const tStart = Date.now(); // au-delà de 25 s, on garde le meilleur trajet déjà trouvé
   const MIN_TR = 120e3, V = 40; // 40 m/s ≈ 144 km/h : borne de vitesse pour élaguer
@@ -769,16 +770,19 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
     }
     // Correspondances à pied (moins de 250 m, même dalle)
     // Correspondances à pied (moins de 250 m, y compris dans la dalle voisine)
-    const nx = [...new Set(next)];
+    const nx = [...new Set(next)].filter((k) => { const L = lab.get(k); return lb(L.s, L.t) < bestT; });
     // toutes les sources installées : on peut changer d'horaire à pied (ex. horaire officiel ↔ autre source)
     const allI = (await infos(env)).filter((J) => !ACTIVE || ACTIVE.has(J.id));
     const nTiles = await pmap(nx, async (key) => { const L = lab.get(key), p = { lat: L.s[2], lon: L.s[3] };
       return (await Promise.all(allI.map((J) => Promise.all(tilesAround(J, p, 400).map(async (k) => [k, await tile(env, J, k).catch(() => null), J]))))).flat(); });
     for (const [ni, key] of nx.entries()) {
-      const L = lab.get(key);
+      const L = lab.get(key); if (lb(L.s, L.t) >= bestT) continue; // arrêt qui ne peut plus battre le meilleur trajet : pas de correspondance à pied
+      const la = L.s[2], lo = L.s[3], dLa = 0.0037, dLo = 0.0037 / Math.cos(la * Math.PI / 180); // ≈ 400 m : tri rapide avant le calcul exact
       for (const [k, T, J] of nTiles[ni]) { if (!T) continue;
-        for (const [g2, s2] of Object.entries(T.s)) {
-          const d = km({ lat: L.s[2], lon: L.s[3] }, { lat: s2[2], lon: s2[3] }) * 1000; if (d > 400 || (J.id === L.I.id && +g2 === L.g)) continue;
+        let ent = TENT.get(T); if (!ent) { ent = Object.entries(T.s); TENT.set(T, ent); } // liste des arrêts de la dalle préparée une seule fois
+        for (const [g2, s2] of ent) {
+          if (Math.abs(s2[2] - la) > dLa || Math.abs(s2[3] - lo) > dLo) continue;
+          const d = km({ lat: la, lon: lo }, { lat: s2[2], lon: s2[3] }) * 1000; if (d > 400 || (J.id === L.I.id && +g2 === L.g)) continue;
           const k2 = J.id + '|' + g2, at = L.t + walkSec(d) * 1000, cur = lab.get(k2);
           if (!cur || at < cur.t) { lab.set(k2, { t: at, I: J, g: +g2, k, s: s2, par: { kind: 'walk', from: key, d } }); next.push(k2); tryDest(k2, at); }
         }
