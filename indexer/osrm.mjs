@@ -97,6 +97,19 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   const work2 = async () => { while (i < rest.length) { const [, [k, a, b]] = rest[i++];
     const r = await routeLine(k === 'C' ? srv.car : srv.rail, [a, b]).catch(() => null); if (r) keep(1e9, k, a, b, r.coords, r.dist); } };
   await Promise.all(Array.from({ length: 48 }, work2));
+  // 3) Tronçons de bus trop longs (arrêt accroché à une petite rue voisine → détour) : on essaie les 3 routes les plus proches
+  //    de chaque arrêt et on garde le chemin le plus court
+  { const plen = (c) => { let L = 0; for (let j = 1; j < c.length; j++) L += hav(c[j - 1], c[j]); return L; };
+    const near = async (p) => { const r = await fetch(`${srv.car}/nearest/v1/driving/${p[0].toFixed(6)},${p[1].toFixed(6)}?number=3`).then((x) => x.json()).catch(() => null);
+      return (r?.waypoints || []).filter((w) => w.distance < 60).map((w) => w.location); };
+    const bad = [...best.entries()].filter(([key, [, a, coords]]) => key[0] === 'C' && segs.get(key) && plen(coords) > hav(a, segs.get(key)[2]) * 1.4 + 150);
+    let fixed = 0; i = 0;
+    const work3 = async () => { while (i < bad.length) { const [key, v] = bad[i++], [, a, b] = segs.get(key);
+      const A = [a, ...(await near(a))], Bq = [b, ...(await near(b))]; let bestC = v[2], bestL = plen(v[2]);
+      for (const p of A) for (const q of Bq) { const r = await routeLine(srv.car, [p, q]).catch(() => null); if (r && r.coords.length > 1 && r.dist < bestL - 20) { bestL = r.dist; bestC = r.coords; } }
+      if (bestC !== v[2]) { best.set(key, [v[0], a, bestC]); fixed++; } } };
+    await Promise.all(Array.from({ length: 48 }, work3));
+    console.log(`${cc} : ${fixed}/${bad.length} tronçons de bus raccourcis (arrêt accroché à la mauvaise rue)`); }
   for (const [key, [, a, coords]] of best) { const h = fnv(key); packs[h & 255][h.toString(36)] = enc5(simplify(coords, 0.00001), a); ok++; } // ≈ 1 m : courbes des voies et giratoires fidèles
   const list = [...segs.keys()];
   let bytes = 0;
