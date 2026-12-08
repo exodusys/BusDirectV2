@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-08-shp6'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-08-shp7'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -2418,7 +2418,7 @@ function drawItinerary(it){
         return } }
     if(!walk&&l.tripId&&!l._shpTried){ // tracé redemandé une fois à l'ouverture de la carte (liste calculée avant les tracés, ou tracé grossier de la source)
       l._shpTried=1; const u=`${API}/v1/legshape?trip=${encodeURIComponent(l.tripId)}&alat=${l.from.lat}&alon=${l.from.lon}&blat=${l.to.lat}&blon=${l.to.lon}`;
-      fetch(u).then(r=>r.json()).then(g=>{ if(g&&g.points&&g.points!==l.legGeometry?.points){ l.legGeometry=g; if(mapIt===it&&$('#mapView')?.classList.contains('open')) drawItinerary(it) } }).catch(()=>{}) }
+      fetch(u).then(r=>r.json()).then(g=>{ try{ let d=document.getElementById('shpDbg'); if(!d){ d=document.createElement('div'); d.id='shpDbg'; d.style.cssText='position:fixed;left:8px;right:8px;top:45%;z-index:99999;background:#000c;color:#0f0;font:11px monospace;padding:6px;border-radius:8px;word-break:break-all;pointer-events:none'; document.body.appendChild(d) } d.textContent+=(l.routeShortName||'')+' '+JSON.stringify(g.dbg)+' src='+g.src+' pts='+(g.points?g.points.length:0)+' | ' }catch{} if(g&&g.points&&g.points!==l.legGeometry?.points){ l.legGeometry=g; if(mapIt===it&&$('#mapView')?.classList.contains('open')) drawItinerary(it) } }).catch(()=>{}) }
     if(!walk) co=clipLegToPlatforms(co,l);
     if(!walk&&co&&co[0]) l._lineStart=co[0];
     feats.push({type:'Feature',properties:{idx,walk,dev:0,color},geometry:{type:'LineString',coordinates:co}});
