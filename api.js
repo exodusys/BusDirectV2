@@ -439,7 +439,15 @@ async function planAt(env, q) {
   const radius = (p, maxS) => (p.ref ? 250 : Math.min(1000, (maxS * WALK) / 1.3));
   let origins = await nearStops(env, from, radius(from, preMax), 12);
   // depuis une position : uniquement l'arrêt le plus proche (tous ses quais, même nom)
-  if (!from.ref && origins.length) { const nm = String(origins[0].s[1] || '').toLowerCase(); origins = origins.filter((o, i) => i === 0 || (String(o.s[1] || '').toLowerCase() === nm && o.d - origins[0].d < 300)); }
+  // + les autres arrêts à moins de 300 m seulement s'ils ont des lignes qu'on n'a pas déjà à l'arrêt le plus proche
+  if (!from.ref && origins.length) { const nm = String(origins[0].s[1] || '').toLowerCase(), same = (o) => String(o.s[1] || '').toLowerCase() === nm;
+    const main = origins.filter((o, i) => i === 0 || (same(o) && o.d - origins[0].d < 300)), others = origins.filter((o) => !same(o) && o.d < 300);
+    const lines = async (o) => { const T = await tile(env, o.I, o.k).catch(() => null), a = T && (await stopDeps(env, o.I, o.g, T, o.k).catch(() => null)), out = new Set();
+      if (a) for (let j = 0; j + 6 < a.length; j += 7) { const r = T.r?.[a[j + 4]]; out.add(o.I.id + '|' + (r ? r[0] || r[1] : a[j + 4])); } return out; };
+    const have = new Set(); for (const L of await Promise.all(main.map(lines))) L.forEach((x) => have.add(x));
+    const ol = await Promise.all(others.map(lines)), extra = [];
+    others.forEach((o, i) => { if ([...ol[i]].some((x) => !have.has(x))) { extra.push(o); ol[i].forEach((x) => have.add(x)); } });
+    origins = [...main, ...extra]; }
   if (from.ref && !origins.some((o) => refKey(o) === refKey(from.ref))) origins.unshift(from.ref);
   const dests = new Map();
   for (const d of await nearStops(env, to, postMax === 0 ? 30 : radius(to, postMax), 20)) dests.set(refKey(d), d);
