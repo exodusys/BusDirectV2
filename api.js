@@ -225,10 +225,10 @@ function trimSeg(c, a, b) {
   if (en < st) return c;
   let out = [s0 < 0 ? c[0] : p0, ...c.slice(st + 1, en + 1), s1 < 0 ? c[c.length - 1] : p1];
   // petit détour près d'un arrêt (sens unique pour les voitures, voie de bus à contresens non connue) :
-  // si l'arrêt est à moins de 150 m à vol d'oiseau mais nettement plus loin par le tracé (×1,4), on va tout droit
+  // si l'arrêt est à moins de 300 m à vol d’oiseau mais nettement plus loin par le tracé (×1,3), on va tout droit
   const sc = (c2, end) => { const n = c2.length; if (n < 3) return c2; const rem = new Array(n).fill(0);
     for (let i = n - 2; i >= 0; i--) rem[i] = rem[i + 1] + d(c2[i], c2[i + 1]);
-    for (let i = 0; i < n - 2; i++) { const dd = d(c2[i], end); if (dd < 150 && rem[i] > dd * 1.4 + 20) return [...c2.slice(0, i + 1), c2[n - 1]]; }
+    for (let i = 0; i < n - 2; i++) { const dd = d(c2[i], end); if (dd < 300 && rem[i] > dd * 1.3 + 20) return [...c2.slice(0, i + 1), c2[n - 1]]; }
     return c2; };
   if (out.length > 2) { out = sc(out, out[out.length - 1]); out = sc(out.slice().reverse(), out[0]).reverse(); }
   return out.length > 1 ? out : c;
