@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-08-shp25'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-08-shp26'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -1177,12 +1177,17 @@ async function loadMoreJourneys(){
     const known=new Set(lastJourneys.map(jkey)); let found=[];
      
     if(!nextCur&&listCur?.next) nextCur=listCur.next;
-    for(let k=0;k<3&&found.length<5;k++){
-      const d=nextCur?await plan(dest,t,nextCur,from,true):await plan(dest,t,null,from,true);
+    // jusqu'à 5 nouveaux trajets (même arrêt de départ par ligne que la liste), en cherchant plus tard si besoin
+    let tq=t;
+    for(let k=0;k<12&&found.length<5;k++){
+      const d=nextCur?await plan(dest,tq,nextCur,from,true):await plan(dest,tq,null,from,true);
       nextCur=d.nextPageCursor||null;
       (d.itineraries||[]).forEach(it=>{ if(firstTransit(it)&&!known.has(jkey(it))&&+new Date(firstTransit(it).startTime)>=+new Date(lastF.startTime)){known.add(jkey(it));found.push(it)} });
-      if(!nextCur) break;
+      { const keep=new Set(nearestBoard(lastJourneys.concat(found)).map(jkey)); found=found.filter(it=>keep.has(jkey(it))) }
+      if(!nextCur){ const lf=found.length?firstTransit(found.at(-1)):null, lt=(d.itineraries||[]).map(firstTransit).filter(Boolean).at(-1);
+        const nt=+new Date((lf||lt||{}).startTime||0); if(!(nt>+tq)) break; tq=new Date(nt+60000) }
     }
+    found=found.slice(0,5);
     const add=found
       .sort((a,b)=>new Date(firstTransit(a).startTime)-new Date(firstTransit(b).startTime));
     if(add.length&&selDest.type!=='STOP'&&dest!==selDest&&dest.type==='STOP'&&nearOn()){ const fw=await finalWalkFor(selDest,dest); add.splice(0,add.length,...withFinalWalk(add,selDest,dest,fw)) }
