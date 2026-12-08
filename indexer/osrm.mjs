@@ -65,8 +65,9 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
     await Promise.all(Array.from({ length: 32 }, async () => { while (ni < names.length) { const name = names[ni++];
       const o = await B.get(`idx/${f.id}/o/${hb[name]}.json`).catch(() => null); if (!o) continue;
       const pk = await o.json();
-      for (const t of pk.t) { if (t[5] >= 0 && meta.shapes) continue;
+      for (const t of pk.t) {
         const k = kindOf((pk.r[t[1]] || [])[2]); if (!k) continue;
+        if (t[5] >= 0 && meta.shapes && k === 'C') continue; // trains : toujours tracés sur les voies (les tracés des sources relient souvent les gares en ligne droite)
         const st = t[4], pp = st.map((x) => pk.s[x[0]]).filter(Boolean).map((A) => [A[3], A[2]]);
         if (pp.length > 1) { const pkey = k + pp.map((q) => q[0].toFixed(5) + ',' + q[1].toFixed(5)).join(';'); if (!pats.has(pkey)) pats.set(pkey, [k, pp]); }
         for (let j = 0; j + 1 < st.length; j++) { const A = pk.s[st[j][0]], Z = pk.s[st[j + 1][0]]; if (!A || !Z) continue;
