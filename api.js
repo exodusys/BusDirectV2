@@ -484,16 +484,8 @@ async function planAt(env, q) {
   const NR = [250, 500, 750, 1000].includes(+q.get('nearR')) ? +q.get('nearR') : 500; // rayon des arrêts proches (Paramètres)
   const radius = (p, maxS) => (p.ref ? 250 : NR);
   let origins = await nearStops(env, from, radius(from, preMax), 40); // 40 quais : un gros arrêt (beaucoup de quais) ne cache plus les arrêts voisins
-  // depuis une position : uniquement l'arrêt le plus proche (tous ses quais, même nom)
-  // + les autres arrêts dans le rayon choisi seulement s'ils ont des lignes qu'on n'a pas déjà à l'arrêt le plus proche
-  if (!from.ref && origins.length) { const nm = String(origins[0].s[1] || '').toLowerCase(), same = (o) => String(o.s[1] || '').toLowerCase() === nm;
-    const main = origins.filter((o, i) => i === 0 || (same(o) && o.d - origins[0].d < 300)), others = origins.filter((o) => !same(o) && o.d <= NR);
-    const lines = async (o) => { const T = await tile(env, o.I, o.k).catch(() => null), a = T && (await stopDeps(env, o.I, o.g, T, o.k).catch(() => null)), out = new Set();
-      if (a) for (let j = 0; j + 6 < a.length; j += 7) { const r = T.r?.[a[j + 4]]; out.add(o.I.id + '|' + (r ? r[0] || r[1] : a[j + 4])); } return out; };
-    const have = new Set(); for (const L of await Promise.all(main.map(lines))) L.forEach((x) => have.add(x));
-    const ol = await Promise.all(others.map(lines)), extra = [];
-    others.forEach((o, i) => { if ([...ol[i]].some((x) => !have.has(x))) { extra.push(o); ol[i].forEach((x) => have.add(x)); } });
-    origins = [...main, ...extra]; }
+  // depuis une position : tous les arrêts dans le rayon choisi (Paramètres) ; l'app garde ensuite, pour une même ligne et direction, seulement l'arrêt le plus proche
+  if (!from.ref) origins = origins.filter((o, i) => i === 0 || o.d <= NR);
   if (from.ref && !origins.some((o) => refKey(o) === refKey(from.ref))) origins.unshift(from.ref);
   const dests = new Map();
   for (const d of await nearStops(env, to, postMax === 0 ? 30 : radius(to, postMax), 20)) dests.set(refKey(d), d);
