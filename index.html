@@ -259,6 +259,10 @@ const posHist=[];
 const geoWrap=ok=>p=>{SENS.geo.acc=Math.round(p.coords.accuracy);SENS.geo.t=Date.now();SENS.geo.err=null;
   posHist.push({lat:p.coords.latitude,lon:p.coords.longitude,t:Date.now(),h:p.coords.heading,v:p.coords.speed}); try{ localStorage.setItem('bd-lastpos',p.coords.latitude.toFixed(4)+','+p.coords.longitude.toFixed(4)) }catch{} while(posHist.length>30) posHist.shift();
   renderSensors();ok(p)};
+// Point GPS imprécis (Wi-Fi / antenne, ±100 m et plus) : on garde la position précise déjà connue, sinon les arrêts proches (ex. le 8 aux Quibières) sortent du rayon
+let posAcc=Infinity, posT=0;
+function acceptFix(p){ const acc=p.coords.accuracy||9999, old=Date.now()-posT>120000;
+  if(!pos||old||acc<=100||acc<=posAcc){ pos={lat:p.coords.latitude,lon:p.coords.longitude}; posAcc=acc; posT=Date.now(); return true } return false }
 const geoErr=ko=>e=>{SENS.geo.err=e&&e.code===1?'refusée':'indisponible';renderSensors();ko&&ko(e)};
 const GEO={
   get on(){return S.settings.geoOn!==false&&!!navigator.geolocation},
@@ -755,7 +759,7 @@ function deselectTile(){
 function freshPos(){
   return new Promise(res=>{
     if(!navigator.geolocation) return res(pos);
-    GEO.getCurrentPosition(p=>{pos={lat:p.coords.latitude,lon:p.coords.longitude};try{applySmsTab();fetchCanton();updateAddr()}catch(e){}updateAddr();renderSMS();res(pos)},
+    GEO.getCurrentPosition(p=>{if(!acceptFix(p)) return res(pos);try{applySmsTab();fetchCanton();updateAddr()}catch(e){}updateAddr();renderSMS();res(pos)},
       ()=>res(pos),{enableHighAccuracy:true,timeout:5000,maximumAge:15000});
   });
 }
@@ -768,7 +772,7 @@ async function pickPair(from,to,viaDrag=false){
    
   const usable=pos&&(!SENS.geo.t||Date.now()-SENS.geo.t<10*60000);
   if(!from&&!usable) await freshPos();
-  else if(!from) freshPos().then(()=>{ if(selDest===to&&lastPlanPos&&pos&&dist(lastPlanPos,pos)>0.1){ listPos=null; loadJourneys(true) } });
+  else if(!from) freshPos().then(()=>{ if(selDest===to&&lastPlanPos&&pos&&dist(lastPlanPos,pos)>Math.max(0.1,posAcc/1000)){ listPos=null; loadJourneys(true) } });
   // on laisse d'abord l'écran afficher la page parcours : quand tout est déjà en mémoire (même dalle), le calcul ne s'arrête jamais et bloquait l'affichage
   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(r,0))));
   if(selDest===to&&selFrom===from) loadJourneys(true);    
@@ -776,7 +780,7 @@ async function pickPair(from,to,viaDrag=false){
  
 let lastPlanPos=null, listPos=null;    
 GEO.watchPosition(p=>{
-  pos={lat:p.coords.latitude,lon:p.coords.longitude};try{applySmsTab();fetchCanton();updateAddr()}catch(e){}
+  if(!acceptFix(p)) return;try{applySmsTab();fetchCanton();updateAddr()}catch(e){}
   // la liste n'est plus recalculée quand tu te déplaces : la position est prise à l'ouverture seulement
 },()=>{},{enableHighAccuracy:true,maximumAge:15000});
 function renderTiles(){
