@@ -1042,6 +1042,12 @@ export async function warmLight(env, lat, lon) {
   [...new Set(I.map((x) => x.country))].forEach((cc) => realtime(env, cc).catch(() => {}));
 }
 // Moteur rapide : retélécharge l'horaire du jour de chaque source (après « Vider le cache »)
+// Fichier du moteur utilisé aujourd'hui par chaque source (affiché dans Paramètres)
+export async function engineInfo(env) {
+  const I = await infos(env), now = Date.now();
+  return I.filter((x) => x.rt).map((x) => { const y = localYmd(x.tz, now), h = x.rt[y]; if (!h) return { id: x.id, name: x.name, y, h: null };
+    const days = Object.keys(x.rt).filter((k) => x.rt[k] === h).map(Number).sort(); return { id: x.id, name: x.name, y, h, key: `idx/${x.id}/o/${h}.json`, d0: days[0], d1: days[days.length - 1], built: x.built }; });
+}
 export async function warmEngine(env, reset) {
   if (reset) { rtMem.clear(); mem.infos.clear(); }
   const I = await infos(env), now = Date.now();
