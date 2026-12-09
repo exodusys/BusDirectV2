@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-09-now91'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-09-now93'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -1056,7 +1056,7 @@ function renderJourneyList(){
   box.querySelectorAll(':scope > .jr').forEach(el=>{ if(!appending) el.dataset.shown=el.dataset.shown||1 });
    
   { let ns=box.querySelector(':scope > .now-sep'); const ref=planTime?+planTime:Date.now();
-    const target=(selDest?.type!=='TRIP')?[...box.querySelectorAll(':scope > .jr:not(.leave)')].find(el=>{const it=list[+el.dataset.i];return it&&jStart(it)>=ref-60000}):null; // « Maintenant » toujours affiché, juste avant le 1er parcours à venir
+    const target=(selDest?.type!=='TRIP')?[...box.querySelectorAll(':scope > .jr:not(.leave)')].find(el=>{const it=list[+el.dataset.i];return it&&jStart(it)>=ref-60000}):null; // « Maintenant » : avant le 1er parcours à venir
     if(!target){ ns?.remove() }
     else{ if(!ns){ns=document.createElement('div');ns.className='now-sep mk-new';ns.addEventListener('animationend',()=>ns.classList.remove('mk-new'),{once:true});ns.textContent=planTime?'Heure choisie':'Maintenant'}
       ns.textContent=planTime?'Heure choisie':'Maintenant';
@@ -1068,7 +1068,7 @@ function renderJourneyList(){
     const jrs=[...box.querySelectorAll(':scope > .jr:not(.leave)')];
     const reach=it=>{const ft=firstTransit(it);if(!ft)return false;const walk=it.legs.slice(0,it.legs.indexOf(ft)).reduce((t,l)=>t+((+new Date(l.endTime)-+new Date(l.startTime))||0),0);return +new Date(ft.startTime)-walk>=now};
     const first=jrs.find(el=>{const it=list[+el.dataset.i];return it&&reach(it)});
-    const show=first&&(ns||jrs.indexOf(first)>0);
+    const show=!!first; // bande bleue : avant le 1er parcours qu'on a le temps d'attraper à pied (se déplace avec le temps)
     if(!show){ ws?.remove() }
     else{ if(!ws){ws=document.createElement('div');ws.className='walk-sep mk-new';ws.addEventListener('animationend',()=>ws.classList.remove('mk-new'),{once:true});ws.textContent='Arrêts atteignables à pied'}
       let before=first.previousElementSibling?.classList.contains('day-sep')?first.previousElementSibling:first;
@@ -1411,6 +1411,8 @@ function fmtMapCountdown(at){const t=fmtCd(Number(at));return t==='à quai'?t:'d
 setInterval(()=>document.querySelectorAll('#mapSub .map-countdown').forEach(el=>{const text=fmtMapCountdown(el.dataset.at);if(el.textContent!==text)el.textContent=text}),1000);
 function fmtCd(at){let d=Math.round((at-Date.now())/1000);if(d<=0)return 'à quai';const h=Math.floor(d/3600),m=Math.floor(d%3600/60),x=d%60;return (h?h+'h ':'')+(h||m?String(m).padStart(h?2:1,'0')+'m ':'')+String(x).padStart(2,'0')+'s'}
  
+// bandes « Maintenant » / « atteignables à pied » : repositionnées toutes les 20 s quand le temps avance
+setInterval(()=>{ try{ if(document.visibilityState==='visible'&&selDest&&curList.length&&!loading) renderJourneyList() }catch{} },20000);
 setInterval(()=>document.querySelectorAll('.cd-t').forEach(e=>{const t=fmtCd(+e.dataset.at);if(e.textContent!==t)e.textContent=t;const left=+e.dataset.at-Date.now();e.classList.toggle('urgent',left<60000);e.classList.toggle('soon',left>=60000&&left<300000)}),1000);    
  
 const EFFECT={DETOUR:'Déviation',NO_SERVICE:'Supprimé',REDUCED_SERVICE:'Service réduit',SIGNIFICANT_DELAYS:'Retards importants',
