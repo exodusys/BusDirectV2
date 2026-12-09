@@ -765,26 +765,33 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
   if (!starts.length || !targets.length) return null;
   const T0 = Date.now(), out = []; let ts = Math.round((t0 - base) / 1000);
   const oByG = new Map(origins.filter((o) => o.I === I).map((o) => [o.g, o])), dByG = new Map([...dests.values()].filter((d) => d.I === I).map((d) => [d.g, d]));
-  for (let k = 0; k < Math.max(1, n) && ts < (t0 - base) / 1000 + win / 1000 && Date.now() - T0 < 8e3; k++) {
+  const lim = (t0 - base) / 1000 + win / 1000, found = [];
+  // 1) calcul de tous les trajets (en mémoire, sans lire de fichier)
+  for (let k = 0; k < Math.max(1, n) && ts < lim && Date.now() - T0 < 8e3; k++) {
     const r = rtRaptor(D, starts, targets, ts); if (!r || !r.chain.length) break;
-    const legs = [], trips = r.chain.filter((c) => !c.walk); if (!trips.length) break;
-    let firstDep = null, ok = true, prevTo = null;
-    for (const c of r.chain) {
-      if (c.walk) continue;
-      const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; } if (ap < 0) { ok = false; break; }
-      const gi = D.rTO[c.r] + c.j, ti = D.tTi[gi], tymd = D.tSh[gi] ? addDays(ymd, -1) : ymd;
-      const leg = await transitLeg(env, I, ti, tymd, c.bp, ap); if (leg.from.cancelled) { ok = false; break; }
-      if (!legs.length) { const o = oByG.get(c.from); if (o && o.d > 30) legs.push(walkLeg(from, { ...leg.from }, +new Date(leg.startTime) - walkSec(o.d) * 1000)); firstDep = D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1]; }
-      if (prevTo && km(prevTo, leg.from) * 1000 > 30) legs.push(walkLeg({ ...prevTo }, { ...leg.from }, +new Date(prevTo.arrival || legs.at(-1).endTime)));
-      legs.push(leg); prevTo = { ...leg.to, arrival: leg.endTime };
-    }
-    if (!ok || !legs.length) { ts += 120; continue; }
-    const dd = dByG.get(r.dest); if (dd && dd.d > 30) legs.push(walkLeg({ ...prevTo }, to, +new Date(prevTo.arrival)));
-    if ((firstDep ?? 0) > (t0 - base) / 1000 + win / 1000) break;
-    const st = legs[0].startTime, en = legs.at(-1).endTime;
-    out.push({ duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: Math.max(0, legs.filter((l) => l.mode !== 'WALK').length - 1), legs });
-    ts = (firstDep ?? ts) + 60;
+    const segs = []; let ok = true;
+    for (const c of r.chain) { if (c.walk) continue;
+      const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
+      if (ap < 0) { ok = false; break; }
+      const gi = D.rTO[c.r] + c.j; segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep: D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1] }); }
+    if (!ok || !segs.length) { ts += 120; continue; }
+    if (segs[0].dep > lim) break;
+    found.push({ r, segs }); ts = segs[0].dep + 60;
   }
+  // 2) fichiers d'affichage (courses, temps réel) chargés tous en même temps, puis trajets construits en parallèle
+  await Promise.all([...new Set(found.flatMap((f) => f.segs.map((x) => x.ti)))].map((ti) => trip(env, I, ti).catch(() => null)));
+  const built = await Promise.all(found.map(async ({ r, segs }) => {
+    const tl = await Promise.all(segs.map((x) => transitLeg(env, I, x.ti, x.tymd, x.c.bp, x.ap)));
+    if (tl.some((l) => l.from.cancelled)) return null;
+    const legs = []; let prevTo = null;
+    tl.forEach((leg, i) => {
+      if (i === 0) { const o = oByG.get(segs[0].c.from); if (o && o.d > 30) legs.push(walkLeg(from, { ...leg.from }, +new Date(leg.startTime) - walkSec(o.d) * 1000)); }
+      if (prevTo && km(prevTo, leg.from) * 1000 > 30) legs.push(walkLeg({ ...prevTo }, { ...leg.from }, +new Date(prevTo.arrival)));
+      legs.push(leg); prevTo = { ...leg.to, arrival: leg.endTime }; });
+    const dd = dByG.get(r.dest); if (dd && dd.d > 30) legs.push(walkLeg({ ...prevTo }, to, +new Date(prevTo.arrival)));
+    const st = legs[0].startTime, en = legs.at(-1).endTime;
+    return { duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: Math.max(0, tl.length - 1), legs }; }));
+  for (const b of built) if (b) out.push(b);
   dbg.fastMs = Date.now() - T0;
   return out;
 }
