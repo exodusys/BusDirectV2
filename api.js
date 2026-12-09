@@ -1074,6 +1074,13 @@ async function reverse(env, q) {
 
 // Préchauffage : index et temps réel chargés dès l'ouverture de l'app
 // Fichiers d'index encore utilisés par les sources installées (pour le nettoyage du cache du téléphone)
+// Type de chaque fichier d'index (affiché dans Paramètres)
+export async function kindsOf(env) {
+  const K = new Map();
+  for (const I of await infos(env)) { if (I.h) for (const [k, m] of Object.entries(I.h)) for (const h of Object.values(m || {})) K.set(`idx/${I.id}/o/${h}.json`, k);
+    for (const h of Object.values(I.rt || {})) K.set(`idx/${I.id}/o/${h}.json`, 'moteur'); }
+  return K;
+}
 export async function usedIndex(env) {
   const ids = (await config(env)).filter((f) => f.kind === 'static').map((f) => f.id), used = new Set(), ok = new Set();
   for (const id of ids) { const I = await info(env, id).catch(() => null); if (!I || !I.h) continue; ok.add(id);

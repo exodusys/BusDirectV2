@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-09-eng104'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-09-det105'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -587,7 +587,7 @@ function localApi(){
         customMetadata:{ at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } };
     const env={ BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } },
       CFG:{ get:async k=>{ if(k!=='feeds') return null; /* liste des sources : compartiment public (le Worker seulement si le fichier n'existe pas encore) */ const p=await r2fetchNet('pub/feeds.json').catch(()=>null); if(p&&p.ok) return p.text(); const r=await f0(CF_WORKER+'/pubcfg'); return r.ok?r.text():'[]' }, put:async()=>{} } };
-    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r)=>m.warmEngine?m.warmEngine(env,r):null; run.engineInfo=()=>m.engineInfo?m.engineInfo(env):[]; run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b)=>m.warmLight?m.warmLight(env,a,b):null; return run;
+    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r)=>m.warmEngine?m.warmEngine(env,r):null; run.engineInfo=()=>m.engineInfo?m.engineInfo(env):[]; run.kindsOf=()=>m.kindsOf?m.kindsOf(env):new Map(); run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b)=>m.warmLight?m.warmLight(env,a,b):null; return run;
   }).catch(e=>{ localApiP=null; throw e });
 }
 // Préchauffage : liste des sources, index et temps réel chargés dès l'ouverture, puis toutes les 30 s seulement quand une liste ou la carte est ouverte (le flux suisse pèse plusieurs Mo)
@@ -1306,16 +1306,24 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
   try{
     let ls=0; try{ cacheKeys().forEach(k=>{ ls+=(k.length+(localStorage.getItem(k)||'').length)*2 }) }catch{}
     // tout ce qui a été téléchargé de Cloudflare et gardé sur le téléphone (horaires, départs, courses, tracés, adresses, chemins à pied…)
-    let cf=0, nf=0, cats={horaires:0,adresses:0,autre:0};
+    let cf=0, nf=0, cats={horaires:0,adresses:0,autre:0}, det={}, KIND=null;
     let others=[]; try{ for(const n of await caches.keys()) if(!/^bd[-_]/i.test(n)) others.push('cache « '+n+' »') }catch{}
     try{ for(const d of (await indexedDB.databases?.())||[]) others.push('base « '+d.name+' »') }catch{}
     try{ if(self.caches){ for(const name of (await caches.keys()).filter(n=>/^bd[-_]/i.test(n))){ const c=await caches.open(name);
       for(const req of await c.keys()){ const r=await c.match(req); if(!r) continue; let n=+(r.headers.get('content-length')||0); if(!n){ try{ n=(await r.clone().blob()).size }catch{} }
-        cf+=n; nf++; const u=req.url; if(/\/idx\//.test(u)) cats.horaires+=n; else if(/\/geo\//.test(u)) cats.adresses+=n; else cats.autre+=n } } } }catch{}
+        cf+=n; nf++; const u=req.url; if(/\/idx\//.test(u)) cats.horaires+=n; else if(/\/geo\//.test(u)) cats.adresses+=n; else cats.autre+=n;
+        // détail par type de fichier
+        const m=/(idx\/[^?#]+\.json)/.exec(decodeURIComponent(u)), key=m&&m[1];
+        let ty=/\/geo\//.test(u)?'geo':/meta\.json/.test(u)?'meta':/search\.json/.test(u)?'search':/\/rt\/|realtime|\.pb/.test(u)?'rt':/feeds\.json|\/pub\//.test(u)?'pub':'idx';
+        if(ty==='idx'&&key){ try{ KIND=KIND||await (await localApi()).kindsOf(); ty=KIND.get(key)||'ancien' }catch{ ty='ancien' } }
+        (det[ty]||(det[ty]={n:0,b:0})).n++; det[ty].b+=n } } } }catch{}
     let tot=null, quota=null; try{ const e=await navigator.storage?.estimate?.(); if(e){ tot=e.usage; quota=e.quota } }catch{}
     el.innerHTML=`<b>Téléchargé de Cloudflare : ${fmtMo(cf)}</b> (${nf.toLocaleString('fr-CH')} fichiers)<br>`+
       `· Horaires (arrêts, départs, courses, calendriers) : ${fmtMo(cats.horaires)}<br>· Adresses, lieux, tracés, chemins à pied : ${fmtMo(cats.adresses)}${cats.autre?`<br>· Autres : ${fmtMo(cats.autre)}`:''}<br>`+
       `· Données gardées 90 jours (couleurs, quais…) : ${fmtMo(ls)}`+(tot!=null?`<br>Total utilisé par le site exodusys.github.io sur le téléphone : <b>${fmtMo(tot)}</b>${quota?' sur '+fmtMo(quota)+' disponibles':''}<br><span style="opacity:.75">Ce total est calculé par iOS pour tout le site (toutes tes apps sur exodusys.github.io, ex. Météo Pro) et inclut le cache web de Safari et des marges d’iOS : il ne baisse pas forcément tout de suite après « Vider ».${others.length?' Autres données présentes : '+esc(others.slice(0,6).join(', '))+'.':''}</span>`:'');
+    { const L={moteur:'⚡ Moteur rapide (horaires, arrêts, lignes, courses)',meta:'Index des sources (meta.json)',pub:'Liste des sources',search:'Recherche d’arrêts par nom',rt:'Temps réel (retards)',geo:'Tracés, adresses, chemins à pied',b:'Anciens fichiers de courses (secours)',t:'Anciens fichiers d’arrêts par zone (secours)',D:'Anciens fichiers de départs par zone (secours)',c:'Calendriers (secours)',ancien:'Restes d’anciens index (inutilisés)'};
+      const rows=Object.entries(det).sort((a,b)=>b[1].b-a[1].b).map(([k,v])=>`· ${L[k]||k} : ${fmtMo(v.b)} (${v.n} fichier${v.n>1?'s':''})`);
+      if(rows.length) el.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>📂 Détail des fichiers</b><br>'+rows.join('<br>')+'</div>') }
     // Moteur rapide : fichier utilisé aujourd'hui, période couverte et date de téléchargement dans le téléphone
     try{ const run=await localApi(), E=await (run.engineInfo?run.engineInfo():[]), c=await r2Cache(), dd=y=>{ y=String(y); return y.slice(6)+'.'+y.slice(4,6)+'.'+y.slice(0,4) };
       if(E&&E.length){ let h='<div style="margin-top:8px"><b>⚡ Moteur rapide</b>';
