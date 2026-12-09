@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-09-tap76'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-09-near77'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -959,17 +959,17 @@ async function loadJourneys(force){ lastListLoad=Date.now();
      
     const ck='bd_jc_'+pairKey+(planTime?'@'+(+planTime):'');
     if(first&&!planTime){ try{const c=JSON.parse(sessionStorage.getItem(ck)||'null');
-      if(c&&Date.now()-c.t<10*60000){ const fresh=cleanList(c.d); if(fresh.length){ lastJourneys=fresh; loadedFor=pairKey; renderJourneyList(); } } }catch{} }
+      if(c&&Date.now()-c.t<10*60000){ const fresh=cleanList(c.d); if(fresh.length){ lastJourneys=nearestBoard(fresh); loadedFor=pairKey; renderJourneyList(); } } }catch{} }
     const reqDest=selDest, reqFrom=selFrom;
     const data=await nextDepartures(selDest,selFrom,more=>{ if(gen!==jGen||selDest!==reqDest||selFrom!==reqFrom) return;
-      prefetchColors(more); clearTimeout(osmTimer); osmFetch(); lastJourneys=mergeRefresh(lastJourneys,more); renderJourneyList(); try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
+      prefetchColors(more); clearTimeout(osmTimer); osmFetch(); lastJourneys=nearestBoard(mergeRefresh(lastJourneys,more)); renderJourneyList(); try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
     try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:data}))}catch{}
     if(gen!==jGen) return;    
     if(selDest!==reqDest||selFrom!==reqFrom){ if(first&&!lastJourneys.length) box.innerHTML=''; return }    
     lastPlanPos=usedPos;
     if(first&&loadedFor!==pairKey) await colorsBeforeRender(data); else prefetchColors(data);
     if(first||!listCur) listCur=data._cur||null;    
-    lastJourneys=mergeRefresh(lastJourneys,data); loadedFor=pairKey;
+    lastJourneys=nearestBoard(mergeRefresh(lastJourneys,data)); loadedFor=pairKey; // liste gardée + nouvelle : même ligne et direction → seulement l'arrêt le plus proche
     if(!data.length){ const nd=window.__noData;
       box.innerHTML=nd?`<div class="card glass empty">Aucun horaire installé pour le ${String(nd.date).slice(6)}.${String(nd.date).slice(4,6)}.${String(nd.date).slice(0,4)}.<div style="font-size:12.5px;opacity:.75;margin-top:8px">Les horaires installés couvrent ${nd.months.length?'de '+nd.months[0].slice(4)+'.'+nd.months[0].slice(0,4)+' à '+nd.months.at(-1).slice(4)+'.'+nd.months.at(-1).slice(0,4):'—'}. Installe l’horaire de la période suivante dans la page des sources (ex. « Horaire suisse ${(+String(nd.date).slice(4,6)===12&&+String(nd.date).slice(6)>=10)?+String(nd.date).slice(0,4)+1:String(nd.date).slice(0,4)} »).</div></div>`:'<div class="card glass empty">Aucun départ à proximité.'+(window.__dbg?'<div style="font-size:11px;opacity:.6;margin-top:8px;word-break:break-all">Diagnostic : '+esc(JSON.stringify(window.__dbg))+' · '+BD_BUILD+'</div>':'')+'</div>';return}
     setListTitle();
