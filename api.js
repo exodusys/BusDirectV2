@@ -490,13 +490,13 @@ async function planAt(env, q) {
   if (from.ref && ACTIVE && !ACTIVE.has(from.ref.I.id)) delete from.ref; // arrêt d'un horaire inactif : on prend l'arrêt équivalent de l'horaire actif
   if (to.ref && ACTIVE && !ACTIVE.has(to.ref.I.id)) delete to.ref;
   const NR = [250, 500, 750, 1000].includes(+q.get('nearR')) ? +q.get('nearR') : 700; // rayon des arrêts proches : ~700 m (départ et arrivée)
-  const radius = (p, maxS) => (p.ref ? 250 : NR);
+  const radius = (p, maxS) => (p.ref ? 250 : Math.max(NR, Math.min(1000, maxS || 0))); // au moins ~700 m, jusqu'à la marche permise (15 min → 900 m, ex. Métropole pour Bel-Air)
   let origins = await nearStops(env, from, radius(from, preMax), 40); // 40 quais : un gros arrêt (beaucoup de quais) ne cache plus les arrêts voisins
   // depuis une position : tous les arrêts dans le rayon choisi (Paramètres) ; l'app garde ensuite, pour une même ligne et direction, seulement l'arrêt le plus proche
   if (!from.ref) origins = origins.filter((o, i) => i === 0 || o.d <= NR);
   if (from.ref && !origins.some((o) => refKey(o) === refKey(from.ref))) origins.unshift(from.ref);
   const dests = new Map();
-  for (const d of await nearStops(env, to, postMax === 0 ? 30 : radius(to, postMax), 80)) dests.set(refKey(d), d); // 80 quais : en centre-ville (Bel-Air, Rive…) les arrêts voisins ne sont plus coupés
+  for (const d of await nearStops(env, to, postMax === 0 ? 30 : Math.max(NR, Math.min(1000, postMax)), 80)) dests.set(refKey(d), d); // 80 quais : en centre-ville (Bel-Air, Rive…) les arrêts voisins ne sont plus coupés
   if (to.ref) dests.set(refKey(to.ref), to.ref);
   const dbg = res.debug = { origins: origins.length, dests: dests.size, oF: [...new Set(origins.map((o) => o.I.id))].join(','), dF: [...new Set([...dests.values()].map((d) => d.I.id))].join(',') }; // diagnostic affiché si aucun trajet
   if (!origins.length || !dests.size) return json(res);
