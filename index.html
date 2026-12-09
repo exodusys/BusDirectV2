@@ -39,7 +39,7 @@ var h=document.head,m1=document.createElement('meta');m1.name='theme-color';m1.c
 
 /* Zone de la barre d'état iOS : cache fixe (sans flou animé) pour que les cartes ne clignotent plus derrière en défilant */
 body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--safe-t,0px) + 6px);z-index:17;pointer-events:none;background:linear-gradient(to bottom,var(--bg) 0,var(--bg) 75%,transparent);transform:translateZ(0)}
-</style><link rel="apple-touch-icon" id="appIcon" href=""><link rel="icon" id="favIcon" href=""><style>.leg .t{display:flex;flex-direction:column;justify-content:space-between}.leg .t .t-arr{font-size:13px;font-weight:600;color:var(--muted);margin-top:auto;padding-top:6px}</style><style>.map-ic{color:#c9ced8;flex:none}button:has(>.map-ic){display:inline-flex;align-items:center;justify-content:center;gap:6px}.leg-h{display:flex;align-items:flex-start;gap:6px}.leg-h .lb{flex:none;margin-top:1px}.leg-h b{flex:1;min-width:0}.gare-ic{vertical-align:-3px;margin-right:1px;color:var(--muted)}.walker{vertical-align:-5px;margin-right:2px}.legs > .leg.walk-row{min-height:44px;align-items:center;padding-top:6px;padding-bottom:6px}.legs > .leg.walk-row .bar{align-self:center;height:22px;min-height:22px}</style></head><body><script>try{if(JSON.parse(localStorage.getItem("bd_settings")||"{}").glass===false)document.body.classList.add("noglass")}catch(e){}</script><div id="appWallpaper" aria-hidden="true"></div>
+.tile.here{pointer-events:none;opacity:.55;background-image:repeating-linear-gradient(135deg,rgba(127,127,127,.3) 0 2px,transparent 2px 10px)}.tile.here .sub::after{content:'Tu y es';display:block;font-weight:600}</style><link rel="apple-touch-icon" id="appIcon" href=""><link rel="icon" id="favIcon" href=""><style>.leg .t{display:flex;flex-direction:column;justify-content:space-between}.leg .t .t-arr{font-size:13px;font-weight:600;color:var(--muted);margin-top:auto;padding-top:6px}</style><style>.map-ic{color:#c9ced8;flex:none}button:has(>.map-ic){display:inline-flex;align-items:center;justify-content:center;gap:6px}.leg-h{display:flex;align-items:flex-start;gap:6px}.leg-h .lb{flex:none;margin-top:1px}.leg-h b{flex:1;min-width:0}.gare-ic{vertical-align:-3px;margin-right:1px;color:var(--muted)}.walker{vertical-align:-5px;margin-right:2px}.legs > .leg.walk-row{min-height:44px;align-items:center;padding-top:6px;padding-bottom:6px}.legs > .leg.walk-row .bar{align-self:center;height:22px;min-height:22px}</style></head><body><script>try{if(JSON.parse(localStorage.getItem("bd_settings")||"{}").glass===false)document.body.classList.add("noglass")}catch(e){}</script><div id="appWallpaper" aria-hidden="true"></div>
 
 <header class="glass"><div class="logo" id="logo"></div><div class="appname">Bus<span>Direct</span></div><div class="spacer"></div><div class="loc" id="locLabel" aria-live="polite"></div></header>
 
@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-09-rt71'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-09-near72'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -781,9 +781,16 @@ function renderTiles(){
   $('#tiles').innerHTML=S.dests.map(d=>`<div class="tile glass ${selDest?.uid===d.uid?'sel':''} ${selFrom?.uid===d.uid?'from':''}" data-u="${d.uid}"><div><div class="nm">${esc(d.name)}</div><div class="sub">${esc(d.area)}</div></div></div>`).join('')
     +'<svg class="link" id="tileLink"><line id="linkLine"/><circle id="linkA" r="6"/><circle id="linkB" r="6"/></svg>';
   document.querySelectorAll('.tile').forEach(bindTileDrag);
+  nearTiles();
   drawLink();
   if(!selDest){$('#jrHead').style.display='none';$('#timeBar').style.display='none';$('#journeys').innerHTML=''}
 }
+// Destination à moins de 120 m de ma position (sans départ choisi) : aucun trajet possible → dalle hachurée et inactive
+function nearTiles(){
+  document.querySelectorAll('#tiles .tile').forEach(el=>{ const d=S.dests.find(x=>x.uid===el.dataset.u);
+    const off=!!(d&&!selFrom&&pos&&d.type==='STOP'&&d.lat!=null&&dist(pos,d)*1000<120); el.classList.toggle('here',off); el.setAttribute('aria-disabled',off?'true':'false') });
+}
+setInterval(()=>{ if(document.visibilityState==='visible') nearTiles() },5000);
 function tileCenter(el){const g=$('#tiles').getBoundingClientRect(),r=el.getBoundingClientRect();return [r.left-g.left+r.width/2,r.top-g.top+r.height/2]}
 function setLine(a,b,show){const svg=$('#tileLink');if(!svg)return;svg.classList.toggle('on',!!show);if(!show)return;
   const l=$('#linkLine');l.setAttribute('x1',a[0]);l.setAttribute('y1',a[1]);l.setAttribute('x2',b[0]);l.setAttribute('y2',b[1]);
