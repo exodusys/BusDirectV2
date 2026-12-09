@@ -36,7 +36,7 @@ async function info(env, id) {
   const load = () => { let p = infoP.get(id); if (!p) { p = (async () => {
     const o = await env.BUCKET.get(`idx/${id}/meta.json`);
     let I = null;
-    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
     mem.infos.set(id, { at: Date.now(), I }); return I;
   })().finally(() => infoP.delete(id)); infoP.set(id, p); } return p; };
   if (c) { if (Date.now() - c.at > 30e3) load().catch(() => {}); return c.I; }
@@ -729,8 +729,9 @@ function rtDecode(u) {
   let days = null, X = null;
   if (ver >= 3) { days = new Map(); const nd = get();
     for (let k = 0; k < nd; k++) { const y = get(), c = get(), on = new Uint8Array((nTr + 7) >> 3); let p = 0; for (let i = 0; i < c; i++) { p += get(); on[p >> 3] |= 1 << (p & 7); } days.set(y, on); } }
-  if (ver >= 4) { const L = get(); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L; } // affichage : arrêts, lignes, directions, courses
-  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec, days, X };
+  if (ver >= 4) { const L = get(); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L; }
+  let chg = null; if (X && X.c) { chg = new Int32Array(nS); for (const [g, t] of Object.entries(X.c)) chg[+g] = t; } // temps de changement officiels (gares) // affichage : arrêts, lignes, directions, courses
+  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec, days, X, chg };
 }
 async function rtData(env, I, ymd) {
   const D0 = await rtData0(env, I, ymd); if (!D0) return null; if (D0.X) ENG.set(I.id, D0);
@@ -802,7 +803,7 @@ async function rtData0(env, I, ymd) {
   return p;
 }
 function rtRaptor(D, starts, targets, t0s, K = 7) {
-  const INF = 0x3fffffff, nS = D.nS, best = new Int32Array(nS).fill(INF), taus = [], par = [], ON = D.on || null;
+  const INF = 0x3fffffff, nS = D.nS, best = new Int32Array(nS).fill(INF), taus = [], par = [], ON = D.on || null, CHG = D.chg || null;
   let tau = new Int32Array(nS).fill(INF), pr = { k: new Int8Array(nS), a: new Int32Array(nS), b: new Int32Array(nS), c: new Int32Array(nS), d: new Int32Array(nS) };
   let marked = [];
   for (const [g, w] of starts) { const t = t0s + w; if (t < tau[g]) { tau[g] = t; best[g] = t; pr.k[g] = 1; marked.push(g); } }
@@ -812,7 +813,7 @@ function rtRaptor(D, starts, targets, t0s, K = 7) {
     const prev = taus[k - 1], cur = prev.slice(), P = { k: new Int8Array(nS), a: new Int32Array(nS), b: new Int32Array(nS), c: new Int32Array(nS), d: new Int32Array(nS) };
     const Q = new Map();
     for (const s of new Set(marked)) for (let o = D.srO[s]; o < D.srO[s + 1]; o++) { const r = D.srR[o], p = D.srP[o], q = Q.get(r); if (q === undefined || p < q) Q.set(r, p); }
-    const nm = []; const MINCH = k > 1 ? 60 : 0;
+    const nm = []; const MINCH = k > 1 ? 60 : 0, pr0k = par[k - 1].k; // comment on est arrivé à chaque arrêt au tour précédent
     for (const [r, p0] of Q) {
       const so = D.rSO[r], n = D.rSO[r + 1] - so, to = D.rTO[r], m = D.rTO[r + 1] - to, ho = D.rHO[r];
       let j = -1, bp = -1, bs = -1;
@@ -820,7 +821,7 @@ function rtRaptor(D, starts, targets, t0s, K = 7) {
         const s = D.rStops[so + p];
         if (j >= 0) { const arr = D.tm[ho + (j * n + p) * 2]; if (arr < best[s] && arr < bestT) { cur[s] = arr; best[s] = arr; P.k[s] = 2; P.a[s] = r; P.b[s] = j; P.c[s] = bp; P.d[s] = bs; nm.push(s); } }
         const need = prev[s]; if (need >= INF) continue;
-        const nd = need + MINCH;
+        const nd = need + (k > 1 && pr0k[s] === 2 && CHG ? Math.max(MINCH, CHG[s]) : MINCH); // descendu d'un véhicule ici : temps de changement officiel de la gare
         if (j >= 0 && D.tm[ho + (j * n + p) * 2 + 1] < nd) continue; // la course actuelle part avant qu'on soit là : rien de mieux
         let lo = 0, hi = j >= 0 ? j : m; // plus tôt possible (courses triées par heure)
         while (lo < hi) { const mid = (lo + hi) >> 1; if (D.tm[ho + (mid * n + p) * 2 + 1] >= nd) hi = mid; else lo = mid + 1; }

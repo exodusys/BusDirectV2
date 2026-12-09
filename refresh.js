@@ -1,4 +1,4 @@
-export const INDEX_FMT = 13; // format de l'index (changer ce nombre provoque une réindexation)
+export const INDEX_FMT = 14; // format de l'index (changer ce nombre provoque une réindexation)
 // Logique de téléchargement / indexation, partagée par le Worker et par GitHub Actions.
 import { buildSearch, buildIndex } from './gtfs.js';
 import { withAuth } from './auth.js';
