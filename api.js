@@ -483,19 +483,15 @@ async function planAt(env, q) {
   }
   return r;
 }
-// Trajets trouvés : on essaie aussi +500 m (départ et arrivée). Si ça ajoute un trajet qui s'intercale entre les autres, on le garde et on continue, sinon on s'arrête
+// Trajets trouvés à 500 m : on refait toujours le calcul à 1000 et 1500 m (départ et arrivée) et on ajoute toutes les lignes nouvelles,
+// même si d'autres lignes sont déjà proposées (ex. le 8 entre deux 20). Limité à 3 calculs pour le forfait gratuit Cloudflare.
 async function widen(env, q, j, Ro, Rd) {
-  const kOf = (it) => { const f = it.legs.find((l) => l.mode !== 'WALK'); return (f?.routeShortName || '') + '|' + (f?.scheduledStartTime || f?.startTime) + '|' + it.endTime; };
+  const kOf = (it) => { const f = it.legs.find((l) => l.mode !== 'WALK'); return (f?.routeShortName || '') + '|' + (f?.scheduledStartTime || f?.startTime); };
   const keys = new Set(j.itineraries.map(kOf));
-  const lastStart = () => Math.max(...j.itineraries.map((x) => +new Date(x.startTime)));
-  while (Ro < 3000 || Rd < 3000) {
-    Ro = Math.min(3000, Ro + 500); Rd = Math.min(3000, Rd + 500);
-    const q2 = new URLSearchParams(q); q2.set('nearR', String(Ro)); q2.set('nearRD', String(Rd));
-    const j2 = await (await planAt1(env, q2)).json().catch(() => null);
-    const lim = lastStart(), add = ((j2 && j2.itineraries) || []).filter((x) => !keys.has(kOf(x)) && +new Date(x.startTime) <= lim); // seulement entre les trajets déjà trouvés
-    if (!add.length) break;
-    for (const x of add) { keys.add(kOf(x)); j.itineraries.push(x); }
-  }
+  const rs = [1, 2].map((k) => [Math.min(3000, Ro + 500 * k), Math.min(3000, Rd + 500 * k)]);
+  const res = await Promise.all(rs.map(async ([a, b]) => { const q2 = new URLSearchParams(q); q2.set('nearR', String(a)); q2.set('nearRD', String(b));
+    return (await planAt1(env, q2)).json().catch(() => null); }));
+  for (const j2 of res) for (const x of (j2 && j2.itineraries) || []) { const k = kOf(x); if (!keys.has(k)) { keys.add(k); j.itineraries.push(x); } }
   j.itineraries.sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
   return json(j);
 }
