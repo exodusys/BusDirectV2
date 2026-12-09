@@ -415,7 +415,7 @@ async function buildIndexInner(B, f, progress) {
         for (const [y, L] of blk) { put(y); const a = L.map((x) => idxOf.get(x)).sort((p, q) => p - q); put(a.length); let p = 0; for (const v of a) { put(v - p); p = v; } } }
       { // v4 : tout l'affichage dans le même fichier (arrêts, lignes, directions, courses) → le téléphone n'a besoin d'aucun autre fichier d'horaire
         const xr = {}, xh = {}, xt = new Array(nTr);
-        for (let i = 0; i < nTr; i++) { const tr = trips[tTi[i]]; xt[i] = [tr[0], tr[1], tr[3], tr[4] >= 0 && shapes[tr[4]] ? tr[4] : -1]; xr[tr[1]] ||= R(tr[1]); if (!(tr[3] in xh)) xh[tr[3]] = H(tr[3]); }
+        for (let i = 0; i < nTr; i++) { const tr = trips[tTi[i]]; xt[i] = [tr[0], tr[1], tr[3], tr[4] >= 0 && shapes[tr[4]] ? tr[4] : -1]; xr[tr[1]] ||= routes[tr[1]]; if (!(tr[3] in xh)) xh[tr[3]] = heads[tr[3]]; } // (R est ici le nombre de parcours, pas la fonction)
         const xb = new TextEncoder().encode(JSON.stringify({ s: XS, r: xr, h: xh, t: xt }));
         put(xb.length); if (vn + xb.length > vb.length) { const nb = new Uint8Array(vn + xb.length + 16); nb.set(vb.subarray(0, vn)); vb = nb; } vb.set(xb, vn); vn += xb.length; }
       const all = { buffer: vb.slice(0, vn).buffer };
