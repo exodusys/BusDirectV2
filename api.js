@@ -475,12 +475,29 @@ async function planAt(env, q) {
   for (let k = 0; k < 11; k++) {
     const q2 = new URLSearchParams(q); q2.set('nearR', String(Ro)); q2.set('nearRD', String(Rd)); r = await planAt1(env, q2);
     const j = await r.clone().json().catch(() => null);
-    if (!j || j.error || (j.itineraries || []).length || !j.debug) return r;
+    if (!j || j.error || !j.debug) return r;
+    if ((j.itineraries || []).length) return widen(env, q, j, Ro, Rd);
     const moreO = !j.debug.origins && Ro < 3000, moreD = !j.debug.dests && Rd < 3000;
     if (!moreO && !moreD) return r;
     if (moreO) Ro += 500; if (moreD) Rd += 500;
   }
   return r;
+}
+// Trajets trouvés : on essaie aussi +500 m (départ et arrivée). Si ça ajoute un trajet qui s'intercale entre les autres, on le garde et on continue, sinon on s'arrête
+async function widen(env, q, j, Ro, Rd) {
+  const kOf = (it) => { const f = it.legs.find((l) => l.mode !== 'WALK'); return (f?.routeShortName || '') + '|' + (f?.scheduledStartTime || f?.startTime) + '|' + it.endTime; };
+  const keys = new Set(j.itineraries.map(kOf));
+  const lastStart = () => Math.max(...j.itineraries.map((x) => +new Date(x.startTime)));
+  while (Ro < 3000 || Rd < 3000) {
+    Ro = Math.min(3000, Ro + 500); Rd = Math.min(3000, Rd + 500);
+    const q2 = new URLSearchParams(q); q2.set('nearR', String(Ro)); q2.set('nearRD', String(Rd));
+    const j2 = await (await planAt1(env, q2)).json().catch(() => null);
+    const lim = lastStart(), add = ((j2 && j2.itineraries) || []).filter((x) => !keys.has(kOf(x)) && +new Date(x.startTime) <= lim); // seulement entre les trajets déjà trouvés
+    if (!add.length) break;
+    for (const x of add) { keys.add(kOf(x)); j.itineraries.push(x); }
+  }
+  j.itineraries.sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
+  return json(j);
 }
 async function planAt1(env, q) {
   const T0 = Date.now(); // durée maximale du calcul : on s'arrête toujours avec ce qui a été trouvé
