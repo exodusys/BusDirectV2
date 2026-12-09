@@ -372,7 +372,7 @@ async function buildIndexInner(B, f, progress) {
       const ymd = addD(t0d, dd), bt = bitsOf(ymd), bp = bitsOf(addD(ymd, -1)); if (!bt && !bp) continue;
       const L = []; // courses du jour (+ celles de la veille qui roulent après minuit, heures décalées de −24 h)
       for (let t = 0; t < nT; t++) { if (start[t + 1] - start[t] < 2) continue; const sv = trips[t][2];
-        if (isOn(bt, sv)) L.push(t * 2); else if (isOn(bp, sv) && cA[ord[start[t + 1] - 1]] >= 86400) L.push(t * 2 + 1); }
+        if (isOn(bt, sv)) L.push(t * 2); if (isOn(bp, sv) && cA[ord[start[t + 1] - 1]] >= 86400) L.push(t * 2 + 1); } // les deux : la course d'aujourd'hui ET celle d'hier qui roule encore après minuit (bus de nuit tous les jours)
       dayList.push([ymd, L]); }
     for (let b0 = 0; b0 < dayList.length; b0 += PB) {
       const blk = dayList.slice(b0, b0 + PB), ymd = blk[0][0], uni = new Set();
@@ -427,7 +427,7 @@ async function buildIndexInner(B, f, progress) {
   // Déploiement étalé (Réglages : sur 1 à 7 jours) : l'ancien fichier du moteur reste valable pour les jours qu'il couvre ;
   // chaque téléphone passe au nouveau à une heure tirée au hasard dans la période (même après un horaire modifié : le fichier est autonome).
   const RTS = Math.max(1, Math.min(14, +f.rtSpread || 1)), rtPrev = {}; let rtAt = Date.now();
-  if (oldMeta && oldMeta.fmt === 12 && oldMeta.rt) {
+  if (oldMeta && oldMeta.fmt >= 12 && oldMeta.rt) {
     let same = true; for (const y of Object.keys(RT)) if (oldMeta.rt[y] !== RT[y]) { same = false; break; }
     if (same && oldMeta.rtAt) rtAt = oldMeta.rtAt;
     if (!same) for (const [y, h] of Object.entries(RT)) { const oh = oldMeta.rt[y], ok = oh && `idx/${f.id}/o/${oh}.json`;
@@ -436,7 +436,7 @@ async function buildIndexInner(B, f, progress) {
   }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 12, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: Math.max(1, Math.min(100, +f.rtDays || 7)), rtb: Math.max(1, Math.min(100, +f.rtBlock || 1)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 13, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: Math.max(1, Math.min(100, +f.rtDays || 7)), rtb: Math.max(1, Math.min(100, +f.rtBlock || 1)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
