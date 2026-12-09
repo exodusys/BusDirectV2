@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-10-chg119'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-10-now120'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -1185,6 +1185,8 @@ function followTimeBar(){
   if(!listOpen()||document.activeElement===$('#planTime')) return;
   const tb=$('#timeBar'); if(!tb||tb.style.display==='none') return;
   const limit=tb.getBoundingClientRect().bottom+4;
+  // bande « Maintenant » visible (pas d'heure choisie) : le bandeau affiche l'heure actuelle, pas celle du premier parcours
+  { const ns=document.querySelector('#journeys > .now-sep'); if(!planTime&&ns&&ns.getBoundingClientRect().bottom>=limit-8){ const inp=$('#planTime'), v=toLocalInput(new Date()); if(inp.value!==v) inp.value=v; inp.classList.remove('past','future','custom'); return } }
   const cards=[...document.querySelectorAll('#journeys > .jr')]; const vis=cards.find(c=>c.getBoundingClientRect().bottom>limit);
   if(!vis) return; const it=curList[+vis.dataset.i]; if(!it) return; const f=firstTransit(it); if(!f) return;
   const inp=$('#planTime'), v=toLocalInput(new Date(f.startTime)); if(inp.value!==v) inp.value=v;
@@ -1438,7 +1440,7 @@ setInterval(()=>document.querySelectorAll('#mapSub .map-countdown').forEach(el=>
 function fmtCd(at){let d=Math.round((at-Date.now())/1000);if(d<=0)return 'à quai';const h=Math.floor(d/3600),m=Math.floor(d%3600/60),x=d%60;return (h?h+'h ':'')+(h||m?String(m).padStart(h?2:1,'0')+'m ':'')+String(x).padStart(2,'0')+'s'}
  
 // bandes « Maintenant » / « atteignables à pied » : repositionnées toutes les 20 s quand le temps avance
-setInterval(()=>{ try{ if(document.visibilityState==='visible'&&selDest&&curList.length&&!loading) renderJourneyList() }catch{} },20000);
+setInterval(()=>{ try{ if(document.visibilityState==='visible'&&selDest&&curList.length&&!loading){ renderJourneyList(); followTimeBar() } }catch{} },20000);
 setInterval(()=>document.querySelectorAll('.cd-t').forEach(e=>{const t=fmtCd(+e.dataset.at);if(e.textContent!==t)e.textContent=t;const left=+e.dataset.at-Date.now();e.classList.toggle('urgent',left<60000);e.classList.toggle('soon',left>=60000&&left<300000)}),1000);    
  
 const EFFECT={DETOUR:'Déviation',NO_SERVICE:'Supprimé',REDUCED_SERVICE:'Service réduit',SIGNIFICANT_DELAYS:'Retards importants',
