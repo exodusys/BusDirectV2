@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-09-now96'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-09-now97'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -842,15 +842,13 @@ function syncTimeBar(){
   inp.value=toLocalInput(planTime||new Date());
   inp.classList.toggle('custom',!!planTime); $('#nowBtn').classList.toggle('on',!planTime);
 }
-function goNow(){   // retour à l'affichage de départ : le prochain départ en direct en haut, puis les 4 suivants
-  if(planTime){ document.querySelector('main')?.scrollTo({top:0}); setPlanTime(''); setTimeout(()=>document.querySelector('main')?.scrollTo({top:0}),600); return }    
-  pastFloor=null; pastReserve=[];pastCur=null;nextCur=null;listCur=null; shown=5;                                           
+function goNow(){   // bouton Maintenant : « Maintenant » juste sous la date, puis les parcours à venir
+  alignNow=true;
+  if(planTime){ setPlanTime(''); return }
+  pastFloor=null; pastReserve=[];pastCur=null;nextCur=null;listCur=null; shown=5;
   insistSet(0); insistTopSet(0); $('#moreTop')?.classList.remove('busy','pulling','insisting');
-  renderJourneyList(); syncTimeBar(); setListTitle();
-  document.querySelector('main')?.scrollTo({top:0,behavior:'smooth'});
-  const toTop=()=>{ if((document.querySelector('main')?.scrollTop||0)!==0) document.querySelector('main')?.scrollTo({top:0}) };   
-  setTimeout(toTop,450); setTimeout(toTop,1200);
-  loadJourneys(true).then(()=>setTimeout(toTop,50));          
+  renderJourneyList(); syncTimeBar(); setListTitle(); alignToNow();
+  loadJourneys(true).then(()=>{ alignNow=true; alignToNow() });
   setTimeout(followTimeBar,500);
 }
 function setPlanTime(v){
@@ -1081,11 +1079,7 @@ function renderJourneyList(){
       if(first){ const b=first.previousElementSibling?.classList.contains('walk-sep')?first.previousElementSibling:first.previousElementSibling?.classList.contains('day-sep')?first.previousElementSibling:first; (jrs.indexOf(first)===0?box.firstChild:b).before(walkNode) }
       else box.insertBefore(walkNode,sen.parentNode===box?sen:null) } }
   // à l'ouverture : « Maintenant » placé juste sous le bandeau de la date, les parcours à venir ensuite (les passés restent au-dessus, en remontant)
-  if(alignNow){ const ns=box.querySelector(':scope > .now-sep'), mn=document.querySelector('main'); if(ns&&mn){ anc=null;
-      const place=()=>{ if(!alignNow) return; const hb=Math.max(...['#jrHead','#timeBar'].map(q=>{const e=document.querySelector(q);return e&&getComputedStyle(e).display!=='none'?e.getBoundingClientRect().bottom:0})); const dy=ns.getBoundingClientRect().top-(hb+10); if(Math.abs(dy)<=1) return;
-        let sc=ns.parentElement; while(sc&&sc!==document.body&&!(sc.scrollHeight>sc.clientHeight+2&&/(auto|scroll)/.test(getComputedStyle(sc).overflowY))) sc=sc.parentElement; // vrai conteneur qui défile (main, liste ou page)
-        if(sc&&sc!==document.body) sc.scrollBy(0,dy); else window.scrollBy(0,dy) };
-      place(); requestAnimationFrame(place); setTimeout(place,120); setTimeout(place,450) } } // reste actif pendant le chargement ; arrêté dès que tu fais défiler
+  if(alignNow&&box.querySelector(':scope > .now-sep')){ anc=null; alignToNow() } // reste actif pendant le chargement ; arrêté dès que tu fais défiler
   if(anc){ const el=box.querySelector(`:scope > .jr[data-k="${CSS.escape(anc)}"]`); if(el){ const dy=el.getBoundingClientRect().top-ancTop; if(Math.abs(dy)>0.5) document.querySelector('main')?.scrollBy(0,dy) } }
   curList=list;
   requestAnimationFrame(()=>{
@@ -1103,7 +1097,14 @@ function renderJourneyList(){
   });
   bindJourneys(box,null,false);
 }
-let alignNow=false; ['touchstart','wheel'].forEach(ev=>document.addEventListener(ev,e=>{ if(e.target.closest&&e.target.closest('main')) alignNow=false },{passive:true}));
+let alignNow=false;
+// place la bande « Maintenant » juste sous le bandeau de la date (réessaie pendant que la page bouge : animation, bandeau qui se fixe)
+function alignToNow(){ const place=()=>{ if(!alignNow) return; const ns=document.querySelector('#journeys > .now-sep'); if(!ns) return;
+    const hb=Math.max(...['#jrHead','#timeBar'].map(q=>{const e=document.querySelector(q);return e&&getComputedStyle(e).display!=='none'?e.getBoundingClientRect().bottom:0}));
+    const dy=ns.getBoundingClientRect().top-(hb+10); if(Math.abs(dy)<=1) return;
+    let sc=ns.parentElement; while(sc&&sc!==document.body&&!(sc.scrollHeight>sc.clientHeight+2&&/(auto|scroll)/.test(getComputedStyle(sc).overflowY))) sc=sc.parentElement;
+    if(sc&&sc!==document.body) sc.scrollBy(0,dy); else window.scrollBy(0,dy) };
+  place(); requestAnimationFrame(place); [120,300,500,800,1300].forEach(t=>setTimeout(place,t)) } ['touchstart','wheel'].forEach(ev=>document.addEventListener(ev,e=>{ if(e.target.closest&&e.target.closest('main')) alignNow=false },{passive:true}));
 let curList=[], moreObs=null, moreBusy=false, appending=false, pastFloor=null, pastBusy=false, pastReserve=[], pastCur=null, nextCur=null, listCur=null;
  
 let insist=0, insStart=null, insT=null;
