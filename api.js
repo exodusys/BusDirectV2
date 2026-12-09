@@ -1032,6 +1032,12 @@ export async function warmLight(env, lat, lon) {
     const T = await tile(env, x, k).catch(() => null); if (T && x.fmt >= 8) await depFile(env, x, fkey(x, 'D', k)).catch(() => null); }))));
   [...new Set(I.map((x) => x.country))].forEach((cc) => realtime(env, cc).catch(() => {}));
 }
+// Moteur rapide : retélécharge l'horaire du jour de chaque source (après « Vider le cache »)
+export async function warmEngine(env, reset) {
+  if (reset) { rtMem.clear(); mem.infos.clear(); }
+  const I = await infos(env), now = Date.now();
+  await Promise.all(I.filter((x) => x.rt).map((x) => rtData(env, x, localYmd(x.tz, now)).catch(() => null)));
+}
 export async function warm(env) {
   const I = await infos(env);
   await Promise.all([...new Set(I.map((x) => x.country))].map((cc) => realtime(env, cc).catch(() => {})));
