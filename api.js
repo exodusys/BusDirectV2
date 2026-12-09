@@ -36,7 +36,7 @@ async function info(env, id) {
   const load = () => { let p = infoP.get(id); if (!p) { p = (async () => {
     const o = await env.BUCKET.get(`idx/${id}/meta.json`);
     let I = null;
-    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8, 9, 10, 11].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
     mem.infos.set(id, { at: Date.now(), I }); return I;
   })().finally(() => infoP.delete(id)); infoP.set(id, p); } return p; };
   if (c) { if (Date.now() - c.at > 30e3) load().catch(() => {}); return c.I; }
@@ -71,6 +71,7 @@ async function getJson(env, key, cache, max) {
 }
 const tile = (env, I, k) => (I.tileSet.has(k) ? getJson(env, fkey(I, 't', k), mem.tiles, 80) : null);
 async function trip(env, I, ti) {
+  { const E = engineTrip(ENG.get(I.id), ti); if (E) return E; } // moteur autonome : aucun fichier de courses
   const b = Math.floor(ti / I.bs), B = await getJson(env, fkey(I, 'b', b), mem.buckets, 60);
   return B ? { tr: B.t[ti - b * I.bs], B } : null;
 }
@@ -280,6 +281,7 @@ async function legShape(env, I, tr, r, B, i0, i1) {
 // Tracé d'une étape déjà affichée (la carte le redemande si la liste a été calculée avant que les tracés soient prêts)
 async function legShapeEp(env, q) {
   const [id, ti] = String(q.get('trip') || '').split('|'), I = (await infos(env)).find((x) => x.id === id); if (!I) return json({});
+  await engineLoad(env, Date.now());
   const { tr, B } = await trip(env, I, +ti), st = tr[4], r = B.r[tr[1]] || ['', '', 3];
   const near = (la, lo, from) => { let bi = -1, bd = Infinity; for (let j = from; j < st.length; j++) { const s = B.s[st[j][0]]; if (!s) continue; const d = (s[2] - la) ** 2 + (s[3] - lo) ** 2; if (d < bd) { bd = d; bi = j; } } return bi; };
   const i0 = near(+q.get('alat'), +q.get('alon'), 0), i1 = near(+q.get('blat'), +q.get('blon'), Math.max(0, i0 + 1)); if (i0 < 0 || i1 <= i0) return json({});
@@ -330,6 +332,7 @@ async function nearStops(env, p, radiusM, max = 20) {
   const out = [];
   for (const I of await infos(env)) {
     if (!inBox(I, p, 0.05) || (ACTIVE && !ACTIVE.has(I.id))) continue;
+    const E = ENG.get(I.id); if (E && E.X) { for (const x of engineNear(E, p, radiusM)) out.push({ I, g: x.g, k: x.s[5], s: x.s, d: x.d }); continue; } // arrêts lus dans le moteur
     for (const k of tilesAround(I, p, radiusM)) {
       const T = await tile(env, I, k); if (!T) continue;
       for (const [g, s] of Object.entries(T.s)) { const d = km(p, { lat: s[2], lon: s[3] }) * 1000; if (d <= radiusM) out.push({ I, g: +g, k, s, d }); }
@@ -343,7 +346,7 @@ async function parsePlace(env, s) {
   const [id, g, k] = String(s || '').split('|');
   if (k == null) return null;
   const I = await info(env, id); if (!I) return null;
-  const T = await tile(env, I, k), st = T?.s[g]; if (!st) return null;
+  const E = ENG.get(I.id), st = (E && E.X && E.X.s[+g]) || (await tile(env, I, k))?.s[g]; if (!st) return null;
   return { lat: st[2], lon: st[3], name: st[1], stopId: s, ref: { I, g: +g, k, s: st, d: 0 } };
 }
 // Arrêts à moins de 200 m, tous fichiers GTFS confondus (correspondances)
@@ -384,6 +387,7 @@ async function stopDeps(env, I, g, T, k) {
 }
 // Départs d'un arrêt entre t0 et t1 (dalle + passages de l'arrêt + calendrier de 3 jours)
 async function departures(env, ref, t0, t1, withLast = false) {
+  if (ENG.get(ref.I.id)) { const e = await engineDeps(env, ref, t0, t1, withLast).catch(() => null); if (e) return e; } // moteur autonome
   const { I, g, k } = ref, T = await tile(env, I, k), out = [];
   if (!T) return out;
   const a = await stopDeps(env, I, g, T, k); if (!a || !a.length) return out;
@@ -462,9 +466,11 @@ async function planOld(env, q, j) {
 }
 async function planAt(env, q) {
   const T0 = Date.now(); // durée maximale du calcul : on s'arrête toujours avec ce qui a été trouvé
+  const t0 = +new Date(q.get('pageCursor') || q.get('time') || Date.now());
+  // moteur autonome chargé d'abord : arrêts, courses et lignes viennent de ce seul fichier
+  await Promise.all((await infos(env)).filter((x) => x.rt && x.rt[localYmd(x.tz, t0)]).map((x) => rtData(env, x, localYmd(x.tz, t0)).catch(() => null)));
   const from = await parsePlace(env, q.get('fromPlace')), to = await parsePlace(env, q.get('toPlace'));
   if (!from || !to) return json({ error: 'lieu inconnu' }, 400);
-  const t0 = +new Date(q.get('pageCursor') || q.get('time') || Date.now());
   const n = Math.min(+q.get('numItineraries') || 6, 12), win = Math.min(+q.get('searchWindow') || 5400, 7200) * 1000;
   const preMax = +q.get('maxPreTransitTime') || 900, postMax = q.get('maxPostTransitTime') != null ? +q.get('maxPostTransitTime') : 900;
   const strip = ({ ref, ...p }) => p;
@@ -477,7 +483,7 @@ async function planAt(env, q) {
   if (q.get('transitModes') === '' || directM < 50) return json(res);
 
   { const all = await infos(env), tz = all[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t0), d1 = addDays(d0, 1);
-    const ok = await Promise.all(all.map(async (x) => (await dayBits(env, x, d0).catch(() => null)) || (await dayBits(env, x, d1).catch(() => null))));
+    const ok = await Promise.all(all.map(async (x) => (x.rt && (x.rt[d0] || x.rt[d1])) || (await dayBits(env, x, d0).catch(() => null)) || (await dayBits(env, x, d1).catch(() => null))));
     ACTIVE = new Set(all.filter((x, i) => ok[i]).map((x) => x.id)); if (!ACTIVE.size) ACTIVE = null; }
   if (from.ref && ACTIVE && !ACTIVE.has(from.ref.I.id)) delete from.ref; // arrêt d'un horaire inactif : on prend l'arrêt équivalent de l'horaire actif
   if (to.ref && ACTIVE && !ACTIVE.has(to.ref.I.id)) delete to.ref;
@@ -700,7 +706,7 @@ const rtMem = new Map();
 // Horaire compact v2 (entiers variables + différences) → tableaux du moteur
 function rtDecode(u) {
   let q = 0; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
-  const ver = get(); if (ver !== 2 && ver !== 3) return null;
+  const ver = get(); if (ver < 2 || ver > 4) return null;
   const nS = get(), R = get(), nTr = get(), nT2 = get();
   const rSO = new Int32Array(R + 1), rTO = new Int32Array(R + 1), rHO = new Int32Array(R + 1);
   for (let r = 0; r < R; r++) { const n = get(), m = get(); rSO[r + 1] = rSO[r] + n; rTO[r + 1] = rTO[r] + m; rHO[r + 1] = rHO[r] + n * m * 2; }
@@ -718,21 +724,58 @@ function rtDecode(u) {
   const srO = new Int32Array(nS + 1); for (let i = 0; i < nRS; i++) srO[rStops[i] + 1]++; for (let i = 0; i < nS; i++) srO[i + 1] += srO[i];
   const srR = new Int32Array(nRS), srP = new Int32Array(nRS), fill = srO.slice(0, nS);
   for (let r = 0; r < R; r++) for (let i = rSO[r]; i < rSO[r + 1]; i++) { const o = fill[rStops[i]]++; srR[o] = r; srP[o] = i - rSO[r]; }
-  let days = null;
-  if (ver === 3) { days = new Map(); const nd = get();
+  let days = null, X = null;
+  if (ver >= 3) { days = new Map(); const nd = get();
     for (let k = 0; k < nd; k++) { const y = get(), c = get(), on = new Uint8Array((nTr + 7) >> 3); let p = 0; for (let i = 0; i < c; i++) { p += get(); on[p >> 3] |= 1 << (p & 7); } days.set(y, on); } }
-  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec, days };
+  if (ver >= 4) { const L = get(); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L; } // affichage : arrêts, lignes, directions, courses
+  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec, days, X };
 }
 async function rtData(env, I, ymd) {
-  const D0 = await rtData0(env, I, ymd); if (!D0) return null;
+  const D0 = await rtData0(env, I, ymd); if (!D0) return null; if (D0.X) ENG.set(I.id, D0);
   if (!D0.days) return D0;
   const on = D0.days.get(ymd); return on ? { ...D0, on } : null; // fichier par bloc : courses qui roulent ce jour-là
+}
+// Moteur autonome (format 12) : arrêts, courses et lignes lus dans le fichier du moteur, sans autre fichier d'horaire
+const ENG = new Map(); // source → horaire décodé avec affichage
+function engineTrip(D, ti) {
+  if (!D || !D.X) return null;
+  if (!D.giOf) { D.giOf = new Map(); for (let i = 0; i < D.nTr; i++) if (!D.giOf.has(D.tTi[i]) || !D.tSh[i]) D.giOf.set(D.tTi[i], i); }
+  const gi = D.giOf.get(ti); if (gi == null) return null;
+  let lo = 0, hi = D.R - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (D.rTO[m] <= gi) lo = m; else hi = m - 1; }
+  const r = lo, j = gi - D.rTO[r], so = D.rSO[r], n = D.rSO[r + 1] - so, ho = D.rHO[r], sh = D.tSh[gi], st = [];
+  for (let p = 0; p < n; p++) st.push([D.rStops[so + p], D.tm[ho + (j * n + p) * 2] + sh, D.tm[ho + (j * n + p) * 2 + 1] + sh, 0]);
+  const x = D.X.t[gi]; return { tr: [x[0], x[1], 0, x[2], st, x[3]], B: { s: D.X.s, r: D.X.r, h: D.X.h } };
+}
+function engineNear(D, p, radiusM) {
+  const S = D.X.s; if (!D.grid) { D.grid = new Map(); S.forEach((s, g) => { const k = Math.floor(s[2] * 100) + '_' + Math.floor(s[3] * 100); (D.grid.get(k) || D.grid.set(k, []).get(k)).push(g); }); }
+  const out = [], dLa = Math.ceil(radiusM / 1110) + 1, dLo = Math.ceil(radiusM / (1110 * Math.cos(p.lat * Math.PI / 180))) + 1, a0 = Math.floor(p.lat * 100), b0 = Math.floor(p.lon * 100);
+  for (let a = a0 - dLa; a <= a0 + dLa; a++) for (let b = b0 - dLo; b <= b0 + dLo; b++) for (const g of D.grid.get(a + '_' + b) || []) { const s = S[g], d = km(p, { lat: s[2], lon: s[3] }) * 1000; if (d <= radiusM) out.push({ g, s, d }); }
+  return out;
+}
+// charge le moteur du jour pour toutes les sources (arrêts, courses, départs viennent de ce fichier)
+async function engineLoad(env, t) { await Promise.all((await infos(env)).filter((x) => x.rt && x.rt[localYmd(x.tz, t)]).map((x) => rtData(env, x, localYmd(x.tz, t)).catch(() => null))); }
+// Départs d'un arrêt calculés depuis le moteur (lignes qui passent à l'arrêt + courses qui roulent ce jour-là)
+async function engineDeps(env, ref, t0, t1, withLast) {
+  const { I, g } = ref, y = localYmd(I.tz, t0), out = [], seen = new Set();
+  const days = [y, ...(t1 > dayBase(I.tz, addDays(y, 1)) ? [addDays(y, 1)] : [])];
+  for (const ymd of days) {
+    const D = await rtData(env, I, ymd); if (!D || !D.X) return null; // pas couvert : ancien calcul
+    const base = dayBase(I.tz, ymd), lo = (t0 - base) / 1000, hi = (t1 - base) / 1000, ON = D.on || null;
+    for (let o = D.srO[g]; o < D.srO[g + 1]; o++) {
+      const r = D.srR[o], p = D.srP[o], so = D.rSO[r], n = D.rSO[r + 1] - so, last = p === n - 1, ho = D.rHO[r];
+      if (last && !withLast) continue;
+      for (let j = 0, m = D.rTO[r + 1] - D.rTO[r]; j < m; j++) { const gi = D.rTO[r] + j; if (ON && !(ON[gi >> 3] & (1 << (gi & 7)))) continue;
+        const t = D.tm[ho + (j * n + p) * 2 + (last ? 0 : 1)]; if (t < lo || t > hi) continue;
+        const sh = D.tSh[gi], ti = D.tTi[gi], dy = sh ? addDays(ymd, -1) : ymd, kk = ti + '@' + dy; if (seen.has(kk)) continue; seen.add(kk);
+        const x = D.X.t[gi]; out.push({ ms: base + t * 1000, e: [t + sh, ti, p, 0, x[1], x[2], last ? 1 : 0], ymd: dy, T: { r: D.X.r, h: D.X.h, s: D.X.s } }); } }
+  }
+  return out.sort((a, b) => a.ms - b.ms);
 }
 async function rtData0(env, I, ymd) {
   const h = I.rt && I.rt[ymd]; if (!h) return null;
   const key = `idx/${I.id}/o/${h}.json`; let p = rtMem.get(key);
   if (!p) { p = (async () => { const o = await env.BUCKET.get(key); if (!o) return null; const u = await bytesOf(o);
-      if (I.rtv === 2) return rtDecode(u);
+      if (I.rtv === 2) { const D = rtDecode(u); if (D && D.X) ENG.set(I.id, D); return D; }
       const a = new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2);
       const np = a[0], sec = (i) => a.subarray(a[1 + i], i + 1 < np ? a[2 + i] : a.length);
       const c = sec(0); return { nS: c[0], R: c[1], nTr: c[2], rSO: sec(1), rStops: sec(2), rTO: sec(3), tTi: sec(4), tSh: sec(5), rHO: sec(6), tm: sec(7), srO: sec(8), srR: sec(9), srP: sec(10), trO: sec(11), trTo: sec(12), trSec: sec(13) }; })();
@@ -938,6 +981,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
 
 async function stoptimes(env, q) {
   const t0 = +new Date(q.get('time') || Date.now()), n = Math.min(+q.get('n') || 20, 100);
+  await engineLoad(env, t0);
   let refs = [];
   if (q.get('stopId')) { const p = await parsePlace(env, q.get('stopId')); if (p?.ref) refs = [p.ref]; }
   else if (q.get('center')) { const [la, lo] = q.get('center').split(',').map(Number); refs = await nearStops(env, { lat: la, lon: lo }, +q.get('radius') || 100, 10); }
@@ -957,6 +1001,7 @@ async function stoptimes(env, q) {
 async function tripEp(env, q) {
   const [id, ti, ymd] = String(q.get('tripId') || '').split('|');
   const I = await info(env, id); if (!I || ti == null) return json({ error: 'course inconnue' }, 404);
+  if (I.rt && I.rt[+ymd]) await rtData(env, I, +ymd).catch(() => null);
   const t = await trip(env, I, +ti); if (!t?.tr) return json({ error: 'course inconnue' }, 404);
   const leg = await transitLeg(env, I, +ti, +ymd, 0, t.tr[4].length - 1);
   return json({ duration: leg.duration, startTime: leg.startTime, endTime: leg.endTime, transfers: 0, legs: [leg] });
@@ -968,7 +1013,10 @@ async function mapTrips(env, q) {
   const la0 = Math.min(a[0], b[0]), la1 = Math.max(a[0], b[0]), lo0 = Math.min(a[1], b[1]), lo1 = Math.max(a[1], b[1]);
   const now = +new Date(q.get('startTime') || Date.now()), t1 = +new Date(q.get('endTime') || now + 60e3);
   const out = [], seen = new Set();
+  await engineLoad(env, Date.now());
   for (const I of await infos(env)) {
+    const E = ENG.get(I.id); if (E && E.X) { const c = { lat: (la0 + la1) / 2, lon: (lo0 + lo1) / 2 }, rad = km(c, { lat: la1, lon: lo1 }) * 1000; if (rad > 15000) continue;
+      for (const x of engineNear(E, c, rad)) { const s = x.s; if (s[2] >= la0 && s[2] <= la1 && s[3] >= lo0 && s[3] <= lo1 && out.length < 800) out.push({ name: s[1], stopId: sid(I, x.g, s[5]), lat: s[2], lon: s[3], track: s[4] || undefined }); } continue; } // arrêts de la carte lus dans le moteur
     const g = I.grid || 10, keys = [];
     for (let x = Math.floor(la0 * g); x <= Math.floor(la1 * g); x++) for (let y = Math.floor(lo0 * g); y <= Math.floor(lo1 * g); y++) { const k = x + '_' + y; if (I.tileSet.has(k)) keys.push(k); }
     const cands = [];
