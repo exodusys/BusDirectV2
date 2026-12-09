@@ -1090,10 +1090,9 @@ export async function usedIndex(env) {
 }
 // Préchargement léger à l'ouverture de l'app : index des sources, zones d'arrêts et départs autour de la dernière position,
 // et temps réel en arrière-plan → la première recherche n'attend presque plus le réseau
-export async function warmLight(env, lat, lon) {
-  const I = await infos(env); const p = { lat: +lat, lon: +lon };
-  if (Number.isFinite(p.lat) && Number.isFinite(p.lon)) await Promise.all(I.filter((x) => inBox(x, p, 0.05)).map((x) => Promise.all(tilesAround(x, p, 800).map(async (k) => {
-    const T = await tile(env, x, k).catch(() => null); if (T && x.fmt >= 8) await depFile(env, x, fkey(x, 'D', k)).catch(() => null); }))));
+export async function warmLight(env, lat, lon) { // préchargement à l'ouverture : seulement le moteur du jour et le temps réel (plus de fichiers d'arrêts/départs par zone)
+  const I = await infos(env);
+  await engineLoad(env, Date.now());
   [...new Set(I.map((x) => x.country))].forEach((cc) => realtime(env, cc).catch(() => {}));
 }
 // Moteur rapide : retélécharge l'horaire du jour de chaque source (après « Vider le cache »)
