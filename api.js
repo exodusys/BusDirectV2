@@ -466,7 +466,23 @@ async function planOld(env, q, j) {
   if (all.length && !covered) j.noData = { date: day, months: [...new Set(all.flatMap((x) => x.months || []))].sort() };
   return json(j);
 }
+// Rayon automatique : on part de 500 m au départ comme à l'arrivée (+500 m à chaque essai) autour du départ et de l'arrivée (le trajet le plus rapide, marche comprise, l'emporte),
+// puis on agrandit tant qu'aucun trajet n'est trouvé
 async function planAt(env, q) {
+  if (q.get('nearR')) return planAt1(env, q);
+  // départ et arrivée agrandis chacun de leur côté : +500 m tant qu'aucun arrêt n'est trouvé (max 3 km)
+  let Ro = 500, Rd = 500, r = null;
+  for (let k = 0; k < 11; k++) {
+    const q2 = new URLSearchParams(q); q2.set('nearR', String(Ro)); q2.set('nearRD', String(Rd)); r = await planAt1(env, q2);
+    const j = await r.clone().json().catch(() => null);
+    if (!j || j.error || (j.itineraries || []).length || !j.debug) return r;
+    const moreO = !j.debug.origins && Ro < 3000, moreD = !j.debug.dests && Rd < 3000;
+    if (!moreO && !moreD) return r;
+    if (moreO) Ro += 500; if (moreD) Rd += 500;
+  }
+  return r;
+}
+async function planAt1(env, q) {
   const T0 = Date.now(); // durée maximale du calcul : on s'arrête toujours avec ce qui a été trouvé
   const t0 = +new Date(q.get('pageCursor') || q.get('time') || Date.now());
   // moteur autonome chargé d'abord : arrêts, courses et lignes viennent de ce seul fichier
@@ -489,14 +505,14 @@ async function planAt(env, q) {
     ACTIVE = new Set(all.filter((x, i) => ok[i]).map((x) => x.id)); if (!ACTIVE.size) ACTIVE = null; }
   if (from.ref && ACTIVE && !ACTIVE.has(from.ref.I.id)) delete from.ref; // arrêt d'un horaire inactif : on prend l'arrêt équivalent de l'horaire actif
   if (to.ref && ACTIVE && !ACTIVE.has(to.ref.I.id)) delete to.ref;
-  const NR = [250, 500, 750, 1000].includes(+q.get('nearR')) ? +q.get('nearR') : 500; // rayon des arrêts proches (Paramètres)
-  const radius = (p, maxS) => (p.ref ? 250 : NR);
+  const NR = Math.min(3000, Math.max(100, +q.get('nearR') || 500)); // rayon des arrêts proches (choisi automatiquement)
+  const radius = (p, maxS) => NR;
   let origins = await nearStops(env, from, radius(from, preMax), 40); // 40 quais : un gros arrêt (beaucoup de quais) ne cache plus les arrêts voisins
   // depuis une position : tous les arrêts dans le rayon choisi (Paramètres) ; l'app garde ensuite, pour une même ligne et direction, seulement l'arrêt le plus proche
   if (!from.ref) origins = origins.filter((o, i) => i === 0 || o.d <= NR);
   if (from.ref && !origins.some((o) => refKey(o) === refKey(from.ref))) origins.unshift(from.ref);
   const dests = new Map();
-  for (const d of await nearStops(env, to, postMax === 0 ? 30 : radius(to, postMax), 20)) dests.set(refKey(d), d);
+  for (const d of await nearStops(env, to, postMax === 0 ? 30 : Math.min(3000, Math.max(100, +q.get('nearRD') || NR)), 30)) // arrêts d'arrivée : même rayon que le départ (Paramètres « Distance des arrêts proches »), le trajet le plus rapide l'emporte dests.set(refKey(d), d);
   if (to.ref) dests.set(refKey(to.ref), to.ref);
   const dbg = res.debug = { origins: origins.length, dests: dests.size, oF: [...new Set(origins.map((o) => o.I.id))].join(','), dF: [...new Set([...dests.values()].map((d) => d.I.id))].join(',') }; // diagnostic affiché si aucun trajet
   if (!origins.length || !dests.size) return json(res);
@@ -844,8 +860,18 @@ function rtRaptor(D, starts, targets, t0s, K = 7) {
     return null; }
   return { chain, dest: bg, arr: bt, origin: s };
 }
+// Plusieurs horaires (fichiers GTFS) peuvent couvrir le même endroit : avant, seul celui de l'arrêt le plus proche était utilisé,
+// et les lignes des autres (ex. le 8 aux Quibières) disparaissaient selon la position GPS. On calcule avec chacun puis on fusionne.
 async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
-  const I = origins[0]?.I; if (!I || !I.rt) return null;
+  const feeds = [...new Set(origins.map((o) => o.I))].filter((I) => I && I.rt);
+  const res = await Promise.all(feeds.map((I) => fastPlan1(env, I, from, to, origins, dests, t0, win, n, dbg).catch(() => null)));
+  const all = res.flat().filter(Boolean), seen = new Set(), out = [];
+  for (const it of all.sort((a, b) => new Date(a.startTime) - new Date(b.startTime))) {
+    const f = it.legs.find((l) => l.mode !== 'WALK'), k = (f?.routeShortName || f?.route || '') + '|' + (f?.scheduledStartTime || f?.startTime) + '|' + it.endTime;
+    if (!seen.has(k)) { seen.add(k); out.push(it); } }
+  return out.length ? out : null;
+}
+async function fastPlan1(env, I, from, to, origins, dests, t0, win, n, dbg) {
   const ymd = localYmd(I.tz, t0), D = await rtData(env, I, ymd); if (!D) return null;
   const base = dayBase(I.tz, ymd), starts = [], targets = [];
   for (const o of origins) if (o.I === I) starts.push([o.g, o.d ? walkSec(o.d) : 0]);
