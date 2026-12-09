@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-10-now120'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-10-now121'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -1186,7 +1186,8 @@ function followTimeBar(){
   const tb=$('#timeBar'); if(!tb||tb.style.display==='none') return;
   const limit=tb.getBoundingClientRect().bottom+4;
   // bande « Maintenant » visible (pas d'heure choisie) : le bandeau affiche l'heure actuelle, pas celle du premier parcours
-  { const ns=document.querySelector('#journeys > .now-sep'); if(!planTime&&ns&&ns.getBoundingClientRect().bottom>=limit-8){ const inp=$('#planTime'), v=toLocalInput(new Date()); if(inp.value!==v) inp.value=v; inp.classList.remove('past','future','custom'); return } }
+  { const ns=document.querySelector('#journeys > .now-sep'), v0=[...document.querySelectorAll('#journeys > .jr')].find(c=>c.getBoundingClientRect().bottom>limit);
+    if(!planTime&&ns&&ns.getBoundingClientRect().bottom>=limit-8&&!(v0&&(v0.compareDocumentPosition(ns)&Node.DOCUMENT_POSITION_FOLLOWING))){ // un parcours passé visible au-dessus de « Maintenant » : on suit ce parcours (heure en rouge) const inp=$('#planTime'), v=toLocalInput(new Date()); if(inp.value!==v) inp.value=v; inp.classList.remove('past','future','custom'); return } }
   const cards=[...document.querySelectorAll('#journeys > .jr')]; const vis=cards.find(c=>c.getBoundingClientRect().bottom>limit);
   if(!vis) return; const it=curList[+vis.dataset.i]; if(!it) return; const f=firstTransit(it); if(!f) return;
   const inp=$('#planTime'), v=toLocalInput(new Date(f.startTime)); if(inp.value!==v) inp.value=v;
