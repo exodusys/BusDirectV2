@@ -287,6 +287,7 @@ const H = {
         if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
         const b = await req.json().catch(() => ({})), cur = await getSettings(env), was = (cur.rtDays || 7) + ':' + (cur.rtBlock || 1);
         if (b.updateHours != null) { const h = +b.updateHours; if (!(h >= 0 && h <= 24 * 90)) return json({ error: 'fréquence invalide' }, 400); cur.updateHours = h; }
+        if (b.rtSpread != null) { const x = +b.rtSpread; if (!(x >= 1 && x <= 14)) return json({ error: 'étalement invalide' }, 400); cur.rtSpread = Math.round(x); }
         if (b.rtBlock != null) { const x = +b.rtBlock; if (!(x >= 1 && x <= 100)) return json({ error: 'fréquence du moteur invalide' }, 400); cur.rtBlock = Math.round(x); }
         if (b.rtDays != null) { const x = +b.rtDays; if (!(x >= 1 && x <= 100)) return json({ error: 'nombre de jours invalide' }, 400); cur.rtDays = Math.round(x); }
         await env.CFG.put('settings', JSON.stringify(cur));

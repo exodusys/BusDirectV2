@@ -424,16 +424,19 @@ async function buildIndexInner(B, f, progress) {
       for (const [y] of blk) RT[y] = h; console.log(`${f.id} : moteur rapide ${ymd} (${blk.length} j) — ${R} parcours, ${nTr} courses, ${(raw.length / 1e6).toFixed(1)} Mo`);
     }
   }
-  // Passage au nouveau fichier du moteur le lendemain : aujourd'hui (et hier) les téléphones gardent le fichier déjà téléchargé,
-  // seulement si les courses sont numérotées pareil (mêmes fichiers de courses) → aucun téléchargement en cours de journée.
-  if (oldMeta && oldMeta.rt && oldMeta.rtv === 2 && oldMeta.fmt === 12 && Object.keys(RT).length && JSON.stringify(oldMeta.h?.b || null) === JSON.stringify(HX.b || null)) {
-    const today = ymdNum(new Date()), yest = ymdNum(new Date(Date.now() - 864e5));
-    for (const y of [yest, today]) { const oh = oldMeta.rt[y], ok = oh && `idx/${f.id}/o/${oh}.json`;
-      if (oh && oh !== RT[y] && have.has(ok)) { RT[y] = oh; used.add(ok); console.log(`${f.id} : moteur ${y} — ancien fichier gardé jusqu'à demain`); } }
+  // Déploiement étalé (Réglages : sur 1 à 7 jours) : l'ancien fichier du moteur reste valable pour les jours qu'il couvre ;
+  // chaque téléphone passe au nouveau à une heure tirée au hasard dans la période (même après un horaire modifié : le fichier est autonome).
+  const RTS = Math.max(1, Math.min(14, +f.rtSpread || 1)), rtPrev = {}; let rtAt = Date.now();
+  if (oldMeta && oldMeta.fmt === 12 && oldMeta.rt) {
+    let same = true; for (const y of Object.keys(RT)) if (oldMeta.rt[y] !== RT[y]) { same = false; break; }
+    if (same && oldMeta.rtAt) rtAt = oldMeta.rtAt;
+    if (!same) for (const [y, h] of Object.entries(RT)) { const oh = oldMeta.rt[y], ok = oh && `idx/${f.id}/o/${oh}.json`;
+      if (oh && oh !== h && have.has(ok) && RTS > 0) { rtPrev[y] = oh; used.add(ok); } }
+    if (same && oldMeta.rtPrev) for (const [y, oh] of Object.entries(oldMeta.rtPrev)) { const ok = `idx/${f.id}/o/${oh}.json`; if (RT[y] && have.has(ok) && Date.now() - rtAt < RTS * 864e5) { rtPrev[y] = oh; used.add(ok); } }
   }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 12, rtv: 2, rtd: Math.max(1, Math.min(100, +f.rtDays || 7)), rtb: Math.max(1, Math.min(100, +f.rtBlock || 1)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 12, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: Math.max(1, Math.min(100, +f.rtDays || 7)), rtb: Math.max(1, Math.min(100, +f.rtBlock || 1)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');

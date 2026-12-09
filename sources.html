@@ -108,6 +108,8 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <button id="iPurge" title="Supprimer les index, copies temps réel et fichiers orphelins de R2" style="border-color:#ef4444;color:#ef4444">🗑️ Nettoyer</button>
       <label class="meta" style="display:flex;align-items:center;gap:6px" title="Le serveur prépare un seul fichier d’horaires pour toute la période ; les téléphones le téléchargent une fois, à partir du lendemain de sa préparation.">⚡ Moteur rapide
         <select id="iRtd"><option value="1">chaque jour</option><option value="3">chaque 3 jours</option><option value="7">chaque semaine</option><option value="30">chaque mois</option><option value="90">chaque 3 mois</option><option value="0">manuel (jamais auto)</option></select></label>
+      <label class="meta" style="display:flex;align-items:center;gap:6px" title="Les téléphones téléchargent le nouveau fichier du moteur à une heure tirée au hasard dans cette période, en arrière-plan.">📶 Étaler le téléchargement sur
+        <select id="iRts"><option value="1">1 jour</option><option value="2">2 jours</option><option value="3">3 jours</option><option value="7">7 jours</option></select></label>
       <div class="meta" id="iRtdDates" style="flex-basis:100%;font-size:12.5px;line-height:1.45"></div>
       <div class="meta" id="iRtdHelp" style="flex-basis:100%;font-size:12px;line-height:1.45;opacity:.85"></div>
       <input id="iq" placeholder="Filtrer les sources installées…" style="flex:1;min-width:120px">
@@ -1263,7 +1265,7 @@ async function rtdDates(){ const el=$('iRtdDates'); if(!el) return;
     const last=Math.max(...ats), next=H?Math.min(...ats)+H*3600e3:null;
     el.innerHTML='🕒 Dernière mise à jour : <b>'+fmt(last)+'</b><br>⏭️ Prochaine : <b>'+(run?'en cours…':H?(next<=Date.now()?'au prochain passage (dans l’heure)':fmt(next)):'manuelle (« Tout mettre à jour »)')+'</b>';
   }catch(e){ el.textContent='' } }
-async function loadFreq(){try{const j=await (await fetch(LS('wurl')+'/settings',{cache:'no-store'})).json();if(j.rtBlock!=null){$('iRtd').value=String(+j.updateHours===0?0:(+j.rtBlock>1?[3,7,30,90].reduce((a,b)=>Math.abs(b-(+j.rtBlock-5))<Math.abs(a-(+j.rtBlock-5))?b:a):1));rtdHelp()}}catch(e){} rtdDates()}
+async function loadFreq(){try{const j=await (await fetch(LS('wurl')+'/settings',{cache:'no-store'})).json();if(j.rtSpread!=null)$('iRts').value=String(j.rtSpread);if(j.rtBlock!=null){$('iRtd').value=String(+j.updateHours===0?0:(+j.rtBlock>1?[3,7,30,90].reduce((a,b)=>Math.abs(b-(+j.rtBlock-5-(+j.rtSpread||1)))<Math.abs(a-(+j.rtBlock-5-(+j.rtSpread||1)))?b:a):1));rtdHelp()}}catch(e){} rtdDates()}
 function rtdHelp(){ const v=+$('iRtd').value, el=$('iRtdHelp'); if(!el) return;
   const per={1:'1 jour',3:'3 jours',7:'1 semaine',30:'1 mois',90:'3 mois'}[v];
   el.innerHTML=v===0
@@ -1274,10 +1276,14 @@ function rtdHelp(){ const v=+$('iRtd').value, el=$('iRtdHelp'); if(!el) return;
            :'2. À chaque vérification, il prépare <b>un seul fichier pour '+per+' + 3 jours de marge</b> (chaque course n’y est qu’une fois).<br>'+
             '3. Le jour de la préparation, les téléphones <b>gardent leur fichier</b>. <b>Le lendemain</b>, ils téléchargent le nouveau, <b>une seule fois pour toute la période</b>.<br>'+
             '4. Entre-temps : aucun téléchargement du moteur, calcul immédiat chaque matin.')+
-     (v>=7?'<br>⚠️ Un nouvel horaire publié entre deux vérifications n’est pris qu’à la vérification suivante (ou avec « Tout mettre à jour »).':'')+(v===90?'<br>Fichier un peu plus gros (vacances, horaires d’été). Il ne dépasse jamais la fin de validité de l’horaire installé.':'') }
+     ('<br>📶 Déploiement : chaque téléphone télécharge le nouveau fichier en arrière-plan à une heure au hasard sur '+(+$('iRts').value||1)+' jour(s), même après un horaire modifié ; en attendant, il garde l’ancien.')+(v>=7?'<br>⚠️ Un nouvel horaire publié entre deux vérifications n’est pris qu’à la vérification suivante (ou avec « Tout mettre à jour »).':'')+(v===90?'<br>Fichier un peu plus gros (vacances, horaires d’été). Il ne dépasse jamais la fin de validité de l’horaire installé.':'') }
+$('iRts').onchange=async()=>{ const x=+$('iRts').value;
+  try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtSpread:x})});const j=await r.json().catch(()=>({}));
+    log(r.ok?'📶 Nouveau fichier du moteur : chaque téléphone le télécharge en arrière-plan à une heure tirée au hasard sur '+x+' jour'+(x>1?'s':'')+' (jamais à l’ouverture). Aussi après un horaire modifié.':'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)} rtdHelp(); try{ await $('iRtd').onchange() }catch{} };
+$('iRts').addEventListener('change',rtdHelp);
 $('iRtd').addEventListener('change',rtdHelp); rtdHelp();
 $('iRtd').onchange=async()=>{
-  const v=+$('iRtd').value, x=v||30, days=x>1?x+3:3, blk=x>1?days+2:1; // fichier = période + 3 jours de marge, vérification tous les x jours // « manuel » : moteur mensuel, mais aucune mise à jour automatique
+  const v=+$('iRtd').value, x=v||30, S=+($('iRts')?.value||1), days=x>1?x+3+S:3+S, blk=x>1?days+2:1; // période + 3 jours de marge + jours d'étalement // fichier = période + 3 jours de marge, vérification tous les x jours // « manuel » : moteur mensuel, mais aucune mise à jour automatique
   try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:days,rtBlock:blk,updateHours:v?v*24:0})});const j=await r.json().catch(()=>({}));
     log(r.ok?((j.requeued?'🔄 '+j.requeued+' source(s) remises à indexer tout de suite avec la nouvelle durée. ':'')+(v?'⚡ Moteur rapide : '+$('iRtd').selectedOptions[0].text+'. Chaque jour, le serveur vérifie les sources (une source inchangée n’est pas retéléchargée), prépare le fichier de la période suivante quand il le faut, et les téléphones le téléchargent une fois le lendemain.':'⚡ Moteur rapide : mise à jour manuelle. Utilise « Tout mettre à jour » ou « Mettre à jour » sur une source.')):'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)} rtdDates()
 };

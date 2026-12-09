@@ -69,7 +69,9 @@ async function getJson(env, key, cache, max) {
   } else while (cache.size > max * BIG) cache.delete(cache.keys().next().value);
   return v;
 }
-const tile = (env, I, k) => (I.tileSet.has(k) ? getJson(env, fkey(I, 't', k), mem.tiles, 80) : null);
+// Arrêts d'une zone : pris dans le moteur quand il est chargé (plus de fichier « arrêts par zone » à télécharger)
+const tile = (env, I, k) => { const E = ENG.get(I.id); if (E && E.X) { if (!E.byTile) { E.byTile = new Map(); E.X.s.forEach((s, g) => { let T = E.byTile.get(s[5]); if (!T) E.byTile.set(s[5], (T = { s: {}, r: E.X.r, h: E.X.h })); T.s[g] = s; }); } return E.byTile.get(k) || null; }
+  return I.tileSet.has(k) ? getJson(env, fkey(I, 't', k), mem.tiles, 80) : null; };
 async function trip(env, I, ti) {
   { const E = engineTrip(ENG.get(I.id), ti); if (E) return E; } // moteur autonome : aucun fichier de courses
   const b = Math.floor(ti / I.bs), B = await getJson(env, fkey(I, 'b', b), mem.buckets, 60);
@@ -388,7 +390,7 @@ async function stopDeps(env, I, g, T, k) {
 // Départs d'un arrêt entre t0 et t1 (dalle + passages de l'arrêt + calendrier de 3 jours)
 async function departures(env, ref, t0, t1, withLast = false) {
   if (ENG.get(ref.I.id)) { const e = await engineDeps(env, ref, t0, t1, withLast).catch(() => null); if (e) return e; } // moteur autonome
-  const { I, g, k } = ref, T = await tile(env, I, k), out = [];
+  const { I, g, k } = ref, T = I.tileSet.has(k) ? await getJson(env, fkey(I, 't', k), mem.tiles, 80) : null, out = []; // secours : vrai fichier de la zone
   if (!T) return out;
   const a = await stopDeps(env, I, g, T, k); if (!a || !a.length) return out;
   const n = a.length / 7, y = localYmd(I.tz, t0), b0 = dayBase(I.tz, y);
@@ -771,8 +773,25 @@ async function engineDeps(env, ref, t0, t1, withLast) {
   }
   return out.sort((a, b) => a.ms - b.ms);
 }
+// Déploiement étalé : chaque téléphone passe au nouveau fichier du moteur à son heure (tirée au hasard), téléchargé en arrière-plan
+const RTFETCH = new Set();
+function rtSlot(I, h) { // heure de passage de ce téléphone pour ce fichier
+  let dev = 'x'; try { dev = localStorage.getItem('bd_dev') || (localStorage.setItem('bd_dev', Math.random().toString(36).slice(2)), localStorage.getItem('bd_dev')); } catch {}
+  let x = 2166136261; for (const c of dev + h) x = Math.imul(x ^ c.charCodeAt(0), 16777619) >>> 0;
+  return (I.rtAt || 0) + (x / 4294967296) * (I.rts || 1) * 864e5;
+}
+async function rtPick(env, I, ymd) {
+  const nh = I.rt && I.rt[ymd], ph = I.rtPrev && I.rtPrev[ymd]; if (!ph || ph === nh || !env.has) return nh;
+  const kN = `idx/${I.id}/o/${nh}.json`, kP = `idx/${I.id}/o/${ph}.json`;
+  if (await env.has(kN)) return nh;            // nouveau déjà téléchargé
+  if (!(await env.has(kP))) return nh;         // pas d'ancien fichier (nouvel utilisateur, cache vidé) : le nouveau directement
+  const slot = rtSlot(I, nh);
+  if (!RTFETCH.has(kN) && typeof setTimeout !== 'undefined') { RTFETCH.add(kN); // jamais pendant le calcul ni à l'ouverture : à son heure, au plus tôt 1 à 3 min après
+    const wait = Math.max(slot - Date.now(), 60e3 + Math.random() * 120e3); if (wait < 2 ** 31) setTimeout(() => env.BUCKET.get(kN).catch(() => RTFETCH.delete(kN)), wait); }
+  return ph;                                   // en attendant : l'ancien fichier, déjà dans le téléphone
+}
 async function rtData0(env, I, ymd) {
-  const h = I.rt && I.rt[ymd]; if (!h) return null;
+  const h = await rtPick(env, I, ymd); if (!h) return null;
   const key = `idx/${I.id}/o/${h}.json`; let p = rtMem.get(key);
   if (!p) { p = (async () => { const o = await env.BUCKET.get(key); if (!o) return null; const u = await bytesOf(o);
       if (I.rtv === 2) { const D = rtDecode(u); if (D && D.X) ENG.set(I.id, D); return D; }
@@ -1078,13 +1097,14 @@ async function reverse(env, q) {
 export async function kindsOf(env) {
   const K = new Map();
   for (const I of await infos(env)) { if (I.h) for (const [k, m] of Object.entries(I.h)) for (const h of Object.values(m || {})) K.set(`idx/${I.id}/o/${h}.json`, k);
-    for (const h of Object.values(I.rt || {})) K.set(`idx/${I.id}/o/${h}.json`, 'moteur'); }
+    for (const h of [...Object.values(I.rt || {}), ...Object.values(I.rtPrev || {})]) K.set(`idx/${I.id}/o/${h}.json`, 'moteur'); }
   return K;
 }
 export async function usedIndex(env) {
   const ids = (await config(env)).filter((f) => f.kind === 'static').map((f) => f.id), used = new Set(), ok = new Set();
   for (const id of ids) { const I = await info(env, id).catch(() => null); if (!I || !I.h) continue; ok.add(id);
     for (const m of Object.values(I.h)) for (const h of Object.values(m || {})) used.add(`idx/${id}/o/${h}.json`);
+    for (const h of [...Object.values(I.rt || {}), ...Object.values(I.rtPrev || {})]) used.add(`idx/${id}/o/${h}.json`); // fichiers du moteur (nouveau et ancien pendant le déploiement)
     }
   return { ids: new Set(ids), ok, used };
 }
