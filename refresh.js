@@ -1,4 +1,4 @@
-export const INDEX_FMT = 10; // format de l'index (changer ce nombre provoque une réindexation)
+export const INDEX_FMT = 11; // format de l'index (changer ce nombre provoque une réindexation)
 // Logique de téléchargement / indexation, partagée par le Worker et par GitHub Actions.
 import { buildSearch, buildIndex } from './gtfs.js';
 import { withAuth } from './auth.js';
@@ -65,6 +65,8 @@ export async function refreshOne(env, f, force = false) {
   if (!/^erreur/.test(res.status || '') && (res.stops != null || !search || !(await env.BUCKET.head('idx/' + f.id + '/search.json')))) {
     try { search = await buildSearch(env.BUCKET, f); } catch (e) { console.log('Recherche ' + f.id + ' : ' + e.message); }
   }
+  // Le zip n'est plus utile une fois l'index et la recherche faits (retéléchargé à la prochaine mise à jour)
+  if (res.dropZip) { await env.BUCKET.delete(['gtfs/' + f.id + '.zip']).catch(() => {}); delete res.dropZip; }
   const m = JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}');
   await setStatus(env, f.id, { ...res, search, at: new Date().toISOString(), updated: m.updated || null, running: false, pct: 100, fmt: res.stops != null ? INDEX_FMT : st0?.fmt });
   return res;
@@ -78,14 +80,25 @@ const progressOf = (env, f) => async (pct, step, w) => {
     await env.CFG.put('status', JSON.stringify(st));
   });
 };
+// Horaires du moteur rapide bientôt épuisés (préparés jusqu'à J+7) : on refait l'index quand il reste moins de 2 jours
+// J+X choisi dans Réglages : marge de 1 jour (X ≤ 3) ou 2 jours → index refait environ tous les X − 1 (ou X − 2) jours
+async function rtStale(env, id) {
+  const cm = await env.BUCKET.get(`idx/${id}/meta.json`); if (!cm) return true;
+  const m = await cm.json().catch(() => ({})); if (m.fmt !== INDEX_FMT) return true;
+  const X = +(await getSettings(env)).rtDays || 7; if ((m.rtd || 7) !== X) return true; // nombre de jours modifié
+  const days = Object.keys(m.rt || {}).map(Number); if (!days.length) return false;
+  const d = new Date(Date.now() + (X <= 3 ? 1 : 2) * 864e5), lim = d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
+  return Math.max(...days) < lim;
+}
 async function refreshInner(env, f, force) {
+  f = { ...f, rtDays: +(await getSettings(env)).rtDays || 7 };
   const prog = progressOf(env, f);
   // Fichier importé à la main : déjà dans R2, on l'indexe seulement
   if (f.uploaded) {
     if (!(await env.BUCKET.head('gtfs/' + f.id + '.zip'))) return { id: f.id, status: 'erreur fichier importé introuvable dans R2' };
     const m = JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}');
     const cur = await env.BUCKET.get(`idx/${f.id}/meta.json`);
-    if (!force && m.indexed && cur && (await cur.json()).fmt === INDEX_FMT) return { id: f.id, status: 'inchangé' };
+    if (!force && m.indexed && cur && (await cur.json()).fmt === INDEX_FMT && !(await rtStale(env, f.id))) return { id: f.id, status: 'inchangé' };
     await prog(30, 'Indexation du fichier importé');
     const stats = await buildIndex(env.BUCKET, f, prog);
     await env.CFG.put('meta:' + f.id, JSON.stringify({ indexed: true, updated: m.updated || new Date().toISOString() }));
@@ -96,16 +109,21 @@ async function refreshInner(env, f, force) {
   const metaKey = 'meta:' + f.id;
   const meta = force ? {} : JSON.parse((await env.CFG.get(metaKey)) || '{}');
   const h = { 'User-Agent': 'BusDirect-GTFS-sync' };
-  if (meta.etag) h['If-None-Match'] = meta.etag;
-  if (meta.lastModified) h['If-Modified-Since'] = meta.lastModified;
+  // zip supprimé après indexation : si l'index doit être refait, on retélécharge le fichier complet
+  let needZip = false;
+  const stale = await rtStale(env, f.id);
+  if (meta.nozip) needZip = stale;
+  if (meta.etag && !needZip) h['If-None-Match'] = meta.etag;
+  if (meta.lastModified && !needZip) h['If-Modified-Since'] = meta.lastModified;
   const [fu, fh] = withAuth(f, f.url, h);
   const r = await fetch(fu, { headers: fh, redirect: 'follow' });
   if (r.status === 401 || r.status === 403) return { id: f.id, status: 'erreur ' + r.status + ' : clé API manquante ou refusée' };
   if (r.status === 304) {
     const m = await env.BUCKET.get(`idx/${f.id}/meta.json`);
-    if (m && (await m.json()).fmt === INDEX_FMT) return { id: f.id, status: 'inchangé' };
+    if (m && (await m.json()).fmt === INDEX_FMT && !stale) return { id: f.id, status: 'inchangé' };
   }
-  if (r.status === 304) { const stats = await buildIndex(env.BUCKET, f, prog); return { id: f.id, status: 'indexé', ...stats }; }
+  if (r.status === 304 && !meta.nozip) { const stats = await buildIndex(env.BUCKET, f, prog); return { id: f.id, status: 'indexé', ...stats }; }
+  if (r.status === 304) return { id: f.id, status: 'inchangé' };
   if (!r.ok) return { id: f.id, status: 'erreur ' + r.status };
   // R2 exige une longueur connue : flux de longueur fixe si le serveur la donne, sinon lecture complète
   const len = +r.headers.get('Content-Length') || 0, enc = r.headers.get('Content-Encoding');
@@ -132,7 +150,9 @@ async function refreshInner(env, f, force) {
   }));
   await prog(30, 'Fichier enregistré, indexation…');
   const stats = await buildIndex(env.BUCKET, f, prog);
-  return { id: f.id, status: 'mis à jour', ...stats };
+  // Le zip n'est plus utile une fois indexé (il sera retéléchargé à la prochaine mise à jour) : on libère la place dans R2
+  await env.CFG.put(metaKey, JSON.stringify({ etag: r.headers.get('ETag'), lastModified: r.headers.get('Last-Modified'), updated: new Date().toISOString(), nozip: true }));
+  return { id: f.id, status: 'mis à jour', dropZip: true, ...stats };
 }
 
 // Traitement par petits lots : quelques sources par exécution (limites de Cloudflare).
@@ -140,7 +160,7 @@ async function refreshInner(env, f, force) {
 // Taille du lot réglable avec la variable BATCH (wrangler.toml), 10 par défaut.
 const MAX_RUN_MS = 50e3;
 // Fréquence de mise à jour automatique choisie dans sources.html (heures ; 0 = jamais). Défaut : chaque jour.
-export async function getSettings(env) { return { updateHours: 24, ...JSON.parse((await env.CFG.get('settings')) || '{}') }; }
+export async function getSettings(env) { return { updateHours: 24, rtDays: 7, ...JSON.parse((await env.CFG.get('settings')) || '{}') }; }
 export async function runBatch(env, opt = {}) {
   const BATCH = opt.batch || +env.BATCH || 10, t0 = Date.now(), MAX_MS = opt.maxMs || MAX_RUN_MS;
   // Verrou : évite que deux exécutions traitent les mêmes sources en même temps

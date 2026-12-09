@@ -285,9 +285,9 @@ const H = {
       if (req.method === 'GET') return json(await getSettings(env), 200, { 'Cache-Control': 'no-store' });
       if (req.method === 'PUT') {
         if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
-        const b = await req.json().catch(() => ({})), h = +b.updateHours;
-        if (!(h >= 0 && h <= 24 * 90)) return json({ error: 'fréquence invalide' }, 400);
-        const cur = await getSettings(env); cur.updateHours = h;
+        const b = await req.json().catch(() => ({})), cur = await getSettings(env);
+        if (b.updateHours != null) { const h = +b.updateHours; if (!(h >= 0 && h <= 24 * 90)) return json({ error: 'fréquence invalide' }, 400); cur.updateHours = h; }
+        if (b.rtDays != null) { const x = +b.rtDays; if (!(x >= 1 && x <= 60)) return json({ error: 'nombre de jours invalide' }, 400); cur.rtDays = Math.round(x); }
         await env.CFG.put('settings', JSON.stringify(cur));
         return json({ ok: true, ...cur });
       }
