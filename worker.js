@@ -285,12 +285,15 @@ const H = {
       if (req.method === 'GET') return json(await getSettings(env), 200, { 'Cache-Control': 'no-store' });
       if (req.method === 'PUT') {
         if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
-        const b = await req.json().catch(() => ({})), cur = await getSettings(env);
+        const b = await req.json().catch(() => ({})), cur = await getSettings(env), was = (cur.rtDays || 7) + ':' + (cur.rtBlock || 1);
         if (b.updateHours != null) { const h = +b.updateHours; if (!(h >= 0 && h <= 24 * 90)) return json({ error: 'fréquence invalide' }, 400); cur.updateHours = h; }
         if (b.rtBlock != null) { const x = +b.rtBlock; if (!(x >= 1 && x <= 100)) return json({ error: 'fréquence du moteur invalide' }, 400); cur.rtBlock = Math.round(x); }
         if (b.rtDays != null) { const x = +b.rtDays; if (!(x >= 1 && x <= 100)) return json({ error: 'nombre de jours invalide' }, 400); cur.rtDays = Math.round(x); }
         await env.CFG.put('settings', JSON.stringify(cur));
-        return json({ ok: true, ...cur });
+        // moteur rapide modifié : toutes les sources sont refaites tout de suite (sans attendre la prochaine vérification)
+        let requeued = 0;
+        if ((cur.rtDays || 7) + ':' + (cur.rtBlock || 1) !== was) { const ids = (await getConfig(env)).filter((f) => f.kind === 'static').map((f) => f.id); if (ids.length) { await queue(env, ids); requeued = ids.length; try { kick(env, ctx); } catch {} } }
+        return json({ ok: true, requeued, ...cur });
       }
     }
     if (p === '/storage/purge-json' && req.method === 'POST') {

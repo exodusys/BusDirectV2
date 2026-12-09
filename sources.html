@@ -1268,7 +1268,7 @@ $('iRtd').addEventListener('change',rtdHelp); rtdHelp();
 $('iRtd').onchange=async()=>{
   const v=+$('iRtd').value, x=v||30, days=x>1?x+3:3, blk=x>1?days+2:1; // fichier = période + 3 jours de marge, vérification tous les x jours // « manuel » : moteur mensuel, mais aucune mise à jour automatique
   try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:days,rtBlock:blk,updateHours:v?v*24:0})});const j=await r.json().catch(()=>({}));
-    log(r.ok?(v?'⚡ Moteur rapide : '+$('iRtd').selectedOptions[0].text+'. Chaque jour, le serveur vérifie les sources (une source inchangée n’est pas retéléchargée), prépare le fichier de la période suivante quand il le faut, et les téléphones le téléchargent une fois le lendemain.':'⚡ Moteur rapide : mise à jour manuelle. Utilise « Tout mettre à jour » ou « Mettre à jour » sur une source.'):'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)}
+    log(r.ok?((j.requeued?'🔄 '+j.requeued+' source(s) remises à indexer tout de suite avec la nouvelle durée. ':'')+(v?'⚡ Moteur rapide : '+$('iRtd').selectedOptions[0].text+'. Chaque jour, le serveur vérifie les sources (une source inchangée n’est pas retéléchargée), prépare le fichier de la période suivante quand il le faut, et les téléphones le téléchargent une fois le lendemain.':'⚡ Moteur rapide : mise à jour manuelle. Utilise « Tout mettre à jour » ou « Mettre à jour » sur une source.')):'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)}
 };
 $('iPubTest').onclick=async()=>{
   try{
