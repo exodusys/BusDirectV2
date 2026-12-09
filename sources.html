@@ -110,6 +110,8 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
         <select id="iFreq"><option value="1">toutes les heures</option><option value="3">toutes les 3 h</option><option value="6">toutes les 6 h</option><option value="12">toutes les 12 h</option><option value="24">chaque jour</option><option value="72">tous les 3 jours</option><option value="168">chaque semaine</option><option value="720">chaque mois</option><option value="0">jamais (manuel)</option></select></label>
       <label class="meta" style="display:flex;align-items:center;gap:6px" title="Nombre de jours d’horaires préparés pour le calcul rapide dans le téléphone. L’index est refait automatiquement quand il reste 1–2 jours.">⚡ Moteur rapide J+
         <select id="iRtd"><option value="3">3 jours</option><option value="5">5 jours</option><option value="7">7 jours</option><option value="14">14 jours</option><option value="30">30 jours</option></select></label>
+      <label class="meta" style="display:flex;align-items:center;gap:6px" title="Fréquence à laquelle chaque téléphone retélécharge l’horaire du moteur (pour tous les utilisateurs). Un fichier couvre plusieurs jours : chaque course n’y est qu’une fois.">📥 Téléchargement du moteur
+        <select id="iRtb"><option value="1">chaque jour</option><option value="3">tous les 3 jours</option><option value="7">chaque semaine</option><option value="14">toutes les 2 semaines</option><option value="31">chaque mois</option></select></label>
       <input id="iq" placeholder="Filtrer les sources installées…" style="flex:1;min-width:120px">
     </div>
     <div id="stor" class="card" style="display:block"><b>Stockage Cloudflare R2</b><div class="meta">Calcul…</div></div>
@@ -1253,7 +1255,12 @@ $('iPurge').onclick=async()=>{
   }catch(e){log('Erreur : '+e.message)}
   loadInst();
 };
-async function loadFreq(){try{const j=await (await fetch(LS('wurl')+'/settings',{cache:'no-store'})).json();if(j.updateHours!=null)$('iFreq').value=String(j.updateHours);if(j.rtDays!=null)$('iRtd').value=String(j.rtDays)}catch(e){}}
+async function loadFreq(){try{const j=await (await fetch(LS('wurl')+'/settings',{cache:'no-store'})).json();if(j.updateHours!=null)$('iFreq').value=String(j.updateHours);if(j.rtDays!=null)$('iRtd').value=String(j.rtDays);if(j.rtBlock!=null)$('iRtb').value=String(j.rtBlock)}catch(e){}}
+$('iRtb').onchange=async()=>{
+  const x=+$('iRtb').value;
+  try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtBlock:x})});const j=await r.json().catch(()=>({}));
+    log(r.ok?'📥 Téléchargement du moteur : '+$('iRtb').selectedOptions[0].text+' pour tous les téléphones. Les sources seront refaites à la prochaine mise à jour. Le bloc ne peut pas dépasser « Moteur rapide J+ » (+ 2 jours).':'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)}
+};
 $('iRtd').onchange=async()=>{
   const x=+$('iRtd').value, per=x<=3?x-1:x-2;
   try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:x})});const j=await r.json().catch(()=>({}));

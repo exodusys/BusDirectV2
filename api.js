@@ -700,7 +700,7 @@ const rtMem = new Map();
 // Horaire compact v2 (entiers variables + différences) → tableaux du moteur
 function rtDecode(u) {
   let q = 0; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
-  if (get() !== 2) return null;
+  const ver = get(); if (ver !== 2 && ver !== 3) return null;
   const nS = get(), R = get(), nTr = get(), nT2 = get();
   const rSO = new Int32Array(R + 1), rTO = new Int32Array(R + 1), rHO = new Int32Array(R + 1);
   for (let r = 0; r < R; r++) { const n = get(), m = get(); rSO[r + 1] = rSO[r] + n; rTO[r + 1] = rTO[r] + m; rHO[r + 1] = rHO[r] + n * m * 2; }
@@ -718,9 +718,17 @@ function rtDecode(u) {
   const srO = new Int32Array(nS + 1); for (let i = 0; i < nRS; i++) srO[rStops[i] + 1]++; for (let i = 0; i < nS; i++) srO[i + 1] += srO[i];
   const srR = new Int32Array(nRS), srP = new Int32Array(nRS), fill = srO.slice(0, nS);
   for (let r = 0; r < R; r++) for (let i = rSO[r]; i < rSO[r + 1]; i++) { const o = fill[rStops[i]]++; srR[o] = r; srP[o] = i - rSO[r]; }
-  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec };
+  let days = null;
+  if (ver === 3) { days = new Map(); const nd = get();
+    for (let k = 0; k < nd; k++) { const y = get(), c = get(), on = new Uint8Array((nTr + 7) >> 3); let p = 0; for (let i = 0; i < c; i++) { p += get(); on[p >> 3] |= 1 << (p & 7); } days.set(y, on); } }
+  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec, days };
 }
 async function rtData(env, I, ymd) {
+  const D0 = await rtData0(env, I, ymd); if (!D0) return null;
+  if (!D0.days) return D0;
+  const on = D0.days.get(ymd); return on ? { ...D0, on } : null; // fichier par bloc : courses qui roulent ce jour-là
+}
+async function rtData0(env, I, ymd) {
   const h = I.rt && I.rt[ymd]; if (!h) return null;
   const key = `idx/${I.id}/o/${h}.json`; let p = rtMem.get(key);
   if (!p) { p = (async () => { const o = await env.BUCKET.get(key); if (!o) return null; const u = await bytesOf(o);
@@ -732,7 +740,7 @@ async function rtData(env, I, ymd) {
   return p;
 }
 function rtRaptor(D, starts, targets, t0s, K = 7) {
-  const INF = 0x3fffffff, nS = D.nS, best = new Int32Array(nS).fill(INF), taus = [], par = [];
+  const INF = 0x3fffffff, nS = D.nS, best = new Int32Array(nS).fill(INF), taus = [], par = [], ON = D.on || null;
   let tau = new Int32Array(nS).fill(INF), pr = { k: new Int8Array(nS), a: new Int32Array(nS), b: new Int32Array(nS), c: new Int32Array(nS), d: new Int32Array(nS) };
   let marked = [];
   for (const [g, w] of starts) { const t = t0s + w; if (t < tau[g]) { tau[g] = t; best[g] = t; pr.k[g] = 1; marked.push(g); } }
@@ -754,6 +762,7 @@ function rtRaptor(D, starts, targets, t0s, K = 7) {
         if (j >= 0 && D.tm[ho + (j * n + p) * 2 + 1] < nd) continue; // la course actuelle part avant qu'on soit là : rien de mieux
         let lo = 0, hi = j >= 0 ? j : m; // plus tôt possible (courses triées par heure)
         while (lo < hi) { const mid = (lo + hi) >> 1; if (D.tm[ho + (mid * n + p) * 2 + 1] >= nd) hi = mid; else lo = mid + 1; }
+        if (ON) { const lim = j >= 0 ? j : m; while (lo < lim && !(ON[(to + lo) >> 3] & (1 << ((to + lo) & 7)))) lo++; } // course qui ne roule pas ce jour-là
         if (lo < (j >= 0 ? j : m) && D.tm[ho + (lo * n + p) * 2 + 1] >= nd) { j = lo; bp = p; bs = s; }
       }
     }

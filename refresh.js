@@ -85,13 +85,13 @@ const progressOf = (env, f) => async (pct, step, w) => {
 async function rtStale(env, id) {
   const cm = await env.BUCKET.get(`idx/${id}/meta.json`); if (!cm) return true;
   const m = await cm.json().catch(() => ({})); if (m.fmt !== INDEX_FMT) return true;
-  const X = +(await getSettings(env)).rtDays || 7; if ((m.rtd || 7) !== X) return true; // nombre de jours modifié
+  const S = await getSettings(env), X = +S.rtDays || 7; if ((m.rtd || 7) !== X || (m.rtb || 1) !== (+S.rtBlock || 1)) return true; // réglage du moteur modifié
   const days = Object.keys(m.rt || {}).map(Number); if (!days.length) return false;
   const d = new Date(Date.now() + (X <= 3 ? 1 : 2) * 864e5), lim = d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
   return Math.max(...days) < lim;
 }
 async function refreshInner(env, f, force) {
-  f = { ...f, rtDays: +(await getSettings(env)).rtDays || 7 };
+  { const S = await getSettings(env); f = { ...f, rtDays: +S.rtDays || 7, rtBlock: +S.rtBlock || 1 }; }
   const prog = progressOf(env, f);
   // Fichier importé à la main : déjà dans R2, on l'indexe seulement
   if (f.uploaded) {
@@ -160,7 +160,7 @@ async function refreshInner(env, f, force) {
 // Taille du lot réglable avec la variable BATCH (wrangler.toml), 10 par défaut.
 const MAX_RUN_MS = 50e3;
 // Fréquence de mise à jour automatique choisie dans sources.html (heures ; 0 = jamais). Défaut : chaque jour.
-export async function getSettings(env) { return { updateHours: 24, rtDays: 7, ...JSON.parse((await env.CFG.get('settings')) || '{}') }; }
+export async function getSettings(env) { return { updateHours: 24, rtDays: 7, rtBlock: 1, ...JSON.parse((await env.CFG.get('settings')) || '{}') }; }
 export async function runBatch(env, opt = {}) {
   const BATCH = opt.batch || +env.BATCH || 10, t0 = Date.now(), MAX_MS = opt.maxMs || MAX_RUN_MS;
   // Verrou : évite que deux exécutions traitent les mêmes sources en même temps

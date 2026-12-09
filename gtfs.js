@@ -362,13 +362,21 @@ async function buildIndexInner(B, f, progress) {
     const addD = (ymd, n) => { const d = new Date(Date.UTC(Math.floor(ymd / 10000), Math.floor(ymd / 100) % 100 - 1, ymd % 100) + n * 864e5); return ymdNum(d); };
     const t0d = ymdNum(new Date());
     const RTD = Math.max(1, Math.min(60, +f.rtDays || 7)); // nombre de jours préparés (Réglages : J+X)
+    // Fichier par bloc de P jours (Réglages : fréquence de téléchargement du moteur) : chaque course n'y est qu'une fois,
+    // avec pour chaque jour la liste des courses qui roulent → le téléphone ne retélécharge qu'une fois par bloc.
+    const PB = Math.max(1, Math.min(60, +f.rtBlock || 1));
+    const dayList = [];
     for (let dd = -1; dd <= RTD; dd++) {
       const ymd = addD(t0d, dd), bt = bitsOf(ymd), bp = bitsOf(addD(ymd, -1)); if (!bt && !bp) continue;
-      // courses du jour (+ celles de la veille qui roulent après minuit, heures décalées de −24 h)
+      const L = []; // courses du jour (+ celles de la veille qui roulent après minuit, heures décalées de −24 h)
+      for (let t = 0; t < nT; t++) { if (start[t + 1] - start[t] < 2) continue; const sv = trips[t][2];
+        if (isOn(bt, sv)) L.push(t * 2); else if (isOn(bp, sv) && cA[ord[start[t + 1] - 1]] >= 86400) L.push(t * 2 + 1); }
+      dayList.push([ymd, L]); }
+    for (let b0 = 0; b0 < dayList.length; b0 += PB) {
+      const blk = dayList.slice(b0, b0 + PB), ymd = blk[0][0], uni = new Set();
+      for (const [, L] of blk) for (const x of L) uni.add(x);
       const byPat = new Map();
-      for (let t = 0; t < nT; t++) { if (start[t + 1] - start[t] < 2) continue; const sv = trips[t][2]; let sh;
-        if (isOn(bt, sv)) sh = 0; else if (isOn(bp, sv) && cA[ord[start[t + 1] - 1]] >= 86400) sh = 86400; else continue;
-        const p = patOf[t]; (byPat.get(p) || byPat.set(p, []).get(p)).push([t, sh]); }
+      for (const x of uni) { const t = x >> 1, sh = x & 1 ? 86400 : 0, p = patOf[t]; (byPat.get(p) || byPat.set(p, []).get(p)).push([t, sh]); }
       const pats = [...byPat.keys()], R = pats.length;
       const rSO = new Int32Array(R + 1), rTO = new Int32Array(R + 1), rHO = new Int32Array(R + 1);
       let nRS = 0, nTr = 0, nTm = 0;
@@ -388,7 +396,7 @@ async function buildIndexInner(B, f, progress) {
       let vb = new Uint8Array(1 << 20), vn = 0;
       const put = (x) => { if (vn + 5 > vb.length) { const nb = new Uint8Array(vb.length * 2); nb.set(vb); vb = nb; } x >>>= 0; while (x > 127) { vb[vn++] = (x & 127) | 128; x >>>= 7; } vb[vn++] = x; };
       const zz = (x) => put((x << 1) ^ (x >> 31));
-      put(2); put(nS); put(R); put(nTr); put(trTo.length);
+      put(PB > 1 ? 3 : 2); put(nS); put(R); put(nTr); put(trTo.length);
       for (let r = 0; r < R; r++) { put(rSO[r + 1] - rSO[r]); put(rTO[r + 1] - rTO[r]); }
       { let p = 0; for (let i = 0; i < nRS; i++) { zz(rStops[i] - p); p = rStops[i]; } }
       { let p = 0; for (let i = 0; i < nTr; i++) { zz(tTi[i] - p); p = tTi[i]; } }
@@ -399,20 +407,24 @@ async function buildIndexInner(B, f, progress) {
           else for (let i = 0; i < n2; i++) zz((tm[o + i] - tm[o + i - n2]) - (i ? tm[o + i - 1] - tm[o + i - 1 - n2] : 0)); } }
       for (let i = 0; i < nS; i++) put(trOff[i + 1] - trOff[i]);
       for (let i = 0; i < nS; i++) for (let o = trOff[i]; o < trOff[i + 1]; o++) { zz(trTo[o] - i); put(trSec[o]); }
+      if (PB > 1) { // v3 : jours du bloc + courses actives (indices, en différences)
+        const idxOf = new Map(); for (let i = 0; i < nTr; i++) idxOf.set(tTi[i] * 2 + (tSh[i] ? 1 : 0), i);
+        put(blk.length);
+        for (const [y, L] of blk) { put(y); const a = L.map((x) => idxOf.get(x)).sort((p, q) => p - q); put(a.length); let p = 0; for (const v of a) { put(v - p); p = v; } } }
       const all = { buffer: vb.slice(0, vn).buffer };
       const raw = new Uint8Array(all.buffer), d = await sha7(raw), h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`; used.add(key);
       if (!have.has(key)) { const gz = await gzip7(raw); have.add(key); wb += gz.length; written++; await B.put(key, gz, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); }
-      RT[ymd] = h; console.log(`${f.id} : moteur rapide ${ymd} — ${R} parcours, ${nTr} courses, ${(raw.length / 1e6).toFixed(1)} Mo`);
+      for (const [y] of blk) RT[y] = h; console.log(`${f.id} : moteur rapide ${ymd} (${blk.length} j) — ${R} parcours, ${nTr} courses, ${(raw.length / 1e6).toFixed(1)} Mo`);
     }
   }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 11, rtv: 2, rtd: Math.max(1, Math.min(60, +f.rtDays || 7)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 11, rtv: 2, rtd: Math.max(1, Math.min(60, +f.rtDays || 7)), rtb: Math.max(1, Math.min(60, +f.rtBlock || 1)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
   const old = await B.get(`idx/${f.id}/meta.json`);
-  await B.put(`idx/${f.id}/meta.json`, JSON.stringify(meta));
+  await B.put(`idx/${f.id}/meta.json`, JSON.stringify(meta), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
 
   // Suppression des fichiers qui n'existent plus (après le passage au nouvel index : l'app n'est jamais sans index complet)
   const gone = [...have].filter((k) => !used.has(k));
