@@ -851,21 +851,26 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
   for (const o of origins) if (o.I === I) starts.push([o.g, o.d ? walkSec(o.d) : 0]);
   for (const d of dests.values()) if (d.I === I) targets.push([d.g, walkSec(d.d || 0)]);
   if (!starts.length || !targets.length) return null;
-  const T0 = Date.now(), out = []; let ts = Math.round((t0 - base) / 1000);
+  const T0 = Date.now(), out = [], found = [];
   const oByG = new Map(origins.filter((o) => o.I === I).map((o) => [o.g, o])), dByG = new Map([...dests.values()].filter((d) => d.I === I).map((d) => [d.g, d]));
-  const lim = (t0 - base) / 1000 + win / 1000, found = [];
-  // 1) calcul de tous les trajets (en mémoire, sans lire de fichier)
-  for (let k = 0; k < Math.max(1, n) && ts < lim && Date.now() - T0 < 8e3; k++) {
-    const r = rtRaptor(D, starts, targets, ts); if (!r || !r.chain.length) break;
-    const segs = []; let ok = true;
-    for (const c of r.chain) { if (c.walk) continue;
-      const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
-      if (ap < 0) { ok = false; break; }
-      const gi = D.rTO[c.r] + c.j; segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep: D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1] }); }
-    if (!ok || !segs.length) { ts += 120; continue; }
-    if (segs[0].dep > lim) break;
-    found.push({ r, segs }); ts = segs[0].dep + 60;
-  }
+  // 1) calcul de tous les trajets (en mémoire, sans lire de fichier) ; si la période passe minuit, suite avec l'horaire du lendemain
+  const scan = (D, ymd, base) => { let ts = Math.max(0, Math.round((t0 - base) / 1000)); const lim = (t0 - base) / 1000 + win / 1000;
+    for (let k = found.length; k < Math.max(1, n) && ts < lim && Date.now() - T0 < 8e3; k++) {
+      const r = rtRaptor(D, starts, targets, ts); if (!r || !r.chain.length) break;
+      const segs = []; let ok = true;
+      for (const c of r.chain) { if (c.walk) continue;
+        const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
+        if (ap < 0) { ok = false; break; }
+        const gi = D.rTO[c.r] + c.j; segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep: D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1], ms: base + D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1] * 1000 }); }
+      if (!ok || !segs.length) { ts += 120; k--; continue; }
+      if (segs[0].dep > lim) break;
+      if (!found.some((f) => f.segs[0].ti === segs[0].ti && f.segs[0].tymd === segs[0].tymd)) found.push({ r, segs }); else k--;
+      ts = segs[0].dep + 60;
+    } };
+  scan(D, ymd, base);
+  const ymd2 = addDays(ymd, 1), base2 = dayBase(I.tz, ymd2);
+  if (found.length < Math.max(1, n) && t0 + win > base2) { const D2 = await rtData(env, I, ymd2).catch(() => null); if (D2) scan(D2, ymd2, base2); } // après minuit : courses du lendemain (ex. 00:20)
+  found.sort((x, y) => x.segs[0].ms - y.segs[0].ms);
   // 2) fichiers d'affichage (courses, temps réel) chargés tous en même temps, puis trajets construits en parallèle
   await Promise.all([...new Set(found.flatMap((f) => f.segs.map((x) => x.ti)))].map((ti) => trip(env, I, ti).catch(() => null)));
   const built = await Promise.all(found.map(async ({ r, segs }) => {
