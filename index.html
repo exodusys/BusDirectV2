@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-09-mot89'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-09-now91'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -761,7 +761,7 @@ function freshPos(){
 }
 async function pickPair(from,to,viaDrag=false){
   hideStartWalkForDraggedPair=!!viaDrag;
-  listPos=null; walkIt=null; shown=5;pastReserve=[];pastCur=null;nextCur=null;listCur=null;pastFloor=null;loadedFor=null;selFrom=from;selDest=to;renderTiles(); openList();
+  alignNow=true; listPos=null; walkIt=null; shown=5;pastReserve=[];pastCur=null;nextCur=null;listCur=null;pastFloor=null;loadedFor=null;selFrom=from;selDest=to;renderTiles(); openList();
   $('#jrHead').style.display='flex';setListTitle();
   $('#timeBar').style.display='flex'; try{syncTimeBar()}catch{} // bandeau date + Maintenant tout de suite, avant la liste
   $('#journeys').innerHTML='<div class="spin"></div><p class="muted" style="text-align:center;font-size:12px;margin:0">Localisation…</p>';
@@ -1056,7 +1056,7 @@ function renderJourneyList(){
   box.querySelectorAll(':scope > .jr').forEach(el=>{ if(!appending) el.dataset.shown=el.dataset.shown||1 });
    
   { let ns=box.querySelector(':scope > .now-sep'); const ref=planTime?+planTime:Date.now();
-    const target=(selDest?.type!=='TRIP'&&pastFloor!=null)?[...box.querySelectorAll(':scope > .jr:not(.leave)')].find(el=>{const it=list[+el.dataset.i];return it&&jStart(it)>=ref-60000&&el.previousElementSibling&&[...box.querySelectorAll(':scope > .jr')].indexOf(el)>0}):null;
+    const target=(selDest?.type!=='TRIP')?[...box.querySelectorAll(':scope > .jr:not(.leave)')].find(el=>{const it=list[+el.dataset.i];return it&&jStart(it)>=ref-60000}):null; // « Maintenant » toujours affiché, juste avant le 1er parcours à venir
     if(!target){ ns?.remove() }
     else{ if(!ns){ns=document.createElement('div');ns.className='now-sep mk-new';ns.addEventListener('animationend',()=>ns.classList.remove('mk-new'),{once:true});ns.textContent=planTime?'Heure choisie':'Maintenant'}
       ns.textContent=planTime?'Heure choisie':'Maintenant';
@@ -1080,6 +1080,8 @@ function renderJourneyList(){
       const first=jrs.find(el=>{const it=list[+el.dataset.i];return it&&jStart(it)>=now-60000});
       if(first){ const b=first.previousElementSibling?.classList.contains('walk-sep')?first.previousElementSibling:first.previousElementSibling?.classList.contains('day-sep')?first.previousElementSibling:first; (jrs.indexOf(first)===0?box.firstChild:b).before(walkNode) }
       else box.insertBefore(walkNode,sen.parentNode===box?sen:null) } }
+  // à l'ouverture : « Maintenant » placé juste sous le bandeau de la date, les parcours à venir ensuite (les passés restent au-dessus, en remontant)
+  if(alignNow){ const ns=box.querySelector(':scope > .now-sep'), mn=document.querySelector('main'); if(ns&&mn){ alignNow=false; const hd=document.querySelector('#timeBar'), top=hd?hd.getBoundingClientRect().bottom+8:0; const dy=ns.getBoundingClientRect().top-top; if(Math.abs(dy)>1) mn.scrollBy(0,dy); anc=null } }
   if(anc){ const el=box.querySelector(`:scope > .jr[data-k="${CSS.escape(anc)}"]`); if(el){ const dy=el.getBoundingClientRect().top-ancTop; if(Math.abs(dy)>0.5) document.querySelector('main')?.scrollBy(0,dy) } }
   curList=list;
   requestAnimationFrame(()=>{
@@ -1097,7 +1099,7 @@ function renderJourneyList(){
   });
   bindJourneys(box,null,false);
 }
-let curList=[], moreObs=null, moreBusy=false, appending=false, pastFloor=null, pastBusy=false, pastReserve=[], pastCur=null, nextCur=null, listCur=null;
+let alignNow=false, curList=[], moreObs=null, moreBusy=false, appending=false, pastFloor=null, pastBusy=false, pastReserve=[], pastCur=null, nextCur=null, listCur=null;
  
 let insist=0, insStart=null, insT=null;
 const atEnd=()=>(document.querySelector('main')?.scrollTop||0)+(document.querySelector('main')?.clientHeight||0)>=(document.querySelector('main')?.scrollHeight||0)-4;
