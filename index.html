@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-09-near77'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-09-stair78'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -3507,13 +3507,20 @@ function walkFeatures(els,path){
     for(let i=1;i<path.length;i++){ const A=path[i-1],B=path[i],dx=(B[0]-A[0])*kx,dy=B[1]-A[1],L=dx*dx+dy*dy;
       const t=L?Math.max(0,Math.min(1,(((q[0]-A[0])*kx)*dx+(q[1]-A[1])*dy)/L)):0, ex=(A[0]+(B[0]-A[0])*t-q[0])*kx, ey=A[1]+(B[1]-A[1])*t-q[1], d=Math.sqrt(ex*ex+ey*ey)*111320;
       if(d<best) best=d } return best<=max };
+  const along=(q)=>{ let best=Infinity, pos=null; // position (index + fraction) du point le plus proche le long du chemin
+    for(let i=1;i<path.length;i++){ const A=path[i-1],B=path[i],dx=(B[0]-A[0])*kx,dy=B[1]-A[1],L=dx*dx+dy*dy;
+      const t=L?Math.max(0,Math.min(1,(((q[0]-A[0])*kx)*dx+(q[1]-A[1])*dy)/L)):0, ex=(A[0]+(B[0]-A[0])*t-q[0])*kx, ey=A[1]+(B[1]-A[1])*t-q[1], d=ex*ex+ey*ey;
+      if(d<best){ best=d; pos=i-1+t } } return pos };
   const out=[];
   for(const e of els){ const kind=walkKind(e.tags); if(!kind) continue;
     const pts=(e.geometry||[]).map(x=>[x.lon,x.lat]); if(!pts.length) continue;
     const hit=pts.filter(q=>near(q,kind==='elev'?12:4)); if(!hit.length||(!e.point&&hit.length<Math.min(2,pts.length))) continue;
     const q=hit[Math.floor(hit.length/2)];
     if(out.some(o=>o.kind===kind&&kmDist(o.p,q)<0.02)) continue;
-    out.push({p:q,kind,t:e.tags}) }
+    // sens de marche : « incline=up » d'OSM est donné dans le sens du tracé de la voie → on regarde si on la parcourt dans ce sens ou à l'envers
+    let t=e.tags; if(t&&/^(up|down)$/.test(t.incline||'')&&pts.length>1){ const a0=along(pts[0]), a1=along(pts[pts.length-1]);
+      if(a0!=null&&a1!=null&&a0!==a1&&a1<a0) t={...t,incline:t.incline==='up'?'down':'up'} }
+    out.push({p:q,kind,t}) }
   return out.slice(0,20) }
 async function walkRouteOSM(me,stop){
   const crow=kmDist(me,[stop.lon,stop.lat]); if(crow>2.5||crow<0.05) return null; // moins de 50 m : ligne directe (évite les crochets inutiles)
