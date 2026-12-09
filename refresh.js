@@ -87,7 +87,8 @@ async function rtStale(env, id) {
   const m = await cm.json().catch(() => ({})); if (m.fmt !== INDEX_FMT) return true;
   const S = await getSettings(env), X = +S.rtDays || 7; if ((m.rtd || 7) !== X || (m.rtb || 1) !== (+S.rtBlock || 1)) return true; // réglage du moteur modifié
   const days = Object.keys(m.rt || {}).map(Number); if (!days.length) return false;
-  const d = new Date(Date.now() + (X <= 3 ? 1 : 2) * 864e5), lim = d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
+  const H = +S.updateHours || 0, M = H > 0 ? Math.max(X <= 3 ? 1 : 2, Math.ceil(H / 24) + 1) : 2; // le fichier doit tenir jusqu'à la prochaine vérification (+1 jour)
+  const d = new Date(Date.now() + M * 864e5), lim = d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
   return Math.max(...days) < lim;
 }
 async function refreshInner(env, f, force) {

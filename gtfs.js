@@ -339,6 +339,7 @@ async function buildIndexInner(B, f, progress) {
   // ---------- Moteur rapide (format 10) : horaire compact d'un jour, chargé en mémoire par le téléphone ----------
   // Pour chaque jour (aujourd'hui − 1 → + 7) : courses groupées par parcours identique (« routes » RAPTOR), heures en tableaux d'entiers,
   // lignes passant par chaque arrêt et correspondances à pied (≤ 400 m). Un seul fichier par jour → calcul en mémoire, en millisecondes.
+  const oldObj = await B.get(`idx/${f.id}/meta.json`).catch(() => null), oldMeta = oldObj ? await oldObj.json().catch(() => null) : null;
   const RT = {};
   if (typeof process !== 'undefined' && process.versions?.node && nT) {
     await progress(99, 'Moteur rapide : préparation');
@@ -361,10 +362,10 @@ async function buildIndexInner(B, f, progress) {
     const isOn = (b, si) => !!b && !!(b[si >> 3] & (1 << (si & 7)));
     const addD = (ymd, n) => { const d = new Date(Date.UTC(Math.floor(ymd / 10000), Math.floor(ymd / 100) % 100 - 1, ymd % 100) + n * 864e5); return ymdNum(d); };
     const t0d = ymdNum(new Date());
-    const RTD = Math.max(1, Math.min(60, +f.rtDays || 7)); // nombre de jours préparés (Réglages : J+X)
+    const RTD = Math.max(1, Math.min(100, +f.rtDays || 7)); // nombre de jours préparés (Réglages : J+X)
     // Fichier par bloc de P jours (Réglages : fréquence de téléchargement du moteur) : chaque course n'y est qu'une fois,
     // avec pour chaque jour la liste des courses qui roulent → le téléphone ne retélécharge qu'une fois par bloc.
-    const PB = Math.max(1, Math.min(60, +f.rtBlock || 1));
+    const PB = Math.max(1, Math.min(100, +f.rtBlock || 1));
     const dayList = [];
     for (let dd = -1; dd <= RTD; dd++) {
       const ymd = addD(t0d, dd), bt = bitsOf(ymd), bp = bitsOf(addD(ymd, -1)); if (!bt && !bp) continue;
@@ -417,13 +418,20 @@ async function buildIndexInner(B, f, progress) {
       for (const [y] of blk) RT[y] = h; console.log(`${f.id} : moteur rapide ${ymd} (${blk.length} j) — ${R} parcours, ${nTr} courses, ${(raw.length / 1e6).toFixed(1)} Mo`);
     }
   }
+  // Passage au nouveau fichier du moteur le lendemain : aujourd'hui (et hier) les téléphones gardent le fichier déjà téléchargé,
+  // seulement si les courses sont numérotées pareil (mêmes fichiers de courses) → aucun téléchargement en cours de journée.
+  if (oldMeta && oldMeta.rt && oldMeta.rtv === 2 && Object.keys(RT).length && JSON.stringify(oldMeta.h?.b || null) === JSON.stringify(HX.b || null)) {
+    const today = ymdNum(new Date()), yest = ymdNum(new Date(Date.now() - 864e5));
+    for (const y of [yest, today]) { const oh = oldMeta.rt[y], ok = oh && `idx/${f.id}/o/${oh}.json`;
+      if (oh && oh !== RT[y] && have.has(ok)) { RT[y] = oh; used.add(ok); console.log(`${f.id} : moteur ${y} — ancien fichier gardé jusqu'à demain`); } }
+  }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 11, rtv: 2, rtd: Math.max(1, Math.min(60, +f.rtDays || 7)), rtb: Math.max(1, Math.min(60, +f.rtBlock || 1)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 11, rtv: 2, rtd: Math.max(1, Math.min(100, +f.rtDays || 7)), rtb: Math.max(1, Math.min(100, +f.rtBlock || 1)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
-  const old = await B.get(`idx/${f.id}/meta.json`);
+  const old = oldMeta ? { json: async () => oldMeta } : null;
   await B.put(`idx/${f.id}/meta.json`, JSON.stringify(meta), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
 
   // Suppression des fichiers qui n'existent plus (après le passage au nouvel index : l'app n'est jamais sans index complet)
