@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-09-rt69'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-09-rt70'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -122,7 +122,8 @@ async function r2fetchNet(k){
   let lastErr;
   for(let a=0;a<4;a++){
     await r2Slot();
-    try{ const r=await f0(r2url(k),{mode:'cors',credentials:'omit'}); if(r.status===429||r.status>=500){ lastErr=new Error('HTTP '+r.status) } else return r }
+    try{ const mut=!R2_IMMUTABLE(k); /* fichiers qui changent (meta.json, listes) : jamais une copie gardée par Safari ou Cloudflare */
+      const r=await f0(r2url(k)+(mut?'&t='+Math.floor(Date.now()/60e3):''),mut?{mode:'cors',credentials:'omit',cache:'no-store'}:{mode:'cors',credentials:'omit'}); if(r.status===429||r.status>=500){ lastErr=new Error('HTTP '+r.status) } else return r }
     catch(e){ lastErr=e } finally{ r2Free() }
     await new Promise(r=>setTimeout(r,400*(a+1)*(a+1)));
   }

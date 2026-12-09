@@ -36,10 +36,10 @@ async function info(env, id) {
   const load = () => { let p = infoP.get(id); if (!p) { p = (async () => {
     const o = await env.BUCKET.get(`idx/${id}/meta.json`);
     let I = null;
-    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8, 9, 10].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8, 9, 10, 11].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
     mem.infos.set(id, { at: Date.now(), I }); return I;
   })().finally(() => infoP.delete(id)); infoP.set(id, p); } return p; };
-  if (c) { if (Date.now() - c.at > 120e3) load().catch(() => {}); return c.I; }
+  if (c) { if (Date.now() - c.at > 30e3) load().catch(() => {}); return c.I; }
   return load();
 }
 async function infos(env) { return (await Promise.all((await config(env)).filter((f) => f.kind === 'static').map((f) => info(env, f.id)))).filter(Boolean); }
@@ -697,10 +697,35 @@ async function pmap(list, fn, conc = 64) { // 64 fichiers lus en même temps (av
 
 // ---------- Moteur rapide : RAPTOR sur l'horaire compact d'un jour (fichier « rt » préparé par l'indexation, format 10) ----------
 const rtMem = new Map();
+// Horaire compact v2 (entiers variables + différences) → tableaux du moteur
+function rtDecode(u) {
+  let q = 0; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
+  if (get() !== 2) return null;
+  const nS = get(), R = get(), nTr = get(), nT2 = get();
+  const rSO = new Int32Array(R + 1), rTO = new Int32Array(R + 1), rHO = new Int32Array(R + 1);
+  for (let r = 0; r < R; r++) { const n = get(), m = get(); rSO[r + 1] = rSO[r] + n; rTO[r + 1] = rTO[r] + m; rHO[r + 1] = rHO[r] + n * m * 2; }
+  const nRS = rSO[R], rStops = new Int32Array(nRS), tTi = new Int32Array(nTr), tSh = new Int32Array(nTr), tm = new Int32Array(rHO[R]);
+  { let p = 0; for (let i = 0; i < nRS; i++) rStops[i] = p += gz(); }
+  { let p = 0; for (let i = 0; i < nTr; i++) tTi[i] = p += gz(); }
+  for (let i = 0; i < nTr; i++) tSh[i] = get() ? 86400 : 0;
+  for (let r = 0; r < R; r++) { const n2 = (rSO[r + 1] - rSO[r]) * 2, m = rTO[r + 1] - rTO[r], ho = rHO[r];
+    for (let j = 0; j < m; j++) { const o = ho + j * n2;
+      if (j === 0) for (let i = 0; i < n2; i++) tm[o + i] = gz() + (i ? tm[o + i - 1] : 0);
+      else for (let i = 0; i < n2; i++) tm[o + i] = tm[o + i - n2] + gz() + (i ? tm[o + i - 1] - tm[o + i - 1 - n2] : 0); } }
+  const trO = new Int32Array(nS + 1); for (let i = 0; i < nS; i++) trO[i + 1] = trO[i] + get();
+  const trTo = new Int32Array(nT2), trSec = new Int32Array(nT2);
+  for (let i = 0; i < nS; i++) for (let o = trO[i]; o < trO[i + 1]; o++) { trTo[o] = i + gz(); trSec[o] = get(); }
+  const srO = new Int32Array(nS + 1); for (let i = 0; i < nRS; i++) srO[rStops[i] + 1]++; for (let i = 0; i < nS; i++) srO[i + 1] += srO[i];
+  const srR = new Int32Array(nRS), srP = new Int32Array(nRS), fill = srO.slice(0, nS);
+  for (let r = 0; r < R; r++) for (let i = rSO[r]; i < rSO[r + 1]; i++) { const o = fill[rStops[i]]++; srR[o] = r; srP[o] = i - rSO[r]; }
+  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec };
+}
 async function rtData(env, I, ymd) {
   const h = I.rt && I.rt[ymd]; if (!h) return null;
   const key = `idx/${I.id}/o/${h}.json`; let p = rtMem.get(key);
-  if (!p) { p = (async () => { const o = await env.BUCKET.get(key); if (!o) return null; const u = await bytesOf(o), a = new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2);
+  if (!p) { p = (async () => { const o = await env.BUCKET.get(key); if (!o) return null; const u = await bytesOf(o);
+      if (I.rtv === 2) return rtDecode(u);
+      const a = new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2);
       const np = a[0], sec = (i) => a.subarray(a[1 + i], i + 1 < np ? a[2 + i] : a.length);
       const c = sec(0); return { nS: c[0], R: c[1], nTr: c[2], rSO: sec(1), rStops: sec(2), rTO: sec(3), tTi: sec(4), tSh: sec(5), rHO: sec(6), tm: sec(7), srO: sec(8), srR: sec(9), srP: sec(10), trO: sec(11), trTo: sec(12), trSec: sec(13) }; })();
     rtMem.set(key, p); while (rtMem.size > 3) rtMem.delete(rtMem.keys().next().value); p.catch(() => rtMem.delete(key)); }
