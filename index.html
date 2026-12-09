@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-09-rt71'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-09-rt69'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -122,8 +122,7 @@ async function r2fetchNet(k){
   let lastErr;
   for(let a=0;a<4;a++){
     await r2Slot();
-    try{ const mut=!R2_IMMUTABLE(k); /* fichiers qui changent (meta.json, listes) : jamais une copie gardée par Safari ou Cloudflare */
-      const r=await f0(r2url(k)+(mut?'&t='+Math.floor(Date.now()/60e3):''),mut?{mode:'cors',credentials:'omit',cache:'no-store'}:{mode:'cors',credentials:'omit'}); if(r.status===429||r.status>=500){ lastErr=new Error('HTTP '+r.status) } else return r }
+    try{ const r=await f0(r2url(k),{mode:'cors',credentials:'omit'}); if(r.status===429||r.status>=500){ lastErr=new Error('HTTP '+r.status) } else return r }
     catch(e){ lastErr=e } finally{ r2Free() }
     await new Promise(r=>setTimeout(r,400*(a+1)*(a+1)));
   }
@@ -587,7 +586,7 @@ function localApi(){
         customMetadata:{ at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } };
     const env={ BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } },
       CFG:{ get:async k=>{ if(k!=='feeds') return null; /* liste des sources : compartiment public (le Worker seulement si le fichier n'existe pas encore) */ const p=await r2fetchNet('pub/feeds.json').catch(()=>null); if(p&&p.ok) return p.text(); const r=await f0(CF_WORKER+'/pubcfg'); return r.ok?r.text():'[]' }, put:async()=>{} } };
-    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r)=>m.warmEngine?m.warmEngine(env,r):null; run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b)=>m.warmLight?m.warmLight(env,a,b):null; return run;
+    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b)=>m.warmLight?m.warmLight(env,a,b):null; return run;
   }).catch(e=>{ localApiP=null; throw e });
 }
 // Préchauffage : liste des sources, index et temps réel chargés dès l'ouverture, puis toutes les 30 s seulement quand une liste ou la carte est ouverte (le flux suisse pèse plusieurs Mo)
@@ -1299,9 +1298,7 @@ function clearDataCache(){
   if(!confirm('Vider le cache ? Les couleurs des lignes, quais et voies, trajets des véhicules et toutes les données gardées 90 jours seront retéléchargés. Les trajets à pied ne sont pas gardés : ils sont recalculés à chaque ouverture de la carte. Tes destinations, parcours suivis et réglages sont conservés.'))return;
   cacheKeys().forEach(k=>{ try{localStorage.removeItem(k)}catch{} });
   // fichiers téléchargés de Cloudflare : seulement les caches de BusDirect (le site exodusys.github.io héberge aussi d'autres apps)
-  try{ if(self.caches) caches.keys().then(ns=>Promise.all(ns.filter(n=>/^bd[-_]/i.test(n)).map(n=>caches.delete(n)))).then(()=>{ r2CacheP=null; updateCacheInfo();
-    /* moteur rapide : on retélécharge tout de suite l'horaire du jour (nouvelle mémoire, fichiers relus sur Cloudflare) */
-    localApiP=null; localApi().then(run=>run.warmEngine&&run.warmEngine(true)).then(()=>updateCacheInfo()).catch(()=>{}) }) }catch{}
+  try{ if(self.caches) caches.keys().then(ns=>Promise.all(ns.filter(n=>/^bd[-_]/i.test(n)).map(n=>caches.delete(n)))).then(()=>{ r2CacheP=null; updateCacheInfo() }) }catch{}
   try{ navigator.serviceWorker?.getRegistrations?.().then(rs=>rs.filter(r=>/BusDirect/i.test(r.scope)).forEach(r=>r.unregister())) }catch{}
   try{ indexedDB.databases?.().then(ds=>ds.filter(d=>/^(bd|busdirect)/i.test(d.name||'')).forEach(d=>indexedDB.deleteDatabase(d.name))) }catch{}
   try{ Object.keys(sessionStorage).filter(k=>k.startsWith('bd_jc_')).forEach(k=>sessionStorage.removeItem(k)) }catch{}

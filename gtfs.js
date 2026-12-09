@@ -412,7 +412,7 @@ async function buildIndexInner(B, f, progress) {
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
   const old = await B.get(`idx/${f.id}/meta.json`);
-  await B.put(`idx/${f.id}/meta.json`, JSON.stringify(meta), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
+  await B.put(`idx/${f.id}/meta.json`, JSON.stringify(meta));
 
   // Suppression des fichiers qui n'existent plus (après le passage au nouvel index : l'app n'est jamais sans index complet)
   const gone = [...have].filter((k) => !used.has(k));
