@@ -210,7 +210,7 @@ async function writeCountry(B, cc) {
   for (const p of places.values()) { const e = [1, p[0], p[1], +p[2].toFixed(5), +p[3].toFixed(5), Math.round(p[4] * 10) / 10, p[6]]; for (const k of keysOf(p[0])) push(k, e); }
   const pre = `geo/${cc}/o/`, have = new Set(); let cur;
   do { const l = await B.list({ prefix: pre, cursor: cur, limit: 1000 }); l.objects.forEach((o) => have.add(o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
-  const man = {}, used = new Set(), jobs = [...shards]; let written = 0, bytes = 0, i = 0, gzTot = 0, rawTot = 0;
+  const man = {}, used = new Set(), jobs = []; // moteur seul : plus de petits fichiers par lettres (les anciens sont supprimés de R2) let written = 0, bytes = 0, i = 0, gzTot = 0, rawTot = 0;
   await Promise.all([...Array(64)].map(async () => {
     while (i < jobs.length) {
       const [k, list] = jobs[i++], body = JSON.stringify(list), h = createHash('sha1').update('gz|').update(body).digest('hex').slice(0, 16), key = pre + h + '.json';
@@ -221,7 +221,36 @@ async function writeCountry(B, cc) {
       if (i % 200 === 0) PROG(90 + (i / jobs.length) * 9, `écriture ${i} / ${jobs.length} fichiers`);
     }
   }));
-  await B.put(`geo/${cc}/manifest.json`, await gzipA(JSON.stringify({ at: new Date().toISOString(), shards: man })), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
+  // ---------- Moteur adresses & lieux : UN fichier binaire hyper compressé par pays (tout ce qui est sélectionné) ----------
+  // Format v1 : entiers variables, textes sans doublons, positions en entiers (1e-5°) en différences, numéros de maison en écarts au centre de la rue
+  let geoEng = null;
+  { let vb = new Uint8Array(1 << 22), vn = 0; const grow = (n) => { if (vn + n > vb.length) { const nb = new Uint8Array(Math.max(vb.length * 2, vn + n)); nb.set(vb.subarray(0, vn)); vb = nb; } };
+    const put = (x) => { grow(5); x >>>= 0; while (x > 127) { vb[vn++] = (x & 127) | 128; x >>>= 7; } vb[vn++] = x; }, zz = (x) => put((x << 1) ^ (x >> 31));
+    const S = [], SI = new Map(), si = (t) => { t = String(t ?? ''); let i = SI.get(t); if (i == null) { i = S.length; S.push(t); SI.set(t, i); } return i; };
+    const E = [];
+    for (const s of streets.values()) { let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } la /= s.h.length; lo /= s.h.length;
+      E.push({ t: 0, n: si(s.n), z: si(s.z), L: Math.round(la * 1e5), O: Math.round(lo * 1e5), h: s.h }); }
+    const TC = { p: 1, o: 2, s: 3 };
+    for (const p of places.values()) E.push({ t: TC[p[6]] || 1, n: si(p[0]), z: si(p[1]), L: Math.round(p[2] * 1e5), O: Math.round(p[3] * 1e5), w: Math.round((p[4] || 0) * 10) });
+    E.sort((a, b) => a.L - b.L || a.O - b.O);
+    const enc = new TextEncoder(); put(1); put(S.length); for (const t of S) { const b = enc.encode(t); put(b.length); grow(b.length); vb.set(b, vn); vn += b.length; }
+    put(E.length); let pL = 0, pO = 0;
+    for (const e of E) { put(e.t); put(e.n); put(e.z); zz(e.L - pL); zz(e.O - pO); pL = e.L; pO = e.O;
+      if (e.t === 0) { const hs = e.h.filter((h) => h[0]); put(hs.length);
+        for (const h of hs) { const m = /^(\d+)(.*)$/.exec(h[0]); if (m) { put(+m[1] + 1); put(m[2] ? si(m[2]) + 1 : 0); } else { put(0); put(si(h[0])); }
+          zz(Math.round(h[1] * 1e5) - e.L); zz(Math.round(h[2] * 1e5) - e.O); } }
+      else put(e.w); }
+    // les suffixes de numéros (« a », « bis »…) ajoutés après l'écriture de la table : on la réécrit en tête
+    const body = vb.slice(0, vn), head = (() => { let hb = [], x; const p2 = (v) => { v >>>= 0; while (v > 127) { hb.push((v & 127) | 128); v >>>= 7; } hb.push(v); };
+      p2(1); p2(S.length); for (const t of S) { const b = enc.encode(t); p2(b.length); hb.push(...b); } return Uint8Array.from(hb); })();
+    // corps sans l'ancienne table : on saute version + table initiale
+    let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = body[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; };
+    get(); const n0 = get(); for (let i = 0; i < n0; i++) { const l = get(); q += l; }
+    const all = new Uint8Array(head.length + body.length - q); all.set(head, 0); all.set(body.subarray(q), head.length);
+    const gzE = await gzipA(all), hE = createHash('sha1').update(all).digest('hex').slice(0, 16), kE = `${pre}${hE}.bin`;
+    used.add(kE); if (!have.has(kE)) await B.put(kE, gzE, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } });
+    geoEng = { h: hE, b: gzE.length, n: E.length }; console.log(`${cc} : moteur adresses & lieux — ${E.length} entrées, ${(gzE.length / 1e6).toFixed(1)} Mo compressé`); }
+  await B.put(`geo/${cc}/manifest.json`, await gzipA(JSON.stringify({ at: new Date().toISOString(), shards: man, engine: geoEng })), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
   const gone = [...have].filter((k) => !used.has(k));
   for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000));
   const cnt = { p: 0, o: 0, s: 0 }; for (const p of places.values()) cnt[p[6]]++;
