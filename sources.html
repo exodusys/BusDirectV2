@@ -83,6 +83,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     </select>
     <button class="pri" id="load">Charger</button>
   </div>
+<div class="row" style="gap:8px;flex-wrap:wrap"><select class="fFmt" title="Type de source"><option value="all">Toutes les sources</option><option value="gtfs">GTFS (horaires)</option><option value="gtfsrt">GTFS‑RT</option><option value="siri">SIRI</option><option value="rt">Temps réel (GTFS‑RT + SIRI)</option></select><select class="fNet" title="Réseau"><option value="all">Train et bus</option><option value="train">Train uniquement</option><option value="bus">Bus uniquement</option></select><select class="fOff" title="Origine"><option value="all">Toutes les origines</option><option value="off">Sources officielles</option><option value="non">Non officielles</option></select></div>
   <div class="row">
     <input id="country" list="countries" placeholder="Pays (ex. Suisse, FR)" style="flex:1;min-width:120px">
     <datalist id="countries"></datalist>
@@ -100,6 +101,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
 </header>
 <main>
   <section id="instMain">
+<div class="row" style="gap:8px;flex-wrap:wrap"><select class="fFmt" title="Type de source"><option value="all">Toutes les sources</option><option value="gtfs">GTFS (horaires)</option><option value="gtfsrt">GTFS‑RT</option><option value="siri">SIRI</option><option value="rt">Temps réel (GTFS‑RT + SIRI)</option></select><select class="fNet" title="Réseau"><option value="all">Train et bus</option><option value="train">Train uniquement</option><option value="bus">Bus uniquement</option></select><select class="fOff" title="Origine"><option value="all">Toutes les origines</option><option value="off">Sources officielles</option><option value="non">Non officielles</option></select></div>
     <div class="row">
       <button id="iRefresh">Actualiser</button>
       <button class="pri" id="iAll">Tout mettre à jour</button>
@@ -355,6 +357,19 @@ function lic(l){
 }
 // ---------- Modes de transport ----------
 const MODE_ICON={bus:'🚌 Bus',tram:'🚋 Tram',train:'🚆 Train',bateau:'⛴️ Bateau'};
+// Filtres en haut (type de source, réseau) : mêmes valeurs dans Catalogues et Installées
+const isSiri=f=>/siri/i.test((f.url||'')+' '+(f.name||'')+' '+(f.format||''));
+function fmtOk(f){ const v=LS('fFmt')||'all'; if(v==='all') return true; const rt=f.kind==='rt';
+  return v==='gtfs'?!rt:v==='gtfsrt'?rt&&!isSiri(f):v==='siri'?isSiri(f):rt||isSiri(f) }
+// Source officielle : publiée par un point d'accès national ou par l'exploitant (pas un agrégateur ni une copie communautaire)
+const OFF_RX=/opentransportdata\.swiss|opendata\.swiss|data\.sbb\.ch|transport\.data\.gouv\.fr|data\.gouv\.fr|opendata-oepnv\.de|delfi\.de|mobilithek\.info|entur\.(no|org|io)|rejseplanen|trafiklab\.se|digitransit\.fi|ndovloket\.nl|bus-data\.dft\.gov\.uk|data\.gov\.uk|nap\.(mitma|transportes)\.es|transportes\.gob\.es|mobilitaetsverbuende\.at|data\.oebb\.at|belgianmobility|stib|delijn|sncb|irail|tpg\.ch|tl\.ch|sbb\.ch|cff\.ch|ratp\.fr|idfm|iledefrance-mobilites|sncf|dati\.mit\.gov\.it|transitfeeds\.gov|data\.europa\.eu/i;
+function offOk(f){ const v=LS('fOff')||'all'; if(v==='all') return true;
+  const txt=[f.url,f.source,f.cat,f.license,f.attribution,f.authInfo].filter(Boolean).join(' ');
+  const agg=/Transitous|Transitland|Mobility Database|mobilitydatabase|gtfs\.zone|Communautaire|gtfs\.de|ovapi|transitfeeds\.com/i.test(txt);
+  const off=!agg&&(OFF_RX.test(txt)||/^(opendata\.swiss|transport\.data\.gouv\.fr|Flux nationaux|data\.europa\.eu)$/.test(f.cat||''));
+  return v==='off'?off:!off }
+function netOk(f){ const v=LS('fNet')||'all'; if(v==='all') return true; const m=(f.stat?.modes||f.modes||[]); if(!m.length) return true;
+  const tr=m.includes('train'), bu=m.some(x=>x==='bus'||x==='tram'||x==='bateau'); return v==='train'?tr&&!bu:bu&&!tr }
 // Sources hors transports publics (vélos, trottinettes, autopartage, avions, taxis, parkings…)
 const EXCL=/\b(gbfs|bike|bikes|bikeshare|bicycle|velo|v[ée]lo|v[ée]los|cycle|scooters?|trottinettes?|e-?scooter|car ?shar\w*|carsharing|autopartage|mobility car|taxi|uber|flights?|airlines?|aviation|parking|charging|recharge|on-?demand|sur demande|rufbus|pubtrans|ride ?shar\w*|covoiturage)\b/i;
 function detectModes(t){
@@ -758,7 +773,7 @@ function latestOnly(list){
 }
 function visible(){
   const q=nrm($('q').value), m=$('lic').value, cc=countryCodes(), want=[...document.querySelectorAll('#modes input:checked')].map(i=>i.value);
-  const list=feeds.filter(f=>(!f.modes.length||f.modes.some(x=>want.includes(x)))&&(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):m.startsWith('t:')?ltype(f.license)===m.slice(2):(f.license||'?')===m))
+  const list=feeds.filter(f=>fmtOk(f)&&netOk(f)&&offOk(f)&&(!f.modes.length||f.modes.some(x=>want.includes(x)))&&(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):m.startsWith('t:')?ltype(f.license)===m.slice(2):(f.license||'?')===m))
     &&(!cc||cc.includes(f.country))&&(!q||nrm(f.name+' '+f.network+' '+f.city+' '+f.url).includes(q))
     &&($('showInst').checked||!isInst(f)));
   const out=$('showOld').checked?list:latestOnly(list);
@@ -1128,7 +1143,7 @@ function rtInfo(f){
 }
 function renderInst(){
   const q=nrm($('iq').value), groups={};
-  inst.filter(f=>!q||nrm(f.name+' '+f.source+' '+f.id+' '+(f.network||'')+' '+(f.city||'')+' '+(f.stat?.agencies||[]).join(' ')).includes(q)).forEach(f=>(groups[f.country||'?']||=[]).push(f));
+  inst.filter(f=>fmtOk(f)&&netOk(f)&&offOk(f)).filter(f=>!q||nrm(f.name+' '+f.source+' '+f.id+' '+(f.network||'')+' '+(f.city||'')+' '+(f.stat?.agencies||[]).join(' ')).includes(q)).forEach(f=>(groups[f.country||'?']||=[]).push(f));
   const keys=Object.keys(groups).sort((a,b)=>cname(a).localeCompare(cname(b),'fr')), L=$('iList');
   L.innerHTML=keys.length?'':'<p class="meta">Aucune source installée. Ajoute-en depuis l’onglet Catalogues.</p>';
   for(const c of keys){
@@ -1311,6 +1326,10 @@ $('showInst').onchange=()=>{SS('showInst',$('showInst').checked?'1':'0');render(
 render();
 loadInstalledSet();
 if(LS('tab')==='inst')showTab(true); else if(LS('tab')==='geo')showTab('geo'); else if(LS('tab')==='use')showTab('use');
+</script>
+<script>
+document.querySelectorAll('.fFmt,.fNet,.fOff').forEach(el=>{ const k=el.classList.contains('fFmt')?'fFmt':el.classList.contains('fNet')?'fNet':'fOff'; el.value=LS(k)||'all';
+  el.onchange=()=>{ SS(k,el.value); document.querySelectorAll('.'+k).forEach(x=>x.value=el.value); try{render(true)}catch(e){} try{renderInst()}catch(e){} } });
 </script>
 </body>
 </html>
