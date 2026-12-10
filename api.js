@@ -881,8 +881,9 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
       for (const c of r.chain) { if (c.walk) continue; const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
         if (ap < 0) { ok = false; break; } const gi = D.rTO[c.r] + c.j, dep = D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1];
         segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep, ms: base + dep * 1000 }); }
-      if (!ok || !segs.length || segs[0].ms >= first) break;
-      if (!found.some((f) => f.segs[0].ti === segs[0].ti && f.segs[0].tymd === segs[0].tymd)) found.push({ r, segs });
+      if (!ok || !segs.length || segs[0].ms > Math.max(first, t0 + 30 * 60e3)) break;
+      const late = segs[0].ms - (W0.get(segs[0].c.from) || 0) * 1000 < t0; // pas attrapable en marchant normalement
+      if (late && !found.some((f) => f.segs[0].ti === segs[0].ti && f.segs[0].tymd === segs[0].tymd)) found.push({ r, segs });
       ts = segs[0].dep + 60; } }
   found.sort((x, y) => x.segs[0].ms - y.segs[0].ms);
   // 2) fichiers d'affichage (courses, temps réel) chargés tous en même temps, puis trajets construits en parallèle
