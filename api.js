@@ -1,5 +1,5 @@
 import { rtCached, isPolled } from './rtpoll.js';
-// API compatible avec le sous-ensemble de MOTIS utilisé par BusDirect, calculée à partir des GTFS / GTFS-RT
+// API (format de réponse type MOTIS), calculée à partir des GTFS / GTFS-RT
 // stockés sur Cloudflare. Index « fmt 3 » : chaque requête ne lit que quelques petits fichiers
 //   meta.json (quelques Ko) · t/<dalle>.json (arrêts + départs d'une zone) · b/<n>.json (256 courses) · c/<mois>.json (calendrier en bits)
 import { tileKey } from './gtfs.js';
@@ -53,6 +53,7 @@ const TILE_BUDGET = typeof window !== 'undefined' ? 20e6 : 400e6, tileW = new Ma
 async function bytesOf(o) {
   let u = new Uint8Array(await o.arrayBuffer());
   if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  else if (o && o.httpMetadata && o.httpMetadata.contentEncoding === 'br') { try { u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('brotli'))).arrayBuffer()); } catch {} } // lecture directe dans R2 (Worker) d'un moteur en Brotli
   return u;
 }
 const textOf = async (o) => new TextDecoder().decode(await bytesOf(o));

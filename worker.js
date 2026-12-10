@@ -111,13 +111,14 @@ const H = {
     // Fichiers d'index et copies GTFS-RT transmis tels quels (le calcul des trajets se fait dans le téléphone)
     if (p.startsWith('/r2/')) {
       const key = decodeURIComponent(p.slice(4));
-      if (!/^(idx\/[^/]+\/.+\.json|rt\/[^/]+\.pb|geo\/(index|[A-Z]{2}\/manifest|[A-Z]{2}\/colors|[A-Z]{2}\/o\/[0-9a-f]+)\.json)$/.test(key) || key.includes('..')) return json({ error: 'interdit' }, 403);
+      if (!/^(idx\/[^/]+\/.+\.json|rt\/[^/]+\.pb|geo\/(index|[A-Z]{2}\/manifest|[A-Z]{2}\/colors|[A-Z]{2}\/o\/[0-9a-f]+)\.json|geo\/[A-Z]{2}\/o\/[0-9a-f]+\.bin)$/.test(key) || key.includes('..')) return json({ error: 'interdit' }, 403);
       const inm = req.headers.get('If-None-Match');
       const obj = await env.BUCKET.get(key, inm ? { onlyIf: { etagDoesNotMatch: inm.replace(/^W\//, '').replace(/"/g, '') } } : undefined);
       if (!obj) return json({ error: 'introuvable' }, 404);
       if (!('body' in obj) || !obj.body) return new Response(null, { status: 304, headers: { ...CORS, ETag: obj.httpEtag } }); // inchangé (meta.json)
       const versioned = /^(idx\/[^/]+\/(o\/|[a-z0-9]+\/(t|b|c|sh)\/)|geo\/[A-Z]{2}\/o\/)/.test(key); // contenu jamais modifié (nouveau dossier à chaque indexation)
-      return new Response(obj.body, { headers: { ...CORS, 'Access-Control-Expose-Headers': 'X-At, ETag',
+      const br = obj.httpMetadata?.contentEncoding === 'br'; // moteur en Brotli : envoyé tel quel, décompressé par le navigateur
+      return new Response(obj.body, { ...(br ? { encodeBody: 'manual' } : {}), headers: { ...CORS, ...(br ? { 'Content-Encoding': 'br' } : {}), 'Access-Control-Expose-Headers': 'X-At, ETag',
         'Content-Type': key.endsWith('.pb') ? 'application/x-protobuf' : 'application/json', ETag: obj.httpEtag,
         'Cache-Control': versioned ? 'public, max-age=604800, immutable' : key.startsWith('rt/') ? 'public, max-age=10' : 'public, max-age=60',
         'X-At': obj.customMetadata?.at || '' } });

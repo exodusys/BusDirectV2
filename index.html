@@ -89,7 +89,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-10-eng153'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-10-br155'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -390,18 +390,6 @@ function locate(force){
 
  
 /* Recherche : uniquement OpenStreetMap (Nominatim), directement depuis l'app (aucun appel au Worker). */
-async function geocodeOSM(text){ return []; // Nominatim retiré : recherche uniquement dans la base « Adresses & lieux » et les arrêts GTFS
-  const vb=pos?`&viewbox=${pos.lon-0.6},${pos.lat+0.4},${pos.lon+0.6},${pos.lat-0.4}`:'';
-  const r=await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=15&accept-language=fr&q=${encodeURIComponent(text)}${vb}`);
-  if(!r.ok) throw new Error('osm '+r.status);
-  return (await r.json()).map(x=>{
-    const a=x.address||{}, isStop=/bus_stop|tram_stop|station|halt|platform|stop_position|ferry_terminal/.test(x.type||'')||/public_transport|railway/.test(x.category||x.class||'');
-    const isAddr=!!a.house_number||x.addresstype==='road';
-    return {type:isStop?'STOP':isAddr?'ADDRESS':'PLACE', id:null, osm:x.osm_type+x.osm_id,
-      name:x.name||x.display_name.split(',')[0], lat:+x.lat, lon:+x.lon, zip:a.postcode||'',
-      category:x.type, areas:[{name:a.city||a.town||a.village||a.municipality||a.suburb||'',default:true}]};
-  });
-}
 /* Recherche des arrêts dans les fichiers GTFS installés : fichiers légers préparés par GitHub Actions,
    téléchargés une fois puis gardés par le navigateur ; la recherche se fait dans le téléphone. */
 const snrm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
@@ -992,7 +980,7 @@ async function loadJourneys(force){ lastListLoad=Date.now();
       if(c&&Date.now()-c.t<10*60000){ const fresh=cleanList(c.d); if(fresh.length){ lastJourneys=nearestBoard(fresh); loadedFor=pairKey; renderJourneyList(); } } }catch{} }
     const reqDest=selDest, reqFrom=selFrom;
     const data=await nextDepartures(selDest,selFrom,more=>{ if(gen!==jGen||selDest!==reqDest||selFrom!==reqFrom) return;
-      prefetchColors(more); clearTimeout(osmTimer); osmFetch(); lastJourneys=nearestBoard(mergeRefresh(lastJourneys,more)); renderJourneyList(); try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
+      prefetchColors(more); lastJourneys=nearestBoard(mergeRefresh(lastJourneys,more)); renderJourneyList(); try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
     try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:data}))}catch{}
     if(gen!==jGen) return;    
     if(selDest!==reqDest||selFrom!==reqFrom){ if(first&&!lastJourneys.length) box.innerHTML=''; return }    
@@ -1304,52 +1292,13 @@ const osmKey=l=>nref(l.routeShortName||l.displayName)+'@'+cellOf(l.from.lat,l.fr
 const aliasKey=l=>{const ag=String(l.agencyName||'').toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g,'');return ag?nref(l.routeShortName||l.displayName)+'@'+ag+'@'+Math.round(l.from.lat*10)+','+Math.round(l.from.lon*10):null};
 let osmQueue=new Map(), osmTimer=null, osmBusy=false; const osmInflight=new Set();
 function osmSave(){try{localStorage.setItem('bd_osmc',JSON.stringify(OSMC))}catch{}}
-function osmWant(l){
-  if(!l||!l.from||l.mode==='WALK') return;
-  const k=osmKey(l); if(OSMC.m[k]||OSMC.miss[k]||osmQueue.has(k)) return;
-  osmQueue.set(k,l); clearTimeout(osmTimer); osmTimer=setTimeout(osmFetch,0);
-}
+function osmWant(){}
 const norm2=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');
-const OSM_EPS=['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter','https://overpass.private.coffee/api/interpreter','https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-async function overpassRace(q){ return null; // OpenStreetMap / Overpass désactivé : quais, voies, positions et marche viennent uniquement des fichiers GTFS
-  const ctl=new AbortController();
-  try{ return await Promise.any(OSM_EPS.map(ep=>fetch(ep,{method:'POST',signal:ctl.signal,body:'data='+encodeURIComponent(q),headers:{'Content-Type':'application/x-www-form-urlencoded'}})
-      .then(r=>{if(!r.ok)throw 0;return r.json()}).then(j=>{ctl.abort();return j.elements}))) }
-  catch{ return null }
-}
-async function osmFetch(){ return; // couleurs OSM désactivées
-  if(!osmQueue.size) return;
-   
-  const groups={}; [...osmQueue.entries()].forEach(([k,l])=>{const g=Math.round(l.from.lat*5)+'_'+Math.round(l.from.lon*5);(groups[g]=groups[g]||[]).push([k,l])});
-  osmQueue.clear();
-  const p=Promise.all(Object.values(groups).map(osmFetchGroup)); osmInflight.add(p); p.finally(()=>osmInflight.delete(p)); return p;
-}
-async function osmFetchGroup(batch){
-  const refs=[...new Set(batch.map(([,l])=>nref(l.routeShortName||l.displayName).replace(/[^A-Z0-9]/g,'')).filter(Boolean))];
-  if(!refs.length) return;
-  const lats=batch.map(([,l])=>l.from.lat), lons=batch.map(([,l])=>l.from.lon), pad=0.012;
-  const bbox=`${Math.min(...lats)-pad},${Math.min(...lons)-pad},${Math.max(...lats)+pad},${Math.max(...lons)+pad}`;
-  const q=`[out:json][timeout:8][bbox:${bbox}];relation[type=route][route~"^(bus|trolleybus|tram|train|subway|light_rail|ferry|funicular|monorail)$"][ref~"^(${refs.join('|')})$",i][colour];out tags;`;
-  const els=await overpassRace(q);
-  if(!els){ batch.forEach(([k,l])=>setTimeout(()=>osmWant(l),20000)); return }
-  batch.forEach(([k,l])=>{
-    const ref=nref(l.routeShortName||l.displayName), ag=norm2(l.agencyName);
-    const cands=els.filter(e=>nref(e.tags.ref)===ref);
-    const best=cands.find(e=>ag&&[e.tags.operator,e.tags.network].some(x=>x&&(norm2(x).includes(ag)||ag.includes(norm2(x)))))||cands[0];
-    if(best){const t=best.tags;OSMC.m[k]=[t.colour,t['colour:text']||t.text_colour||null];const ak=aliasKey(l);if(ak)OSMC.a[ak]=OSMC.m[k]} else OSMC.miss[k]=1;
-  });
-  osmSave(); refreshColorsUI();
-}
  
 function prefetchColors(list){} // couleurs : fichiers GTFS uniquement (plus de recherche OpenStreetMap)
  
 /* Couleurs des lignes : demandées dès l'arrivée des parcours ; l'affichage attend (au plus 1,2 s) les requêtes déjà en cours. */
-async function colorsBeforeRender(list){ return;
-  prefetchColors(list); clearTimeout(osmTimer);
-  const ps=[...osmInflight]; if(osmQueue.size) ps.push(osmFetch());
-  if(!ps.length) return;
-  await Promise.race([Promise.all(ps.filter(Boolean)), new Promise(r=>setTimeout(r,800))]);
-}
+async function colorsBeforeRender(){}
 /* Cache des données : tout ce qui est gardé pendant une durée (couleurs des lignes, trajets à pied, quais, trottoirs, positions de quais…).
    Les destinations, parcours suivis et réglages ne sont jamais touchés. */
 const CACHE_KEY_RE=/^bd_(osmc|osm_stops_v\d+|stop_tracks_v\d+|walk_v\d+|planv|cantonCache)$/;
@@ -2354,13 +2303,7 @@ function platformGuess(st,leg){
     const b=items.filter(x=>Number.isFinite(+x.lat)&&Number.isFinite(+x.lon)).map(x=>({x,d:kmDist(ref,[+x.lon,+x.lat])*1000})).sort((a,b)=>a.d-b.d)[0];
     return b&&b.d<=15?{lat:+b.x.lat,lon:+b.x.lon}:null }catch{ return null } }
 /* Train sans quai trouvé : l'arrêt se place du côté de la voie où il n'y a pas d'autre voie à côté (données des voies OpenStreetMap). */
-const railWaysCache=new Map();
-function railWaysNear(b){ const key=b.lat.toFixed(5)+','+b.lon.toFixed(5), c=railWaysCache.get(key); if(c) return c==='loading'?null:c;
-  railWaysCache.set(key,'loading');
-  overpassRace(`[out:json][timeout:10];way["railway"~"^(rail|light_rail|narrow_gauge|tram|subway)$"](around:70,${b.lat},${b.lon});out geom qt;`).then(r=>{
-    railWaysCache.set(key,(r||[]).map(w=>(w.geometry||[]).map(x=>[x.lon,x.lat])));
-    try{ if(mapIt&&$('#mapView')?.classList.contains('open')){ drawItinerary(mapIt); refreshStopLbls(); walkGeo=null; walkTargetKey='' } }catch{} }).catch(()=>railWaysCache.set(key,[]));
-  return null }
+function railWaysNear(){ return null }
 function railSidePos(co,base){
   try{ const pr=projectOnPoly(co,[base.lon,base.lat]); if(!pr) return null;
     const A=co[pr.i], B=co[pr.i+1], k=Math.cos(base.lat*Math.PI/180), M=111320, dx=(B[0]-A[0])*k, dy=B[1]-A[1], L=Math.hypot(dx,dy); if(!L) return null;
@@ -2647,36 +2590,7 @@ function osmPlatformText(tags,rail){
   if(/^(quai|voie|platform|track)\s*/i.test(raw))return raw;
   return (rail?'Voie ':'Quai ')+raw;
 }
-async function fetchOsmStops(stops){
-  const now=Date.now(), pending=stops.filter(st=>{
-    const k=nrmS(st.name)+'|'+st.lat.toFixed(5)+'|'+st.lon.toFixed(5),c=OSM_STOP_CACHE[k];
-    return !c||now-(c.t||0)>90*864e5;
-  });
-  if(!pending.length)return false;
-  // Requêtes groupées, une zone serrée autour de chaque arrêt du trajet.
-  const chunks=[];for(let i=0;i<pending.length;i+=12)chunks.push(pending.slice(i,i+12));
-  let did=false;
-  for(const chunk of chunks){
-    const clauses=chunk.map(st=>`node(around:90,${st.lat},${st.lon})["public_transport"="platform"];way(around:90,${st.lat},${st.lon})["public_transport"="platform"];node(around:90,${st.lat},${st.lon})["railway"="platform"];way(around:90,${st.lat},${st.lon})["railway"="platform"];way(around:55,${st.lat},${st.lon})["railway"="rail"]["ref"];`);
-    const q=`[out:json][timeout:18];(${clauses.join('')});out center tags;`;
-    const els=await overpassRace(q); if(!els)continue;
-    chunk.forEach(st=>{
-      const candidates=(els||[]).map(e=>{
-        const lat=e.lat??e.center?.lat,lon=e.lon??e.center?.lon,t=e.tags||{};
-        if(!Number.isFinite(lat)||!Number.isFinite(lon))return null;
-        const d=dist({lat:st.lat,lon:st.lon},{lat,lon})*1000;
-        const nameOK=!t.name||norm2(t.name)===norm2(st.name)||norm2(st.name).includes(norm2(t.name))||norm2(t.name).includes(norm2(st.name));
-        if(d>90||!nameOK)return null;
-        const n=osmPlatformText(t,st.rail); if(!n)return null;
-        return {lat,lon,label:n,d};
-      }).filter(Boolean).sort((a,b)=>a.d-b.d).slice(0,3);
-      const k=nrmS(st.name)+'|'+st.lat.toFixed(5)+'|'+st.lon.toFixed(5);
-      OSM_STOP_CACHE[k]={t:Date.now(),items:candidates.map(({lat,lon,label})=>({lat,lon,label}))};
-    });
-    saveOsmStopCache(); did=true;
-  }
-  return did;
-}
+async function fetchOsmStops(){ return false }
 async function loadOsmPlatforms(it){
   if(!mlMap||!it)return;
   const stops=routeStopPoints(it); if(!stops.length)return;
@@ -2772,7 +2686,7 @@ function learnItineraryTracks(it){ (it?.legs||[]).forEach(l=>{ if(l.mode==='WALK
   [l.from,...(l.intermediateStops||[]),l.to].forEach(st=>{ if(!st)return; const v=platformValue({track:st.scheduledTrack})||platformValue(st); if(v)rememberStopTrack(st,l,v) }) }) }
 function platformValue(st){for(const v of [st?.track,st?.platformCode,st?.platform,st?.scheduledTrack])if((typeof v==='string'||typeof v==='number')&&String(v).trim())return String(v).replace(/^(quai|voie)\s*/i,'').trim();return '';}
 /* Lettre / numéro du quai : OpenStreetMap d'abord. Le quai retenu est celui le plus proche de la position du quai
-   (fournie par Transitous si connue, sinon de l'arrêt), à condition qu'il soit seul ou nettement plus proche que les autres. */
+   (fournie par le GTFS si connue, sinon de l’arrêt), à condition qu'il soit seul ou nettement plus proche que les autres. */
 function osmPlatformLabel(st,leg){
  if(!st||!Number.isFinite(+st.lat)||!Number.isFinite(+st.lon))return '';
  const items=OSM_STOP_CACHE[nrmS(st.name)+'|'+(+st.lat).toFixed(5)+'|'+(+st.lon).toFixed(5)]?.items||[]; if(!items.length)return '';
@@ -2809,7 +2723,7 @@ function platformPos(st,leg){
  if(v&&items.length){ // quai OSM dont le numéro correspond à la voie connue (ex. « 7;8 » correspond à 7)
    const m2=items.filter(x=>String(x.label).replace(/^(quai|voie|platform|track)\s*/i,'').toLowerCase().split(/[;,\/\s]+/).includes(v)).map(x=>({...x,d:dist(st,x)*1000})).sort((a,b)=>a.d-b.d)[0];
    if(m2&&m2.d<=90)osmPos={lat:m2.lat,lon:m2.lon} }
- // tous les transports : quai dessiné dans OpenStreetMap d'abord, sinon point du quai fourni par Transitous
+ // tous les transports : quai dessiné dans OpenStreetMap d'abord, sinon point du quai fourni par le GTFS
  return osmPos||memPos;
 }
 /* Gare sans voie connue : la marche rejoint le début (montée) ou la fin (descente) de la ligne colorée du train, et non plus le point de la voie le plus proche de l'arrêt. */
@@ -3160,49 +3074,10 @@ function cutDeviation(coords,stops){
   return {coords:out.length>1?out:coords,dashed,pieces:pieces.filter(p=>p.length>1),repl,runs};
 }
  
-const replCache=new Map();
-function replRoute(pts){ const k=pts.map(p=>p[0].toFixed(5)+','+p[1].toFixed(5)).join('>'); if(replCache.has(k)) return replCache.get(k)||pts;
-  replCache.set(k,null); busRouteOSM(pts).then(g=>{ if(g&&g.length>1){ replCache.set(k,g); try{ if(mapIt&&mlMap&&$('#mapView').classList.contains('open')) drawItinerary(mapIt) }catch{} } }).catch(()=>{}); return pts }
-async function busRouteOSM(pts){
-  const la=pts.map(p=>p[1]), lo=pts.map(p=>p[0]), pad=0.006; if(kmDist(pts[0],pts.at(-1))>8) return null;
-  const bb=`${Math.min(...la)-pad},${Math.min(...lo)-pad},${Math.max(...la)+pad},${Math.max(...lo)+pad}`;
-  const els=await overpassRace(`[out:json][timeout:15];way["highway"~"motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|living_street|busway|bus_guideway|_link"]["access"!~"private|no"](${bb});out geom tags;`);
-  if(!els?.length) return null;
-  const key=c=>c[0].toFixed(7)+','+c[1].toFixed(7), G=new Map(), P=new Map();
-  const W=t=>/primary|secondary|trunk|busway|bus_guideway/.test(t.highway)?1:/tertiary|unclassified|_link/.test(t.highway)?1.2:/residential|living_street/.test(t.highway)?1.6:2.5;
-  els.forEach(w=>{ const t=w.tags||{}, g=(w.geometry||[]).map(x=>[x.lon,x.lat]), f=W(t), ow=t.oneway==='yes'&&t['oneway:bus']!=='no'&&t['busway']!=='opposite_lane';
-    for(let i=1;i<g.length;i++){ const a=key(g[i-1]),b=key(g[i]),d=kmDist(g[i-1],g[i])*f; P.set(a,g[i-1]); P.set(b,g[i]);
-      (G.get(a)||G.set(a,[]).get(a)).push([b,d]); if(!ow) (G.get(b)||G.set(b,[]).get(b)).push([a,d]) } });
-  const near=p=>{ let bk=null,bd=Infinity; for(const [kk,c] of P){ const d=kmDist(c,p); if(d<bd){bd=d;bk=kk} } return bd<0.15?bk:null };
-  const out=[pts[0]];
-  for(let s=1;s<pts.length;s++){ const s0=near(pts[s-1]), t0=near(pts[s]); if(!s0||!t0) return null;
-    const dist=new Map([[s0,0]]), prev=new Map(), done=new Set(), Q=[[0,s0]];
-    while(Q.length){ let mi=0; for(let i=1;i<Q.length;i++) if(Q[i][0]<Q[mi][0]) mi=i; const [d,u]=Q.splice(mi,1)[0]; if(done.has(u)) continue; done.add(u); if(u===t0) break;
-      for(const [v,w] of G.get(u)||[]){ const nd=d+w; if(nd<(dist.get(v)??Infinity)){ dist.set(v,nd); prev.set(v,u); Q.push([nd,v]) } } }
-    if(!done.has(t0)) return null;
-    const path=[]; for(let u=t0;u;u=prev.get(u)) path.unshift(P.get(u)); out.push(...path,pts[s]) }
-  return out }
+function replRoute(pts){ return pts }
  
 const officialCache={};
-function officialSeg(ref,A,B){
-  const k=ref+'|'+A.lon.toFixed(4)+','+A.lat.toFixed(4)+'|'+B.lon.toFixed(4)+','+B.lat.toFixed(4); if(k in officialCache) return officialCache[k];
-  officialCache[k]=null; const pad=0.006;
-  const bb=`${Math.min(A.lat,B.lat)-pad},${Math.min(A.lon,B.lon)-pad},${Math.max(A.lat,B.lat)+pad},${Math.max(A.lon,B.lon)+pad}`;
-  const r=String(ref).replace(/"/g,'');
-  overpassRace(`[out:json][timeout:15];relation[type=route][route~"^(bus|trolleybus|tram)$"][ref="${r}"](${bb});way(r)(${bb});out geom;`).then(els=>{
-    if(!els?.length) return; const key=c=>c[0].toFixed(6)+','+c[1].toFixed(6), G=new Map(), P=new Map();
-    els.forEach(w=>{ const g=(w.geometry||[]).map(x=>[x.lon,x.lat]); for(let i=1;i<g.length;i++){ const a=key(g[i-1]),b=key(g[i]),d=kmDist(g[i-1],g[i]); P.set(a,g[i-1]); P.set(b,g[i]);
-      (G.get(a)||G.set(a,[]).get(a)).push([b,d]); (G.get(b)||G.set(b,[]).get(b)).push([a,d]) } });
-    const near=p=>{ let bk=null,bd=Infinity; for(const [kk,c] of P){ const d=kmDist(c,[p.lon,p.lat]); if(d<bd){bd=d;bk=kk} } return bd<0.15?bk:null };
-    const s0=near(A), t0=near(B); if(!s0||!t0) return;
-    const dist=new Map([[s0,0]]), prev=new Map(), done=new Set(), Q=[[0,s0]];
-    while(Q.length){ Q.sort((x,y)=>x[0]-y[0]); const [d,u]=Q.shift(); if(done.has(u)) continue; done.add(u); if(u===t0) break;
-      for(const [v,w] of G.get(u)||[]){ const nd=d+w; if(nd<(dist.get(v)??Infinity)){ dist.set(v,nd); prev.set(v,u); Q.push([nd,v]) } } }
-    if(!done.has(t0)) return; const path=[]; for(let u=t0;u;u=prev.get(u)) path.unshift(P.get(u));
-    officialCache[k]=[[A.lon,A.lat],...path,[B.lon,B.lat]]; rerenderAlerts();
-  }).catch(()=>{});
-  return null;
-}
+function officialSeg(){ return null }
 function nearestIdx(coords,p){let bi=0,bd=Infinity;coords.forEach((c,i)=>{const d=kmDist(c,p);if(d<bd){bd=d;bi=i}});return bi}
 function pointAtKm(trip,km){ const c=trip.coords,cum=trip.cum; if(km<=0) return c[0]; if(km>=cum.at(-1)) return c.at(-1);
   let lo=0,hi=cum.length-1; while(hi-lo>1){const m=(lo+hi)>>1; if(cum[m]<km) lo=m; else hi=m}
@@ -3501,18 +3376,14 @@ async function osmWalkArea(me,stop,strict=false){
   const hit=osmAreas.find(a=>a.strict===strict&&a.b[0]<=need[0]&&a.b[1]<=need[1]&&a.b[2]>=need[2]&&a.b[3]>=need[3]); if(hit) return hit.p;
   const pad=strict?0.002:0.006, b=[need[0]-pad,need[1]-pad,need[2]+pad,need[3]+pad], bb=b.join(',');
   // niveau 1 : uniquement chemins piétons, trottoirs, passages, escaliers, quais (réponse petite = rapide)
-  const q1=`[out:json][timeout:10];(way["highway"~"^(footway|pedestrian|path|steps|corridor|living_street|elevator)$"]["foot"!~"no|private"](${bb});way["highway"="cycleway"]["foot"~"yes|designated|permissive"](${bb});way["highway"]["highway"!~"^(motorway|motorway_link|trunk|trunk_link|construction|proposed|raceway|bus_guideway|footway|pedestrian|path|steps|corridor|living_street|elevator|cycleway)$"][~"^sidewalk"~"^(both|left|right|yes|separate)$"](${bb});way["railway"="platform"](${bb});way["public_transport"="platform"](${bb});way["conveying"]["highway"](${bb});way["indoor"="corridor"](${bb});way["footway"="crossing"](${bb});way["highway"="elevator"](${bb}););out geom tags qt;`;
-  const q2=`[out:json][timeout:15];(way["highway"]["highway"!~"motorway|motorway_link|trunk|trunk_link|construction|proposed|raceway|bus_guideway"]["foot"!~"no|private"]["access"!~"private|no"](${bb});way["railway"="platform"](${bb});way["public_transport"="platform"](${bb}););out geom tags qt;`;
-  const p=walkTilesArea(b); /* chemins à pied : zones préparées dans « Adresses & lieux » (compartiment public), plus Overpass */
+  const p=walkTilesArea(b); /* chemins à pied : moteur « Adresses & lieux » */
   const a={b,p,strict}; osmAreas.push(a); if(osmAreas.length>16) osmAreas.shift();
   p.then(r=>{ if(r?.length) a.data=r }).catch(()=>{});
   const r=await p; if(!r?.length){ const i=osmAreas.indexOf(a); if(i>=0) osmAreas.splice(i,1) } return r }
 // Zones de chemins à pied (geo/<pays>/walk/<lat>_<lon>.json, 0,02°) → éléments au format attendu par osmWalkGraph
-const walkTileMem=new Map(); let walkCCs=null;
-function decPoly5w(s){ const o=[]; let i=0,la=0,lo=0; while(i<s.length){ for(const k of [0,1]){ let r=0,sh=0,b; do{ b=s.charCodeAt(i++)-63; r|=(b&31)<<sh; sh+=5 }while(b>=32); const d=r&1?~(r>>1):r>>1; if(k) lo+=d; else la+=d } o.push({lat:la/1e5,lon:lo/1e5}) } return o }
 // Chemins à pied : section « walk » du moteur adresses & lieux (geo/<pays>/o/<n°>.bin, déjà téléchargé pour la recherche)
 const WCLS=[{highway:'footway'},{railway:'platform'},{highway:'steps'},{highway:'steps',conveying:'yes'},{highway:'cycleway',foot:'yes'},{highway:'cycleway'},{highway:'living_street'},{highway:'residential',sidewalk:'both'},{highway:'residential'},{highway:'primary',sidewalk:'both'},{highway:'primary'}];
-const walkEngMem=new Map();
+const walkEngMem=new Map(); let walkCCs=null;
 function walkEngine(cc){ if(walkEngMem.has(cc)) return walkEngMem.get(cc);
   const p=(async()=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); const e=m?.engine; if(!e?.off?.walk) return null;
     const r=await r2fetch(`geo/${cc}/o/${e.h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
@@ -3671,11 +3542,10 @@ function stopNav(){
 }
 
  
-const COVERAGE=[]; // plus de liste Transitous : uniquement les fichiers GTFS installés    
  
 const ccFlag=cc=>/^[A-Z]{2}$/.test(cc)?String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65)):'🌐';
 const ccName=cc=>{ try{ return new Intl.DisplayNames(['fr'],{type:'region'}).of(cc) }catch{ return cc } };
-const covKnown=()=>new Set([...COVERAGE.map(x=>[...x[0]].slice(0,2).join('')),...((S.cov?.codes)||[]).map(ccFlag)]);
+const covKnown=()=>new Set([...((S.cov?.codes)||[]).map(ccFlag)]);
 async function updateCoverage(force){
   S.cov=S.cov||{}; if(!force&&S.cov.at&&Date.now()-S.cov.at<30*60e3){ renderCovStat(); return }
   try{

@@ -114,6 +114,12 @@ async function sha7(u) { // empreinte : module natif sous Node (plus rapide), We
   if (typeof process !== 'undefined' && process.versions?.node) { crypto7 ||= await import('node:' + 'crypto'); return crypto7.createHash('sha1').update(GZ7).update(u).digest().subarray(0, 8); }
   return new Uint8Array(await crypto.subtle.digest('SHA-1', concat7(u))).subarray(0, 8);
 }
+// Moteur rapide : Brotli niveau max (≈ 20 % plus petit que gzip) quand l'indexation tourne sur GitHub (Node) ; gzip dans le Worker
+async function packEngine(raw) {
+  if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); const Z = zlib7.constants;
+    return new Promise((res, rej) => zlib7.brotliCompress(raw, { params: { [Z.BROTLI_PARAM_QUALITY]: 11, [Z.BROTLI_PARAM_LGWIN]: 24, [Z.BROTLI_PARAM_SIZE_HINT]: raw.length } }, (e, b) => (e ? rej(e) : res({ b: new Uint8Array(b.buffer, b.byteOffset, b.length), enc: 'br' })))); }
+  return { b: await gzip7(raw), enc: 'gzip' };
+}
 async function gzip7(raw) { // sous Node : compression en parallèle sur tous les cœurs (sans bloquer les envois), niveau 9 (fichiers plus petits sur R2)
   if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); return new Promise((res, rej) => zlib7.gzip(raw, { level: 9, memLevel: 9 }, (e, b) => (e ? rej(e) : res(new Uint8Array(b.buffer, b.byteOffset, b.length))))); }
   return new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
@@ -443,7 +449,7 @@ async function buildIndexInner(B, f, progress) {
         put(xb.length); if (vn + xb.length > vb.length) { const nb = new Uint8Array(vn + xb.length + 16); nb.set(vb.subarray(0, vn)); vb = nb; } vb.set(xb, vn); vn += xb.length; }
       const all = { buffer: vb.slice(0, vn).buffer };
       const raw = new Uint8Array(all.buffer), d = await sha7(raw), h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`; used.add(key);
-      if (!have.has(key)) { const gz = await gzip7(raw); RTB[h] = gz.length; have.add(key); wb += gz.length; written++; await B.put(key, gz, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); }
+      if (!have.has(key)) { const pk = await packEngine(raw), gz = pk.b; RTB[h] = gz.length; have.add(key); wb += gz.length; written++; await B.put(key, gz, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: pk.enc, cacheControl: 'public, max-age=31536000, immutable' } }); }
       for (const [y] of blk) RT[y] = h; console.log(`${f.id} : moteur rapide ${ymd} (${blk.length} j) — ${R} parcours, ${nTr} courses, ${(raw.length / 1e6).toFixed(1)} Mo`);
     }
   }
