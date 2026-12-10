@@ -40,7 +40,7 @@ function lv95(E, N) {
 
 // Progression du pays en cours (0-100), envoyée à sources.html toutes les 5 s au plus
 let PROG = () => {};
-const gzipA = (b) => new Promise((res, rej) => gzip(b, { level: 6 }, (e, x) => (e ? rej(e) : res(x))));
+const gzipA = (b) => new Promise((res, rej) => gzip(b, { level: 9, memLevel: 9 }, (e, x) => (e ? rej(e) : res(x))));
 // Téléchargement rapide : 8 connexions en parallèle sur des morceaux de 32 Mo (si le serveur l'accepte)
 export async function download(url, file) {
   const UA = { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' };

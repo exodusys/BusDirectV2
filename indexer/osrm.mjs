@@ -124,7 +124,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   for (let x = 0; x < 256; x++) { const name = x.toString(16).padStart(2, '0'), json = JSON.stringify(Object.fromEntries(Object.entries(packs[x]).sort((p, q) => (p[0] < q[0] ? -1 : 1)))); // ordre fixe : même contenu → même empreinte
     const h = createHash('sha1').update(json).digest('hex').slice(0, 12), o = String(old[name] || '').split(':');
     if (o[0] === h && +o[1]) { man[name] = old[name]; bytes += +o[1]; continue; }
-    const body = gzipSync(json, { level: 9 }); bytes += body.length; written++; man[name] = h + ':' + body.length; // compressé (gzip, décompressé par le navigateur)
+    const body = gzipSync(json, { level: 9, memLevel: 9 }); bytes += body.length; written++; man[name] = h + ':' + body.length; // compressé (gzip, décompressé par le navigateur)
     await B.put(`geo/${cc}/sh/${name}.json`, body, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=86400' } }); }
   await B.put(`geo/${cc}/sh/manifest.json`, JSON.stringify(man), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
   console.log(`${cc} : ${written}/256 paquets de tracés écrits (les autres n'ont pas changé)`);

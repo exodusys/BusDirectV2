@@ -9,7 +9,7 @@ import { gzip } from 'node:zlib';
 import { existsSync, rmSync } from 'node:fs';
 
 export const WALK_STEP = 50; // 1 / 0,02°
-const gz = (b) => new Promise((res, rej) => gzip(b, { level: 9 }, (e, x) => (e ? rej(e) : res(x))));
+const gz = (b) => new Promise((res, rej) => gzip(b, { level: 9, memLevel: 9 }, (e, x) => (e ? rej(e) : res(x))));
 const KEEP = ['highway', 'sidewalk', 'sidewalk:both', 'sidewalk:left', 'sidewalk:right', 'footway', 'railway', 'public_transport', 'indoor', 'conveying', 'foot', 'access', 'level', 'ramp', 'ramp:wheelchair', 'incline', 'wheelchair'];
 const HW = 'footway,pedestrian,path,steps,corridor,living_street,elevator,cycleway,residential,service,track,unclassified,tertiary,tertiary_link,secondary,secondary_link,primary,primary_link,platform,road';
 function enc5(coords) { let out = '', pl = 0, pn = 0;
@@ -30,7 +30,7 @@ export async function buildWalk(B, cc, pbf, prog = () => {}) {
     const p = ft.properties || {}, g = ft.geometry?.coordinates;
     if (ft.geometry?.type === 'Point') { // ascenseur (nœud OSM highway=elevator)
       if (p.highway !== 'elevator' || !g) continue; const k = Math.floor(g[1] * WALK_STEP) + '_' + Math.floor(g[0] * WALK_STEP);
-      let a = tiles.get(k); if (!a) tiles.set(k, (a = [])); a.push(['E', +g[0].toFixed(6), +g[1].toFixed(6), p.level || '']); continue; }
+      let a = tiles.get(k); if (!a) tiles.set(k, (a = [])); a.push(['E', +g[0].toFixed(5), +g[1].toFixed(5), p.level || '']); continue; }
     if (!g || g.length < 2) continue;
     if (/^(no|private)$/.test(p.foot || '') || /^(private|no)$/.test(p.access || '')) continue;
     const t = {}; for (const k of KEEP) if (p[k] != null) t[k] = p[k];
