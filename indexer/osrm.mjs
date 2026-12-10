@@ -57,10 +57,10 @@ const hav = (a, b) => { const r = Math.PI / 180, x = (b[0] - a[0]) * r * Math.co
 // Tracés de toutes les sources GTFS installées du pays → geo/<CC>/sh/<xx>.json (256 paquets, compartiment public)
 // Parcours (suites d'arrêts) lus dans le fichier du moteur rapide (index allégé : plus de fichiers de courses)
 async function engineShapes(B, f, meta, segs, pats, prog) {
-  const { gunzipSync } = await import('node:zlib'); const seen = new Set();
+  const { gunzipSync, brotliDecompressSync } = await import('node:zlib'); const seen = new Set();
   for (const h of new Set(Object.values(meta.rt))) { if (seen.has(h)) continue; seen.add(h);
     const o = await B.get(`idx/${f.id}/o/${h}.json`).catch(() => null); if (!o) continue;
-    let u = new Uint8Array(await o.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(gunzipSync(u));
+    let u = new Uint8Array(await o.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(gunzipSync(u)); else { try { u = new Uint8Array(brotliDecompressSync(u)); } catch {} } // moteur en Brotli
     let q = 0; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
     const ver = get(); if (ver < 4) continue; const nS = get(), R = get(), nTr = get(), nT2 = get();
     const nst = new Int32Array(R), ntr = new Int32Array(R); let nRS = 0, nTM = 0; for (let r = 0; r < R; r++) { nst[r] = get(); ntr[r] = get(); nRS += nst[r]; nTM += nst[r] * ntr[r] * 2; }

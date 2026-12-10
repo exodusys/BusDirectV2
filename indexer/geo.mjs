@@ -248,8 +248,8 @@ async function writeCountry(B, cc) {
     let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = body[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; };
     get(); const n0 = get(); for (let i = 0; i < n0; i++) { const l = get(); q += l; }
     const all = new Uint8Array(head.length + body.length - q); all.set(head, 0); all.set(body.subarray(q), head.length);
-    const gzE = await gzipA(all), hE = createHash('sha1').update(all).digest('hex').slice(0, 16), kE = `${pre}${hE}.bin`;
-    used.add(kE); if (!have.has(kE)) await B.put(kE, gzE, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } });
+    const { brotliCompress, constants: ZC } = await import('node:zlib'), gzE = await new Promise((ok, ko) => brotliCompress(all, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: all.length } }, (e, b) => (e ? ko(e) : ok(b)))), hE = createHash('sha1').update(all).digest('hex').slice(0, 16), kE = `${pre}${hE}.bin`;
+    used.add(kE); if (!have.has(kE)) await B.put(kE, gzE, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'br', cacheControl: 'public, max-age=31536000, immutable' } });
     let hist = [], oldAt = null; try { const mo = await B.get(`geo/${cc}/manifest.json`); if (mo) { const { gunzipSync } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); const om = JSON.parse(new TextDecoder().decode(u)); hist = om.engine?.hist || []; if (om.engine?.h === hE) oldAt = om.engine.at; } } catch {}
     const how = process.env.GITHUB_EVENT_NAME === 'schedule' ? 'auto' : 'manuel';
     if (!oldAt) hist = [...hist, { at: Date.now(), how, h: hE, b: gzE.length }].slice(-30); // nouvelle version publiée
