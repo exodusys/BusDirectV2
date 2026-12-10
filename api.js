@@ -36,7 +36,7 @@ async function info(env, id) {
   const load = () => { let p = infoP.get(id); if (!p) { p = (async () => {
     const o = await env.BUCKET.get(`idx/${id}/meta.json`);
     let I = null;
-    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
+    if (o) { I = await o.json(); if (![3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(I.fmt)) I = null; else { I.id = id; I.tileSet = new Set(I.tiles); } }
     mem.infos.set(id, { at: Date.now(), I }); return I;
   })().finally(() => infoP.delete(id)); infoP.set(id, p); } return p; };
   if (c) { if (Date.now() - c.at > 30e3) load().catch(() => {}); return c.I; }
@@ -489,14 +489,14 @@ async function planAt(env, q) {
     ACTIVE = new Set(all.filter((x, i) => ok[i]).map((x) => x.id)); if (!ACTIVE.size) ACTIVE = null; }
   if (from.ref && ACTIVE && !ACTIVE.has(from.ref.I.id)) delete from.ref; // arrêt d'un horaire inactif : on prend l'arrêt équivalent de l'horaire actif
   if (to.ref && ACTIVE && !ACTIVE.has(to.ref.I.id)) delete to.ref;
-  const NR = [250, 500, 750, 1000].includes(+q.get('nearR')) ? +q.get('nearR') : 700; // rayon des arrêts proches : ~700 m (départ et arrivée)
-  const radius = (p, maxS) => (p.ref ? 250 : Math.max(NR, Math.min(1000, maxS || 0))); // au moins ~700 m, jusqu'à la marche permise (15 min → 900 m, ex. Métropole pour Bel-Air)
+  const NR = [250, 500, 750, 1000].includes(+q.get('nearR')) ? +q.get('nearR') : 500; // rayon des arrêts proches (Paramètres)
+  const radius = (p, maxS) => (p.ref ? 250 : NR);
   let origins = await nearStops(env, from, radius(from, preMax), 40); // 40 quais : un gros arrêt (beaucoup de quais) ne cache plus les arrêts voisins
   // depuis une position : tous les arrêts dans le rayon choisi (Paramètres) ; l'app garde ensuite, pour une même ligne et direction, seulement l'arrêt le plus proche
   if (!from.ref) origins = origins.filter((o, i) => i === 0 || o.d <= NR);
   if (from.ref && !origins.some((o) => refKey(o) === refKey(from.ref))) origins.unshift(from.ref);
   const dests = new Map();
-  for (const d of await nearStops(env, to, postMax === 0 ? 30 : Math.max(NR, Math.min(1000, postMax)), 80)) dests.set(refKey(d), d); // 80 quais : en centre-ville (Bel-Air, Rive…) les arrêts voisins ne sont plus coupés
+  for (const d of await nearStops(env, to, postMax === 0 ? 30 : radius(to, postMax), 20)) dests.set(refKey(d), d);
   if (to.ref) dests.set(refKey(to.ref), to.ref);
   const dbg = res.debug = { origins: origins.length, dests: dests.size, oF: [...new Set(origins.map((o) => o.I.id))].join(','), dF: [...new Set([...dests.values()].map((d) => d.I.id))].join(',') }; // diagnostic affiché si aucun trajet
   if (!origins.length || !dests.size) return json(res);
@@ -729,9 +729,8 @@ function rtDecode(u) {
   let days = null, X = null;
   if (ver >= 3) { days = new Map(); const nd = get();
     for (let k = 0; k < nd; k++) { const y = get(), c = get(), on = new Uint8Array((nTr + 7) >> 3); let p = 0; for (let i = 0; i < c; i++) { p += get(); on[p >> 3] |= 1 << (p & 7); } days.set(y, on); } }
-  if (ver >= 4) { const L = get(); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L; }
-  let chg = null; if (X && X.c) { chg = new Int32Array(nS); for (const [g, t] of Object.entries(X.c)) chg[+g] = t; } // temps de changement officiels (gares) // affichage : arrêts, lignes, directions, courses
-  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec, days, X, chg };
+  if (ver >= 4) { const L = get(); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L; } // affichage : arrêts, lignes, directions, courses
+  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec, days, X };
 }
 async function rtData(env, I, ymd) {
   const D0 = await rtData0(env, I, ymd); if (!D0) return null; if (D0.X) ENG.set(I.id, D0);
@@ -803,7 +802,7 @@ async function rtData0(env, I, ymd) {
   return p;
 }
 function rtRaptor(D, starts, targets, t0s, K = 7) {
-  const INF = 0x3fffffff, nS = D.nS, best = new Int32Array(nS).fill(INF), taus = [], par = [], ON = D.on || null, CHG = D.chg || null;
+  const INF = 0x3fffffff, nS = D.nS, best = new Int32Array(nS).fill(INF), taus = [], par = [], ON = D.on || null;
   let tau = new Int32Array(nS).fill(INF), pr = { k: new Int8Array(nS), a: new Int32Array(nS), b: new Int32Array(nS), c: new Int32Array(nS), d: new Int32Array(nS) };
   let marked = [];
   for (const [g, w] of starts) { const t = t0s + w; if (t < tau[g]) { tau[g] = t; best[g] = t; pr.k[g] = 1; marked.push(g); } }
@@ -813,7 +812,7 @@ function rtRaptor(D, starts, targets, t0s, K = 7) {
     const prev = taus[k - 1], cur = prev.slice(), P = { k: new Int8Array(nS), a: new Int32Array(nS), b: new Int32Array(nS), c: new Int32Array(nS), d: new Int32Array(nS) };
     const Q = new Map();
     for (const s of new Set(marked)) for (let o = D.srO[s]; o < D.srO[s + 1]; o++) { const r = D.srR[o], p = D.srP[o], q = Q.get(r); if (q === undefined || p < q) Q.set(r, p); }
-    const nm = []; const MINCH = k > 1 ? 60 : 0, pr0k = par[k - 1].k; // comment on est arrivé à chaque arrêt au tour précédent
+    const nm = []; const MINCH = k > 1 ? 60 : 0;
     for (const [r, p0] of Q) {
       const so = D.rSO[r], n = D.rSO[r + 1] - so, to = D.rTO[r], m = D.rTO[r + 1] - to, ho = D.rHO[r];
       let j = -1, bp = -1, bs = -1;
@@ -821,7 +820,7 @@ function rtRaptor(D, starts, targets, t0s, K = 7) {
         const s = D.rStops[so + p];
         if (j >= 0) { const arr = D.tm[ho + (j * n + p) * 2]; if (arr < best[s] && arr < bestT) { cur[s] = arr; best[s] = arr; P.k[s] = 2; P.a[s] = r; P.b[s] = j; P.c[s] = bp; P.d[s] = bs; nm.push(s); } }
         const need = prev[s]; if (need >= INF) continue;
-        const nd = need + (k > 1 && pr0k[s] === 2 && CHG ? Math.max(MINCH, CHG[s]) : MINCH); // descendu d'un véhicule ici : temps de changement officiel de la gare
+        const nd = need + MINCH;
         if (j >= 0 && D.tm[ho + (j * n + p) * 2 + 1] < nd) continue; // la course actuelle part avant qu'on soit là : rien de mieux
         let lo = 0, hi = j >= 0 ? j : m; // plus tôt possible (courses triées par heure)
         while (lo < hi) { const mid = (lo + hi) >> 1; if (D.tm[ho + (mid * n + p) * 2 + 1] >= nd) hi = mid; else lo = mid + 1; }
@@ -852,40 +851,21 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
   for (const o of origins) if (o.I === I) starts.push([o.g, o.d ? walkSec(o.d) : 0]);
   for (const d of dests.values()) if (d.I === I) targets.push([d.g, walkSec(d.d || 0)]);
   if (!starts.length || !targets.length) return null;
-  const T0 = Date.now(), out = [], found = [];
+  const T0 = Date.now(), out = []; let ts = Math.round((t0 - base) / 1000);
   const oByG = new Map(origins.filter((o) => o.I === I).map((o) => [o.g, o])), dByG = new Map([...dests.values()].filter((d) => d.I === I).map((d) => [d.g, d]));
-  // 1) calcul de tous les trajets (en mémoire, sans lire de fichier) ; si la période passe minuit, suite avec l'horaire du lendemain
-  const W0 = new Map(starts.map(([g, w]) => [g, w])); // temps de marche jusqu'à chaque arrêt de départ
-  const scan = (D, ymd, base) => { let ts = Math.max(0, Math.round((t0 - base) / 1000)); const lim = (t0 - base) / 1000 + win / 1000;
-    for (let k = found.length; k < Math.max(1, n) && ts < lim && Date.now() - T0 < 8e3; k++) {
-      const r = rtRaptor(D, starts, targets, ts); if (!r || !r.chain.length) break;
-      const segs = []; let ok = true;
-      for (const c of r.chain) { if (c.walk) continue;
-        const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
-        if (ap < 0) { ok = false; break; }
-        const gi = D.rTO[c.r] + c.j; segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep: D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1], ms: base + D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1] * 1000 }); }
-      if (!ok || !segs.length) { ts += 120; k--; continue; }
-      if (segs[0].dep > lim) break;
-      if (!found.some((f) => f.segs[0].ti === segs[0].ti && f.segs[0].tymd === segs[0].tymd)) found.push({ r, segs }); else k--;
-      ts = Math.max(ts + 60, segs[0].dep - (W0.get(segs[0].c.from) || 0) + 60); // départ de chez toi (marche comprise) + 1 min : un bus plus loin mais attrapable (ex. 20 à Sierne) n'est plus sauté
-    } };
-  scan(D, ymd, base);
-  const ymd2 = addDays(ymd, 1), base2 = dayBase(I.tz, ymd2);
-  if (found.length < Math.max(1, n) && t0 + win > base2) { const D2 = await rtData(env, I, ymd2).catch(() => null); if (D2) scan(D2, ymd2, base2); } // après minuit : courses du lendemain (ex. 00:20)
-  // départs « à courir » : pas encore partis mais impossibles à attraper en marchant normalement → affichés entre « Maintenant » et « Arrêts atteignables à pied »
-  if (found.length) { const first = Math.min(...found.map((f) => f.segs[0].ms)), s0 = starts.map(([g]) => [g, 0]);
-    let ts = Math.round((t0 - base) / 1000);
-    for (let k = 0; k < 4 && Date.now() - T0 < 8e3; k++) {
-      const r = rtRaptor(D, s0, targets, ts); if (!r || !r.chain.length) break;
-      const segs = []; let ok = true;
-      for (const c of r.chain) { if (c.walk) continue; const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
-        if (ap < 0) { ok = false; break; } const gi = D.rTO[c.r] + c.j, dep = D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1];
-        segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep, ms: base + dep * 1000 }); }
-      if (!ok || !segs.length || segs[0].ms > Math.max(first, t0 + 30 * 60e3)) break;
-      const late = segs[0].ms - (W0.get(segs[0].c.from) || 0) * 1000 < t0; // pas attrapable en marchant normalement
-      if (late && !found.some((f) => f.segs[0].ti === segs[0].ti && f.segs[0].tymd === segs[0].tymd)) found.push({ r, segs });
-      ts = segs[0].dep + 60; } }
-  found.sort((x, y) => x.segs[0].ms - y.segs[0].ms);
+  const lim = (t0 - base) / 1000 + win / 1000, found = [];
+  // 1) calcul de tous les trajets (en mémoire, sans lire de fichier)
+  for (let k = 0; k < Math.max(1, n) && ts < lim && Date.now() - T0 < 8e3; k++) {
+    const r = rtRaptor(D, starts, targets, ts); if (!r || !r.chain.length) break;
+    const segs = []; let ok = true;
+    for (const c of r.chain) { if (c.walk) continue;
+      const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
+      if (ap < 0) { ok = false; break; }
+      const gi = D.rTO[c.r] + c.j; segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep: D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1] }); }
+    if (!ok || !segs.length) { ts += 120; continue; }
+    if (segs[0].dep > lim) break;
+    found.push({ r, segs }); ts = segs[0].dep + 60;
+  }
   // 2) fichiers d'affichage (courses, temps réel) chargés tous en même temps, puis trajets construits en parallèle
   await Promise.all([...new Set(found.flatMap((f) => f.segs.map((x) => x.ti)))].map((ti) => trip(env, I, ti).catch(() => null)));
   const built = await Promise.all(found.map(async ({ r, segs }) => {

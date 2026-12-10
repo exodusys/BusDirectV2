@@ -139,18 +139,13 @@ async function buildIndexInner(B, f, progress) {
   await read('calendar_dates.txt', (r, c) => { const s = r[c.service_id]; (cd[s] = cd[s] || [[], []])[r[c.exception_type] === '1' ? 0 : 1].push(+r[c.date]); });
 
   const stops = [], sIdx = {};
-  const parOf = []; // gare (parent_station) de chaque arrêt / quai
   await read('stops.txt', (r, c) => {
     const lt = +r[c.stop_lat], ln = +r[c.stop_lon];
     if ((!lt && !ln) || (r[c.location_type] && r[c.location_type] !== '0')) return;
-    sIdx[r[c.stop_id]] = stops.length; parOf.push(r[c.parent_station] || '');
+    sIdx[r[c.stop_id]] = stops.length;
     stops.push([r[c.stop_id], r[c.stop_name] || '', +lt.toFixed(6), +ln.toFixed(6), r[c.platform_code] || '']);
   });
 
-  // Temps de changement officiels (transfers.txt) : dans une même gare (from = to) ou entre deux arrêts
-  const chgAt = new Map(), chgPair = new Map();
-  await read('transfers.txt', (r, c) => { const a = r[c.from_stop_id], b = r[c.to_stop_id], ty = r[c.transfer_type], t = +r[c.min_transfer_time] || 0; if (!a || !b || ty === '3' || !t) return;
-    if (a === b) chgAt.set(a, Math.max(chgAt.get(a) || 0, t)); else chgPair.set(a + '|' + b, Math.max(chgPair.get(a + '|' + b) || 0, t)); });
   const svcs = [], svIdx = {}, heads = [], hIdx = {}, trips = [], tIdx = new Map();
   const si = (s) => (svIdx[s] ??= svcs.push(s) - 1), hi = (h) => (hIdx[h] ??= heads.push(h) - 1);
   const shIdx = new Map(); let nSh = 0; // shape_id → numéro (tracés réels, shapes.txt)
@@ -360,16 +355,13 @@ async function buildIndexInner(B, f, progress) {
     for (let i = 0; i < nS; i++) { const x = stops[i], cy = Math.floor(x[2] / G), cx = Math.floor(x[3] / G), kx = Math.cos(x[2] * Math.PI / 180);
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) for (const j of cell.get((cy + dy) + ':' + (cx + dx)) || []) { if (j === i) continue;
         const y = stops[j], d = Math.hypot((y[3] - x[3]) * kx, y[2] - x[2]) * 111320; if (d > 400) continue;
-        let sec = Math.round(60 + d * 1.3 / 1.25); const a = stops[i][0], b = stops[j][0], pa = parOf[i], pb = parOf[j];
-        const off = chgPair.get(a + '|' + b) || (pa && pb && chgPair.get(pa + '|' + pb)) || (pa && pa === pb && chgAt.get(pa)) || 0; if (off > sec) sec = off; // temps officiel (CFF)
-        trTo.push(j); trSec.push(sec); }
+        trTo.push(j); trSec.push(Math.round(60 + d * 1.3 / 1.25)); }
       trOff[i + 1] = trTo.length; }
     const unb = (b) => { const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
     const bitsOf = (ymd) => { const v = months[String(ymd).slice(0, 6)]?.[String(ymd).slice(6)]; return v ? unb(v) : null; };
     const isOn = (b, si) => !!b && !!(b[si >> 3] & (1 << (si & 7)));
     const addD = (ymd, n) => { const d = new Date(Date.UTC(Math.floor(ymd / 10000), Math.floor(ymd / 100) % 100 - 1, ymd % 100) + n * 864e5); return ymdNum(d); };
     const t0d = ymdNum(new Date());
-    const XC = {}; stops.forEach((s, i) => { const t = chgAt.get(s[0]) || (parOf[i] && chgAt.get(parOf[i])) || 0; if (t) XC[i] = t; }); // temps de changement officiel à chaque arrêt
     const XS = stops.map((s, i) => [...s, tileKeys[stopTile[i]]]); // arrêts (nom, position, quai, dalle) pour le fichier du moteur
     const RTD = Math.max(1, Math.min(100, +f.rtDays || 7)); // nombre de jours préparés (Réglages : J+X)
     // Fichier par bloc de P jours (Réglages : fréquence de téléchargement du moteur) : chaque course n'y est qu'une fois,
@@ -380,7 +372,7 @@ async function buildIndexInner(B, f, progress) {
       const ymd = addD(t0d, dd), bt = bitsOf(ymd), bp = bitsOf(addD(ymd, -1)); if (!bt && !bp) continue;
       const L = []; // courses du jour (+ celles de la veille qui roulent après minuit, heures décalées de −24 h)
       for (let t = 0; t < nT; t++) { if (start[t + 1] - start[t] < 2) continue; const sv = trips[t][2];
-        if (isOn(bt, sv)) L.push(t * 2); if (isOn(bp, sv) && cA[ord[start[t + 1] - 1]] >= 86400) L.push(t * 2 + 1); } // les deux : la course d'aujourd'hui ET celle d'hier qui roule encore après minuit (bus de nuit tous les jours)
+        if (isOn(bt, sv)) L.push(t * 2); else if (isOn(bp, sv) && cA[ord[start[t + 1] - 1]] >= 86400) L.push(t * 2 + 1); }
       dayList.push([ymd, L]); }
     for (let b0 = 0; b0 < dayList.length; b0 += PB) {
       const blk = dayList.slice(b0, b0 + PB), ymd = blk[0][0], uni = new Set();
@@ -424,7 +416,7 @@ async function buildIndexInner(B, f, progress) {
       { // v4 : tout l'affichage dans le même fichier (arrêts, lignes, directions, courses) → le téléphone n'a besoin d'aucun autre fichier d'horaire
         const xr = {}, xh = {}, xt = new Array(nTr);
         for (let i = 0; i < nTr; i++) { const tr = trips[tTi[i]]; xt[i] = [tr[0], tr[1], tr[3], tr[4] >= 0 && shapes[tr[4]] ? tr[4] : -1]; xr[tr[1]] ||= routes[tr[1]]; if (!(tr[3] in xh)) xh[tr[3]] = heads[tr[3]]; } // (R est ici le nombre de parcours, pas la fonction)
-        const xb = new TextEncoder().encode(JSON.stringify({ s: XS, r: xr, h: xh, t: xt, c: XC }));
+        const xb = new TextEncoder().encode(JSON.stringify({ s: XS, r: xr, h: xh, t: xt }));
         put(xb.length); if (vn + xb.length > vb.length) { const nb = new Uint8Array(vn + xb.length + 16); nb.set(vb.subarray(0, vn)); vb = nb; } vb.set(xb, vn); vn += xb.length; }
       const all = { buffer: vb.slice(0, vn).buffer };
       const raw = new Uint8Array(all.buffer), d = await sha7(raw), h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`; used.add(key);
@@ -435,7 +427,7 @@ async function buildIndexInner(B, f, progress) {
   // Déploiement étalé (Réglages : sur 1 à 7 jours) : l'ancien fichier du moteur reste valable pour les jours qu'il couvre ;
   // chaque téléphone passe au nouveau à une heure tirée au hasard dans la période (même après un horaire modifié : le fichier est autonome).
   const RTS = Math.max(1, Math.min(14, +f.rtSpread || 1)), rtPrev = {}; let rtAt = Date.now();
-  if (oldMeta && oldMeta.fmt >= 12 && oldMeta.rt) {
+  if (oldMeta && oldMeta.fmt === 12 && oldMeta.rt) {
     let same = true; for (const y of Object.keys(RT)) if (oldMeta.rt[y] !== RT[y]) { same = false; break; }
     if (same && oldMeta.rtAt) rtAt = oldMeta.rtAt;
     if (!same) for (const [y, h] of Object.entries(RT)) { const oh = oldMeta.rt[y], ok = oh && `idx/${f.id}/o/${oh}.json`;
@@ -444,7 +436,7 @@ async function buildIndexInner(B, f, progress) {
   }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 14, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: Math.max(1, Math.min(100, +f.rtDays || 7)), rtb: Math.max(1, Math.min(100, +f.rtBlock || 1)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 12, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: Math.max(1, Math.min(100, +f.rtDays || 7)), rtb: Math.max(1, Math.min(100, +f.rtBlock || 1)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
