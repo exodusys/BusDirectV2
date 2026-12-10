@@ -283,7 +283,7 @@ async function legShape(env, I, tr, r, B, i0, i1) {
 // Tracé d'une étape déjà affichée (la carte le redemande si la liste a été calculée avant que les tracés soient prêts)
 async function legShapeEp(env, q) {
   const [id, ti] = String(q.get('trip') || '').split('|'), I = (await infos(env)).find((x) => x.id === id); if (!I) return json({});
-  await engineLoad(env, Date.now());
+  if (I.rt && I.rt[localYmd(I.tz, Date.now())]) await rtData(env, I, localYmd(I.tz, Date.now())).catch(() => null);
   const { tr, B } = await trip(env, I, +ti), st = tr[4], r = B.r[tr[1]] || ['', '', 3];
   const near = (la, lo, from) => { let bi = -1, bd = Infinity; for (let j = from; j < st.length; j++) { const s = B.s[st[j][0]]; if (!s) continue; const d = (s[2] - la) ** 2 + (s[3] - lo) ** 2; if (d < bd) { bd = d; bi = j; } } return bi; };
   const i0 = near(+q.get('alat'), +q.get('alon'), 0), i1 = near(+q.get('blat'), +q.get('blon'), Math.max(0, i0 + 1)); if (i0 < 0 || i1 <= i0) return json({});
@@ -469,9 +469,11 @@ async function planOld(env, q, j) {
 async function planAt(env, q) {
   const T0 = Date.now(); // durée maximale du calcul : on s'arrête toujours avec ce qui a été trouvé
   const t0 = +new Date(q.get('pageCursor') || q.get('time') || Date.now());
-  // moteur autonome chargé d'abord : arrêts, courses et lignes viennent de ce seul fichier
-  await Promise.all((await infos(env)).filter((x) => x.rt && x.rt[localYmd(x.tz, t0)]).map((x) => rtData(env, x, localYmd(x.tz, t0)).catch(() => null)));
+  // moteur autonome chargé d'abord, seulement pour le pays/la région du trajet (coordonnées lues dans la demande)
+  { const ll = (s) => { const m = /(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/.exec(String(s || '')); return m ? { lat: +m[1], lon: +m[2] } : null; };
+    const pts = [ll(q.get('fromPlace')), ll(q.get('toPlace'))].filter(Boolean); await engineLoad(env, t0, pts.length ? pts : null); }
   const from = await parsePlace(env, q.get('fromPlace')), to = await parsePlace(env, q.get('toPlace'));
+  await engineLoad(env, t0, [from, to]); // (si la demande ne donnait que des identifiants d'arrêts)
   if (!from || !to) return json({ error: 'lieu inconnu' }, 400);
   const n = Math.min(+q.get('numItineraries') || 6, 12), win = Math.min(+q.get('searchWindow') || 5400, 7200) * 1000;
   const preMax = +q.get('maxPreTransitTime') || 900, postMax = q.get('maxPostTransitTime') != null ? +q.get('maxPostTransitTime') : 900;
@@ -729,7 +731,13 @@ function rtDecode(u) {
   let days = null, X = null;
   if (ver >= 3) { days = new Map(); const nd = get();
     for (let k = 0; k < nd; k++) { const y = get(), c = get(), on = new Uint8Array((nTr + 7) >> 3); let p = 0; for (let i = 0; i < c; i++) { p += get(); on[p >> 3] |= 1 << (p & 7); } days.set(y, on); } }
-  if (ver >= 4) { const L = get(); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L; }
+  if (ver >= 4) { const L = get(); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L;
+    if (X && X.v === 2) { // format compact : on reconstruit les lignes habituelles
+      const S = X.s, G = S.g || 10, s = new Array(S.id.length);
+      for (let i = 0; i < s.length; i++) { const la = S.la[i], lo = S.lo[i]; s[i] = [S.id[i], S.names[S.n[i]], la, lo, S.p[i], S.kx[i] || (Math.floor(la * G) + '_' + Math.floor(lo * G))]; }
+      const T = X.t, t = new Array(T.s.length); let prev = '';
+      for (let i = 0; i < t.length; i++) { const id = prev.slice(0, T.p[i]) + T.s[i]; t[i] = [id, T.r[i], T.h[i], T.sh[i]]; prev = id; }
+      X = { s, r: X.r, h: X.h, t, c: X.c }; } }
   let chg = null; if (X && X.c) { chg = new Int32Array(nS); for (const [g, t] of Object.entries(X.c)) chg[+g] = t; } // temps de changement officiels (gares) // affichage : arrêts, lignes, directions, courses
   return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec, days, X, chg };
 }
@@ -756,7 +764,9 @@ function engineNear(D, p, radiusM) {
   return out;
 }
 // charge le moteur du jour pour toutes les sources (arrêts, courses, départs viennent de ce fichier)
-async function engineLoad(env, t) { await Promise.all((await infos(env)).filter((x) => x.rt && x.rt[localYmd(x.tz, t)]).map((x) => rtData(env, x, localYmd(x.tz, t)).catch(() => null))); }
+async function engineLoad(env, t, pts) { // seulement les sources (pays/régions) qui couvrent les points donnés
+  const P = (pts || []).filter((p) => p && isFinite(p.lat) && isFinite(p.lon));
+  await Promise.all((await infos(env)).filter((x) => x.rt && x.rt[localYmd(x.tz, t)] && (!P.length || P.some((p) => inBox(x, p, 0.05)))).map((x) => rtData(env, x, localYmd(x.tz, t)).catch(() => null))); }
 // Départs d'un arrêt calculés depuis le moteur (lignes qui passent à l'arrêt + courses qui roulent ce jour-là)
 async function engineDeps(env, ref, t0, t1, withLast) {
   const { I, g } = ref, y = localYmd(I.tz, t0), out = [], seen = new Set();
@@ -1025,7 +1035,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
 
 async function stoptimes(env, q) {
   const t0 = +new Date(q.get('time') || Date.now()), n = Math.min(+q.get('n') || 20, 100);
-  await engineLoad(env, t0);
+  { const st = String(q.get('stopId') || ''), I0 = (await infos(env)).find((x) => st.startsWith(x.id + '_') || st.startsWith(x.id + '|') || st.startsWith(x.id + ':')); if (I0 && I0.rt && I0.rt[localYmd(I0.tz, t0)]) await rtData(env, I0, localYmd(I0.tz, t0)).catch(() => null); else await engineLoad(env, t0); }
   let refs = [];
   if (q.get('stopId')) { const p = await parsePlace(env, q.get('stopId')); if (p?.ref) refs = [p.ref]; }
   else if (q.get('center')) { const [la, lo] = q.get('center').split(',').map(Number); refs = await nearStops(env, { lat: la, lon: lo }, +q.get('radius') || 100, 10); }
@@ -1057,7 +1067,7 @@ async function mapTrips(env, q) {
   const la0 = Math.min(a[0], b[0]), la1 = Math.max(a[0], b[0]), lo0 = Math.min(a[1], b[1]), lo1 = Math.max(a[1], b[1]);
   const now = +new Date(q.get('startTime') || Date.now()), t1 = +new Date(q.get('endTime') || now + 60e3);
   const out = [], seen = new Set();
-  await engineLoad(env, Date.now());
+  await engineLoad(env, Date.now(), [{ lat: (la0 + la1) / 2, lon: (lo0 + lo1) / 2 }]);
   for (const I of await infos(env)) {
     const E = ENG.get(I.id); if (E && E.X) { const c = { lat: (la0 + la1) / 2, lon: (lo0 + lo1) / 2 }, rad = km(c, { lat: la1, lon: lo1 }) * 1000; if (rad > 15000) continue;
       for (const x of engineNear(E, c, rad)) { const s = x.s; if (s[2] >= la0 && s[2] <= la1 && s[3] >= lo0 && s[3] <= lo1 && out.length < 800) out.push({ name: s[1], stopId: sid(I, x.g, s[5]), lat: s[2], lon: s[3], track: s[4] || undefined }); } continue; } // arrêts de la carte lus dans le moteur
@@ -1137,7 +1147,7 @@ export async function usedIndex(env) {
 // et temps réel en arrière-plan → la première recherche n'attend presque plus le réseau
 export async function warmLight(env, lat, lon) { // préchargement à l'ouverture : seulement le moteur du jour et le temps réel (plus de fichiers d'arrêts/départs par zone)
   const I = await infos(env);
-  await engineLoad(env, Date.now());
+  await engineLoad(env, Date.now(), isFinite(lat) && isFinite(lon) ? [{ lat, lon }] : null); // seulement le pays où tu es
   [...new Set(I.map((x) => x.country))].forEach((cc) => realtime(env, cc).catch(() => {}));
 }
 // Moteur rapide : retélécharge l'horaire du jour de chaque source (après « Vider le cache »)
@@ -1147,10 +1157,9 @@ export async function engineInfo(env) {
   return I.filter((x) => x.rt).map((x) => { const y = localYmd(x.tz, now), h = x.rt[y]; if (!h) return { id: x.id, name: x.name, y, h: null };
     const days = Object.keys(x.rt).filter((k) => x.rt[k] === h).map(Number).sort(); return { id: x.id, name: x.name, y, h, key: `idx/${x.id}/o/${h}.json`, d0: days[0], d1: days[days.length - 1], built: x.built }; });
 }
-export async function warmEngine(env, reset) {
-  if (reset) { rtMem.clear(); mem.infos.clear(); }
-  const I = await infos(env), now = Date.now();
-  await Promise.all(I.filter((x) => x.rt).map((x) => rtData(env, x, localYmd(x.tz, now)).catch(() => null)));
+export async function warmEngine(env, reset, lat, lon) { // après « Vider » : seulement le moteur du pays où tu es
+  if (reset) { rtMem.clear(); mem.infos.clear(); ENG.clear(); }
+  await engineLoad(env, Date.now(), isFinite(lat) && isFinite(lon) ? [{ lat, lon }] : null);
 }
 export async function warm(env) {
   const I = await infos(env);

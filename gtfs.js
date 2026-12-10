@@ -114,8 +114,8 @@ async function sha7(u) { // empreinte : module natif sous Node (plus rapide), We
   if (typeof process !== 'undefined' && process.versions?.node) { crypto7 ||= await import('node:' + 'crypto'); return crypto7.createHash('sha1').update(GZ7).update(u).digest().subarray(0, 8); }
   return new Uint8Array(await crypto.subtle.digest('SHA-1', concat7(u))).subarray(0, 8);
 }
-async function gzip7(raw) { // sous Node : compression en parallèle sur tous les cœurs (sans bloquer les envois), niveau 6
-  if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); return new Promise((res, rej) => zlib7.gzip(raw, { level: 6 }, (e, b) => (e ? rej(e) : res(new Uint8Array(b.buffer, b.byteOffset, b.length))))); }
+async function gzip7(raw) { // sous Node : compression en parallèle sur tous les cœurs (sans bloquer les envois), niveau 9 (fichiers plus petits sur R2)
+  if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); return new Promise((res, rej) => zlib7.gzip(raw, { level: 9, memLevel: 9 }, (e, b) => (e ? rej(e) : res(new Uint8Array(b.buffer, b.byteOffset, b.length))))); }
   return new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
 }
 async function buildIndexInner(B, f, progress) {
@@ -144,7 +144,7 @@ async function buildIndexInner(B, f, progress) {
     const lt = +r[c.stop_lat], ln = +r[c.stop_lon];
     if ((!lt && !ln) || (r[c.location_type] && r[c.location_type] !== '0')) return;
     sIdx[r[c.stop_id]] = stops.length; parOf.push(r[c.parent_station] || '');
-    stops.push([r[c.stop_id], r[c.stop_name] || '', +lt.toFixed(6), +ln.toFixed(6), r[c.platform_code] || '']);
+    stops.push([r[c.stop_id], r[c.stop_name] || '', +lt.toFixed(5), +ln.toFixed(5), r[c.platform_code] || '']); // ~1 m près : fichiers plus légers
   });
 
   // Temps de changement officiels (transfers.txt) : dans une même gare (from = to) ou entre deux arrêts
@@ -369,8 +369,13 @@ async function buildIndexInner(B, f, progress) {
     const isOn = (b, si) => !!b && !!(b[si >> 3] & (1 << (si & 7)));
     const addD = (ymd, n) => { const d = new Date(Date.UTC(Math.floor(ymd / 10000), Math.floor(ymd / 100) % 100 - 1, ymd % 100) + n * 864e5); return ymdNum(d); };
     const t0d = ymdNum(new Date());
+    const XS2 = (() => { const nm = [], nIdx = new Map(), o = { id: [], n: [], la: [], lo: [], p: [], kx: {}, names: nm };
+      stops.forEach((s, i) => { let ni = nIdx.get(s[1]); if (ni == null) { ni = nm.length; nm.push(s[1]); nIdx.set(s[1], ni); }
+        const la = Math.round(s[2] * 1e5) / 1e5, lo = Math.round(s[3] * 1e5) / 1e5, k = tileKeys[stopTile[i]];
+        o.id.push(s[0]); o.n.push(ni); o.la.push(la); o.lo.push(lo); o.p.push(s[4] || ''); if (tileKey(la, lo, GRID) !== k) o.kx[i] = k; });
+      o.g = GRID; return o; })();
     const XC = {}; stops.forEach((s, i) => { const t = chgAt.get(s[0]) || (parOf[i] && chgAt.get(parOf[i])) || 0; if (t) XC[i] = t; }); // temps de changement officiel à chaque arrêt
-    const XS = stops.map((s, i) => [...s, tileKeys[stopTile[i]]]); // arrêts (nom, position, quai, dalle) pour le fichier du moteur
+    const XS = stops.map((s, i) => { const r = [...s, tileKeys[stopTile[i]]]; r[2] = Math.round(r[2] * 1e5) / 1e5; r[3] = Math.round(r[3] * 1e5) / 1e5; return r; }); // positions à ~1 m près (fichier plus léger) // arrêts (nom, position, quai, dalle) pour le fichier du moteur
     const RTD = Math.max(1, Math.min(100, +f.rtDays || 7)); // nombre de jours préparés (Réglages : J+X)
     // Fichier par bloc de P jours (Réglages : fréquence de téléchargement du moteur) : chaque course n'y est qu'une fois,
     // avec pour chaque jour la liste des courses qui roulent → le téléphone ne retélécharge qu'une fois par bloc.
@@ -424,7 +429,11 @@ async function buildIndexInner(B, f, progress) {
       { // v4 : tout l'affichage dans le même fichier (arrêts, lignes, directions, courses) → le téléphone n'a besoin d'aucun autre fichier d'horaire
         const xr = {}, xh = {}, xt = new Array(nTr);
         for (let i = 0; i < nTr; i++) { const tr = trips[tTi[i]]; xt[i] = [tr[0], tr[1], tr[3], tr[4] >= 0 && shapes[tr[4]] ? tr[4] : -1]; xr[tr[1]] ||= routes[tr[1]]; if (!(tr[3] in xh)) xh[tr[3]] = heads[tr[3]]; } // (R est ici le nombre de parcours, pas la fonction)
-        const xb = new TextEncoder().encode(JSON.stringify({ s: XS, r: xr, h: xh, t: xt, c: XC }));
+        // format compact (v2) : colonnes, noms d'arrêts sans doublons, identifiants de courses avec préfixe commun, dalle recalculée dans le téléphone
+        const tid = [], tpl = []; let prev = '';
+        for (const x of xt) { const id = String(x[0]); let k = 0; const mx = Math.min(id.length, prev.length, 255); while (k < mx && id.charCodeAt(k) === prev.charCodeAt(k)) k++; tpl.push(k); tid.push(id.slice(k)); prev = id; }
+        const xc = { v: 2, s: XS2, r: xr, h: xh, t: { p: tpl, s: tid, r: xt.map((x) => x[1]), h: xt.map((x) => x[2]), sh: xt.map((x) => x[3]) }, c: XC };
+        const xb = new TextEncoder().encode(JSON.stringify(xc));
         put(xb.length); if (vn + xb.length > vb.length) { const nb = new Uint8Array(vn + xb.length + 16); nb.set(vb.subarray(0, vn)); vb = nb; } vb.set(xb, vn); vn += xb.length; }
       const all = { buffer: vb.slice(0, vn).buffer };
       const raw = new Uint8Array(all.buffer), d = await sha7(raw), h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`; used.add(key);
