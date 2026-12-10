@@ -248,7 +248,7 @@ async function writeCountry(B, cc) {
     const secOff = {}; for (const [nm, sec] of [['sh', shapeSec], ['walk', walkSec]]) { const b = sec || new Uint8Array(0); put(b.length); grow(b.length); secOff[nm] = [vn, b.length]; vb.set(b, vn); vn += b.length; } // tracés des lignes, puis chemins à pied
     // les suffixes de numéros (« a », « bis »…) ajoutés après l'écriture de la table : on la réécrit en tête
     const body = vb.slice(0, vn), head = (() => { let hb = [], x; const p2 = (v) => { v >>>= 0; while (v > 127) { hb.push((v & 127) | 128); v >>>= 7; } hb.push(v); };
-      p2(1); p2(S.length); for (const t of S) { const b = enc.encode(t); p2(b.length); hb.push(...b); } return Uint8Array.from(hb); })();
+      p2(1); p2(S.length); for (const t of S) { const b = enc.encode(t); p2(b.length); for (const x of b) hb.push(x); } return Uint8Array.from(hb); })();
     // corps sans l'ancienne table : on saute version + table initiale
     let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = body[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; };
     get(); const n0 = get(); for (let i = 0; i < n0; i++) { const l = get(); q += l; }
@@ -344,7 +344,7 @@ export async function main(B) {
       } else { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); } })();
       const walkP = (async () => { const W = await import('./walk.mjs');
         if (TYPES.has('walk')) {
-          const stopsP = shapesP.then(() => { const s = []; for (const p of places.values()) if (p[6] === 's') s.push([p[3], p[2]]); if (shapes?.stops) s.push(...shapes.stops); return s; });
+          const stopsP = shapesP.then(() => { const s = []; for (const p of places.values()) if (p[6] === 's') s.push([p[3], p[2]]); if (shapes?.stops) for (const x of shapes.stops) s.push(x); return s; });
           try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopsP); walkSec = walk?.sec || null; }
           catch (e) { console.error(`${cc} chemins à pied : ${e.message}`); st.errors[cc] = 'chemins à pied : ' + e.message; } }
         else await W.removeWalk(B, cc).catch(() => {}); })();
