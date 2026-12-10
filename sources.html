@@ -33,7 +33,7 @@ details>summary::before{content:'▸';color:var(--mut);transition:transform .15s
 .ok{background:#22c55e33}.no{background:#ef444440}.wa{background:#f59e0b44}
 .tag.lic{cursor:help}
 #tabs{display:flex;gap:6px}#tabs button{flex:1}#tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
-body.inst header,body.inst #catHead,body.inst #catMain,body.inst #bar,body.geo header,body.geo #catHead,body.geo #catMain,body.geo #bar{display:none}body:not(.inst) #instMain{display:none}body:not(.geo) #geoMain{display:none}body:not(.use) #useMain{display:none}body.use header,body.use #catHead,body.use #catMain,body.use #bar{display:none}
+body.inst header,body.inst #catHead,body.inst #catMain,body.inst #bar,body.geo header,body.geo #catHead,body.geo #catMain,body.geo #bar{display:none}body:not(.inst) #instMain{display:none}body:not(.geo) #geoMain{display:none}body:not(.use) #useMain{display:none}body:not(.dep) #depMain{display:none}body.dep header,body.dep #catHead,body.dep #catMain,body.dep #bar{display:none}body.use header,body.use #catHead,body.use #catMain,body.use #bar{display:none}
 #geoCC{display:flex;flex-direction:column;gap:3px;margin:8px 0}.geo-row{padding:6px 10px;border-radius:10px;background:var(--card2)}.geo-h{display:flex;align-items:center;gap:8px}.geo-n{flex:1;display:flex;align-items:center;gap:6px;cursor:pointer;font-size:14px;min-width:0}.geo-chip{margin-left:auto;font-size:12px;opacity:.85;white-space:nowrap}.geo-chip i{font-style:normal;opacity:.6}.geo-row .pbar{margin-top:5px}.geo-row label{display:flex;gap:8px;align-items:center;font-size:15px}.pbar i.indet{width:30%;animation:indet 1.2s ease-in-out infinite}@keyframes indet{0%{margin-left:-30%}100%{margin-left:100%}}.geo-t{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.geo-t label{font-size:13px!important;padding:4px 8px;border-radius:8px;background:#8882}
 .st-ok{color:#22c55e}.st-err{color:#ef4444}.st-wait{color:#f59e0b}
 .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
@@ -57,7 +57,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
 <body>
 <div id="top">
   <h1>Sources GTFS / GTFS‑RT (Europe)</h1>
-  <div id="tabs"><button id="tabCat" class="on">Catalogues</button><button id="tabInst">Installées sur Cloudflare</button><button id="tabGeo">Adresses &amp; lieux</button><button id="tabUse">Consommation</button></div>
+  <div id="tabs"><button id="tabCat" class="on">Catalogues</button><button id="tabInst">Installées sur Cloudflare</button><button id="tabGeo">Adresses &amp; lieux</button><button id="tabUse">Consommation</button><button id="tabDep">Déploiement</button></div>
 </div>
 <header>
   <div id="catHead">
@@ -108,14 +108,12 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <button id="iStop" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter</button>
       <button id="iPubTest" title="Vérifier que l’app peut lire le compartiment public R2 (règle CORS)">🔍 Tester R2 public</button>
       <button id="iPurge" title="Supprimer les index, copies temps réel et fichiers orphelins de R2" style="border-color:#ef4444;color:#ef4444">🗑️ Nettoyer</button>
-      <label class="meta" style="display:flex;align-items:center;gap:6px" title="Le serveur prépare un seul fichier d’horaires pour toute la période ; les téléphones le téléchargent une fois, à partir du lendemain de sa préparation.">⚡ Moteur rapide
-        <select id="iRtd"><option value="1">chaque jour</option><option value="3">chaque 3 jours</option><option value="7">chaque semaine</option><option value="30">chaque mois</option><option value="90">chaque 3 mois</option><option value="0">manuel (jamais auto)</option></select></label>
-      <label class="meta" style="display:flex;align-items:center;gap:6px" title="Les téléphones téléchargent le nouveau fichier du moteur à une heure tirée au hasard dans cette période, en arrière-plan.">📶 Étaler le téléchargement sur
-        <select id="iRts"><option value="1">1 jour</option><option value="2">2 jours</option><option value="3">3 jours</option><option value="7">7 jours</option></select></label>
-      <div class="meta" id="iRtdDates" style="flex-basis:100%;font-size:12.5px;line-height:1.45"></div>
-      <div class="meta" id="iRtdHelp" style="flex-basis:100%;font-size:12px;line-height:1.45;opacity:.85"></div>
       <input id="iq" placeholder="Filtrer les sources installées…" style="flex:1;min-width:120px">
     </div>
+    <div class="card" style="display:block"><b>🔄 Mise à jour des sources installées</b>
+      <div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap;align-items:center"><select id="iAuto"><option value="1">Automatique · chaque jour</option><option value="7">Automatique · chaque semaine</option><option value="30">Automatique · chaque mois</option><option value="90">Automatique · chaque 3 mois</option><option value="0">Manuel</option></select><span class="meta" id="iAutoTxt"></span></div>
+      <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center"><span class="meta">📅 Validité du moteur</span><select id="iVal"><option value="30">1 mois</option><option value="90">3 mois</option><option value="180">6 mois</option><option value="0">Total (tout le calendrier du GTFS)</option></select><span class="meta" id="iValTxt"></span></div>
+      <div class="meta" id="iRtdDates" style="margin-top:6px;font-size:12.5px;line-height:1.45"></div></div>
     <div id="stor" class="card" style="display:block"><b>Stockage Cloudflare R2</b><div class="meta">Calcul…</div></div>
     <div id="prog" class="card" style="display:none;flex-direction:column;align-items:stretch">
       <div><b>Installation</b> <span class="meta" id="progTxt"></span></div>
@@ -162,6 +160,15 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       </div>
     </div>
   </section>
+  <section id="depMain">
+    <div class="card" style="display:block"><b>📶 Déploiement chez les utilisateurs</b>
+      <div class="meta" style="margin-top:4px">Quand un moteur est mis à jour (horaires ou adresses &amp; lieux), chaque téléphone télécharge le nouveau fichier <b>en arrière-plan, à une heure tirée au hasard</b> dans la période choisie, jamais à l’ouverture ni pendant un calcul. En attendant, il garde l’ancien. Un téléphone sans fichier (nouvel utilisateur, cache vidé) le télécharge tout de suite.</div>
+      <div class="row" style="margin-top:8px;gap:8px;align-items:center"><span class="meta">Étaler le téléchargement sur</span><select id="iRts"><option value="1">1 jour</option><option value="2">2 jours</option><option value="3">3 jours</option><option value="7">7 jours</option></select></div>
+      <div class="meta" id="depTxt" style="margin-top:6px"></div></div>
+    <div class="card" style="display:block"><b>⚡ Moteurs publiés</b> <button class="sm" id="depRefresh">Actualiser</button>
+      <div class="meta" style="margin-top:4px">Chaque mise à jour (automatique ou manuelle) publie une nouvelle version du moteur. « Déploiements » = nombre de versions publiées. Le nombre de téléphones qui l’ont déjà téléchargée n’est pas mesuré (aucun suivi des utilisateurs).</div>
+      <div id="depList" style="margin-top:8px"><p class="meta">Chargement…</p></div></div>
+  </section>
   <section id="geoMain">
     <div class="card" style="display:block">
       <div id="ghRunGeo" class="meta" style="margin-bottom:8px"></div>
@@ -169,6 +176,8 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <div class="meta" style="margin-top:4px">Recherche des adresses, villes, quartiers, gares et lieux (POI) dans l’onglet Parcours de l’app, <b>sans serveur externe</b> : GitHub Actions prépare les fichiers, R2 les stocke, le téléphone cherche dedans. Utilisable commercialement (mention des sources affichée dans l’app).</div>
       <div class="meta" style="margin-top:6px">Sources : 🇨🇭 🇱🇮 répertoire officiel des adresses de bâtiments (swisstopo) + lieux OpenStreetMap · autres pays : OpenStreetMap (© contributeurs OpenStreetMap, ODbL), extraits Geofabrik.</div>
     </div>
+    <div class="card" style="display:block"><b>🔄 Mise à jour des adresses &amp; lieux</b>
+      <div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap;align-items:center"><select id="gAuto"><option value="7">Automatique · chaque semaine</option><option value="30">Automatique · chaque mois</option><option value="90">Automatique · chaque 3 mois</option><option value="0">Manuel</option></select><span class="meta" id="gAutoTxt"></span></div></div>
     <div class="card" style="display:block" id="geoState"><b>État</b><div class="meta">Chargement…</div></div>
     <div class="card" style="display:block">
       <b>Pays à inclure</b>
@@ -177,7 +186,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <div id="geoCC"></div>
       <div class="row" style="flex-wrap:wrap"><button class="pri" id="geoRun">💾 Préparer tous les pays cochés</button><button id="geoStop" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter</button></div>
       <div class="meta" id="geoMsg" style="margin-top:6px;white-space:pre-wrap"></div>
-      <div class="meta" style="margin-top:6px">Mise à jour automatique chaque lundi. Un pays décoché est retiré de R2 à la prochaine préparation. Seuls les fichiers modifiés sont réécrits.</div>
+      <div class="meta" style="margin-top:6px">Un pays décoché est retiré de R2 à la prochaine préparation. Seuls les fichiers modifiés sont réécrits.</div>
     </div>
   </section>
   <div id="catMain">
@@ -934,13 +943,13 @@ $('mUpload').onclick=()=>{
 let inst=[], iTimer=null, iOpen=new Set();
 const auth=()=>({'Authorization':'Bearer '+LS('wtok')});
 function showTab(i){
-  const t=i==='use'?'use':i==='geo'?'geo':i?'inst':'cat';
-  document.body.classList.toggle('inst',t==='inst');document.body.classList.toggle('geo',t==='geo');document.body.classList.toggle('use',t==='use');$('tabUse').classList.toggle('on',t==='use');
+  const t=i==='dep'?'dep':i==='use'?'use':i==='geo'?'geo':i?'inst':'cat';
+  document.body.classList.toggle('inst',t==='inst');document.body.classList.toggle('geo',t==='geo');document.body.classList.toggle('use',t==='use');document.body.classList.toggle('dep',t==='dep');$('tabUse').classList.toggle('on',t==='use');$('tabDep').classList.toggle('on',t==='dep');
   $('tabInst').classList.toggle('on',t==='inst');$('tabCat').classList.toggle('on',t==='cat');$('tabGeo').classList.toggle('on',t==='geo');
   SS('tab',t);clearTimeout(iTimer);clearTimeout(gTimer);
-  if(t==='inst')loadInst();else if(t==='geo')loadGeo();else if(t==='use')loadUse();else loadInstalledSet();
+  if(t==='dep')loadDep();else if(t==='inst')loadInst();else if(t==='geo')loadGeo();else if(t==='use')loadUse();else loadInstalledSet();
 }
-$('tabCat').onclick=()=>showTab(false);$('tabInst').onclick=()=>showTab(true);$('tabGeo').onclick=()=>showTab('geo');$('tabUse').onclick=()=>showTab('use');
+$('tabCat').onclick=()=>showTab(false);$('tabInst').onclick=()=>showTab(true);$('tabGeo').onclick=()=>showTab('geo');$('tabUse').onclick=()=>showTab('use');$('tabDep').onclick=()=>showTab('dep');
 // ---------- Onglet « Consommation » ----------
 const fmtN=n=>Math.round(n||0).toLocaleString('fr-CH'), fmtD=s=>new Date(s).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
 const fmtB=b=>b>=1e9?(b/1e9).toFixed(2)+' Go':b>=1e6?(b/1e6).toFixed(1)+' Mo':Math.round((b||0)/1e3)+' Ko';
@@ -1108,7 +1117,7 @@ async function loadInst(){
     let r; try{r=await fetch(w+'/feeds',{cache:'no-store'})}catch(e){throw new Error('le Worker ne répond pas (réseau ou limite Cloudflare dépassée). Réessaie dans un instant.')}
     const txt=await r.text(); let j;
     try{j=JSON.parse(txt);if(j.error&&!j.feeds)throw new Error(j.error)}catch(e){if(j?.error)throw e;throw new Error(/hello world/i.test(txt)?'le Worker n’est pas encore déployé (il répond « Hello world »)':'réponse inattendue du Worker')}
-    inst=j.feeds||[]; window.INDEXER=j.indexer||'worker'; window.RTPOLL=j.rtPoll; renderStorage();
+    inst=j.feeds||[]; window.INDEXER=j.indexer||'worker'; window.RTPOLL=j.rtPoll; renderStorage(); loadEngSizes();
     const lr=j.lastRun, wait=inst.filter(f=>f.kind==='static'&&(f.queued||!f.stat)).length, err=inst.filter(f=>/^erreur/.test(f.stat?.status||'')).length;
     $('iSum').textContent=inst.length+' source(s) installée(s) · '+(wait?wait+' en attente (≈ '+Math.max(1,Math.ceil(wait/10))+' min) · ':'')+(err?err+' en erreur · ':'')+'dernier traitement : '+fmtDate(lr?.at);
     renderInst();
@@ -1144,6 +1153,8 @@ function rtInfo(f){
   if(r.at)return (Date.now()-r.at<Math.max(120e3,(r.gap||30)*3e3)?'⚡':'⏸')+' copié dans R2 il y a '+ago(r.at)+' ('+fmtSize(r.size)+'), toutes les '+(r.gap||30)+' s';
   return '⏳ pas encore copié'+(window.RTPOLL&&window.RTPOLL.skipped?' (au-delà des '+window.RTPOLL.max+' flux suivis : appel direct)':'');
 }
+let ENGB={}; // taille du moteur rapide par source (octets, compressé)
+async function loadEngSizes(){ try{ const j=await (await fetch(LS('wurl')+'/engines',{cache:'no-store'})).json(); ENGB={}; for(const e of j.engines||[]) if(e.kind==='gtfs') ENGB[e.id]=e.b||0; renderInst() }catch{} }
 function renderInst(){
   const q=nrm($('iq').value), groups={};
   inst.filter(f=>fmtOk(f)&&netOk(f)&&offOk(f)).filter(f=>!q||nrm(f.name+' '+f.source+' '+f.id+' '+(f.network||'')+' '+(f.city||'')+' '+(f.stat?.agencies||[]).join(' ')).includes(q)).forEach(f=>(groups[f.country||'?']||=[]).push(f));
@@ -1152,7 +1163,7 @@ function renderInst(){
   for(const c of keys){
     const g=groups[c], gw=g.filter(f=>f.kind==='static'&&(f.queued||!f.stat)).length, ge=g.filter(f=>/^erreur/.test(f.stat?.status||'')).length;
     const det=document.createElement('details');det.open=iOpen.has(c)||(keys.length===1);
-    det.innerHTML=`<summary><span>${flag(c)}</span><span class="cname"></span><span class="cnt">${g.length}${gw?' · ⏳'+gw:''}${ge?' · ❌'+ge:''}</span><button class="sm" title="Supprimer toutes les sources de ce pays">🗑️ Tout</button></summary><div class="items"></div>`;
+    det.innerHTML=`<summary><span>${flag(c)}</span><span class="cname"></span><span class="cnt">${g.length}${(()=>{const t=g.reduce((a,f)=>a+(ENGB[f.id]||0),0);return t?' · ⚡ '+fmtSize(t):''})()}${gw?' · ⏳'+gw:''}${ge?' · ❌'+ge:''}</span><button class="sm" title="Supprimer toutes les sources de ce pays">🗑️ Tout</button></summary><div class="items"></div>`;
     det.querySelector('.cname').textContent=c==='?'?'Pays inconnu':cname(c);
     det.querySelector('summary button').onclick=e=>{e.preventDefault();e.stopPropagation();delCountry(c,g)};
     const box=det.querySelector('.items');
@@ -1283,28 +1294,33 @@ async function rtdDates(){ const el=$('iRtdDates'); if(!el) return;
     const last=Math.max(...ats), next=H?Math.min(...ats)+H*3600e3:null;
     el.innerHTML='🕒 Dernière mise à jour : <b>'+fmt(last)+'</b><br>⏭️ Prochaine : <b>'+(run?'en cours…':H?(next<=Date.now()?'au prochain passage (dans l’heure)':fmt(next)):'manuelle (« Tout mettre à jour »)')+'</b>';
   }catch(e){ el.textContent='' } }
-async function loadFreq(){try{const j=await (await fetch(LS('wurl')+'/settings',{cache:'no-store'})).json();if(j.rtSpread!=null)$('iRts').value=String(j.rtSpread);if(j.rtBlock!=null){$('iRtd').value=String(+j.updateHours===0?0:(+j.rtBlock>1?[3,7,30,90].reduce((a,b)=>Math.abs(b-(+j.rtBlock-5-(+j.rtSpread||1)))<Math.abs(a-(+j.rtBlock-5-(+j.rtSpread||1)))?b:a):1));rtdHelp()}}catch(e){} rtdDates()}
-function rtdHelp(){ const v=+$('iRtd').value, el=$('iRtdHelp'); if(!el) return;
-  const per={1:'1 jour',3:'3 jours',7:'1 semaine',30:'1 mois',90:'3 mois'}[v];
-  el.innerHTML=v===0
-    ?'⚡ <b>Manuel</b> : aucune vérification automatique. Rien n’est retéléchargé ni refait tant que tu n’appuies pas sur « Tout mettre à jour » ou « Mettre à jour » sur une source. Le moteur garde un fichier d’un mois ; au-delà, les téléphones reviennent au calcul plus lent.'
-    :'⚡ <b>Comment ça marche</b> ('+per+')<br>'+
-     '1. <b>'+({1:'Chaque jour',3:'Tous les 3 jours',7:'Chaque semaine',30:'Chaque mois',90:'Tous les 3 mois'}[v])+'</b>, le serveur vérifie chaque source (une seule fois par période). Inchangée : rien n’est retéléchargé. Nouvel horaire publié : la source est réindexée à cette vérification.<br>'+
-     (v===1?'2. Le serveur prépare <b>un petit fichier par jour</b>, 3 jours à l’avance.<br>3. Chaque téléphone télécharge <b>le fichier du jour</b> à sa première ouverture de la journée.'
-           :'2. À chaque vérification, il prépare <b>un seul fichier pour '+per+' + 3 jours de marge</b> (chaque course n’y est qu’une fois).<br>'+
-            '3. Le jour de la préparation, les téléphones <b>gardent leur fichier</b>. <b>Le lendemain</b>, ils téléchargent le nouveau, <b>une seule fois pour toute la période</b>.<br>'+
-            '4. Entre-temps : aucun téléchargement du moteur, calcul immédiat chaque matin.')+
-     (v>1?'<br>📦 <b>Fichier du moteur</b> : il couvre la période choisie, plus 3 jours de sécurité, plus les jours d’étalement. Ici : '+v+' + 3 + '+(+$('iRts').value||1)+' = <b>'+(v+3+(+$('iRts').value||1))+' jours</b>. Par exemple, chaque mois avec 3 jours d’étalement donne environ 30 + 3 + 3 = 36 jours.':'')+('<br>📶 Déploiement : chaque téléphone télécharge le nouveau fichier en arrière-plan à une heure au hasard sur '+(+$('iRts').value||1)+' jour(s), même après un horaire modifié ; en attendant, il garde l’ancien.')+(v>=7?'<br>⚠️ Un nouvel horaire publié entre deux vérifications n’est pris qu’à la vérification suivante (ou avec « Tout mettre à jour »).':'')+(v===90?'<br>Fichier un peu plus gros (vacances, horaires d’été). Il ne dépasse jamais la fin de validité de l’horaire installé.':'') }
-$('iRts').onchange=async()=>{ const x=+$('iRts').value;
-  try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtSpread:x})});const j=await r.json().catch(()=>({}));
-    log(r.ok?'📶 Nouveau fichier du moteur : chaque téléphone le télécharge en arrière-plan à une heure tirée au hasard sur '+x+' jour'+(x>1?'s':'')+' (jamais à l’ouverture). Aussi après un horaire modifié.':'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)} rtdHelp(); try{ await $('iRtd').onchange() }catch{} };
-$('iRts').addEventListener('change',rtdHelp);
-$('iRtd').addEventListener('change',rtdHelp); rtdHelp();
-$('iRtd').onchange=async()=>{
-  const v=+$('iRtd').value, x=v||30, S=+($('iRts')?.value||1), days=x>1?x+3+S:3+S, blk=x>1?days+2:1; // période + 3 jours de marge + jours d'étalement // fichier = période + 3 jours de marge, vérification tous les x jours // « manuel » : moteur mensuel, mais aucune mise à jour automatique
-  try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:days,rtBlock:blk,updateHours:v?v*24:0})});const j=await r.json().catch(()=>({}));
-    log(r.ok?((j.requeued?'🔄 '+j.requeued+' source(s) remises à indexer tout de suite avec la nouvelle durée. ':'')+(v?'⚡ Moteur rapide : '+$('iRtd').selectedOptions[0].text+'. Chaque jour, le serveur vérifie les sources (une source inchangée n’est pas retéléchargée), prépare le fichier de la période suivante quand il le faut, et les téléphones le téléchargent une fois le lendemain.':'⚡ Moteur rapide : mise à jour manuelle. Utilise « Tout mettre à jour » ou « Mettre à jour » sur une source.')):'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)} rtdDates()
-};
+async function loadFreq(){try{const j=await (await fetch(LS('wurl')+'/settings',{cache:'no-store'})).json();
+  if(j.rtSpread!=null&&$('iRts'))$('iRts').value=String(j.rtSpread);
+  const H=+j.updateHours; $('iAuto').value=String(H===0?0:[1,7,30,90].reduce((a,b)=>Math.abs(b*24-H)<Math.abs(a*24-H)?b:a)); const D=j.rtDays??7; $('iVal').value=String(D===0?0:[30,90,180].reduce((a,b)=>Math.abs(b-D)<Math.abs(a-D)?b:a)); autoTxt(); depTxt() }catch(e){} rtdDates()}
+function autoTxt(){ const v=+$('iAuto').value, d=+$('iVal').value;
+  $('iAutoTxt').textContent=v?`Vérification ${{1:'chaque jour',7:'chaque semaine',30:'chaque mois',90:'tous les 3 mois'}[v]} : une source inchangée n’est pas retéléchargée.`:'Rien d’automatique : utilise « Tout mettre à jour » ou « Mettre à jour » sur une source.';
+  $('iValTxt').textContent=d?`Le moteur contient les horaires des ${d} prochains jours (moins si le GTFS s’arrête avant). Fichier téléchargé une fois par téléphone, puis à chaque nouvelle version.`:'Le moteur contient tous les jours prévus par le calendrier du GTFS (jusqu’à sa date de fin, 400 jours max). Fichier plus gros, téléchargé une seule fois par version.' }
+function depTxt(){ const S=+($('iRts')?.value||1); if($('depTxt')) $('depTxt').textContent=`Chaque nouveau moteur est téléchargé par les téléphones sur ${S} jour${S>1?'s':''} (heure au hasard par téléphone), aussi après un horaire modifié.` }
+async function saveAuto(){ const v=+$('iAuto').value, d=+$('iVal').value, S=+($('iRts')?.value||1);
+  try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:d,rtBlock:d?d+2:1,updateHours:v?v*24:0,rtSpread:S})});const j=await r.json().catch(()=>({}));
+    log(r.ok?((j.requeued?'🔄 '+j.requeued+' source(s) remises à indexer avec la nouvelle validité. ':'')+'✅ Réglage enregistré.'):'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)} rtdDates() }
+$('iVal').onchange=()=>{ autoTxt(); saveAuto() };
+$('iAuto').onchange=()=>{ autoTxt(); saveAuto() };
+$('iRts').onchange=()=>{ autoTxt(); depTxt(); saveAuto() };
+// Page Déploiement : moteurs publiés (horaires + adresses & lieux)
+async function loadDep(){ loadFreq(); const box=$('depList'); box.innerHTML='<p class="meta">Chargement…</p>';
+  try{ const j=await (await fetch(LS('wurl')+'/engines',{cache:'no-store'})).json(), E=j.engines||[];
+    const f=t=>t?new Date(t).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'—', d=y=>{y=String(y||'');return y?y.slice(6)+'.'+y.slice(4,6)+'.'+y.slice(0,4):''};
+    box.innerHTML=E.length?E.map(e=>`<div class="geo-row" style="margin-bottom:6px"><div class="geo-h"><b>${e.kind==='geo'?'🏠':'⚡'} ${esc(e.name)}</b><span class="geo-chip">${e.deploys||1} déploiement${(e.deploys||1)>1?'s':''}</span></div>
+      <div class="meta">${e.kind==='geo'?'Adresses &amp; lieux':'Horaires'} · mis à jour le ${f(e.at)} (${e.how==='auto'?'automatique':e.how==='manuel'?'manuel':'—'})${e.d0?' · du '+d(e.d0)+' au '+d(e.d1):''}${e.b?' · '+fmtSize(e.b):''}${e.n?' · '+e.n.toLocaleString('fr-CH')+' entrées':''}${e.prev?' · <span class="st-wait">déploiement en cours (ancien fichier encore servi)</span>':''}</div>
+      ${(e.hist||[]).length>1?'<div class="meta" style="font-size:12px;opacity:.8">Versions : '+e.hist.slice(-5).reverse().map(x=>f(x.at)).join(' · ')+'</div>':''}</div>`).join(''):'<p class="meta">Aucun moteur publié pour l’instant.</p>';
+  }catch(e){ box.innerHTML='<p class="meta">Erreur : '+esc(e.message)+'</p>' } }
+$('depRefresh').onclick=loadDep;
+// Adresses & lieux : mise à jour automatique ou manuelle
+async function loadGAuto(){ try{ const j=await (await fetch(LS('wurl')+'/geo',{cache:'no-store'})).json(); $('gAuto').value=String(j.auto??7); gAutoTxt() }catch{} }
+function gAutoTxt(){ const v=+$('gAuto').value; $('gAutoTxt').textContent=v?`GitHub Actions refait les pays cochés ${{7:'chaque semaine',30:'chaque mois',90:'tous les 3 mois'}[v]} ; seuls les fichiers modifiés sont réécrits.`:'Rien d’automatique : utilise « Préparer tous les pays cochés ».' }
+$('gAuto').onchange=async()=>{ gAutoTxt(); try{ const r=await fetch(LS('wurl')+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({auto:+$('gAuto').value})}); const j=await r.json().catch(()=>({})); if($('geoMsg')) $('geoMsg').textContent=r.ok?'🔄 '+$('gAutoTxt').textContent:'Erreur '+r.status+' : '+(j.error||'jeton ?') }catch(e){} };
+loadGAuto();
 $('iPubTest').onclick=async()=>{
   try{
     const j=await (await fetch(LS('wurl')+'/public',{cache:'no-store'})).json(), base=String(j.base||'').replace(/\/$/,'');
@@ -1328,7 +1344,7 @@ $('showOld').onchange=()=>{SS('showOld',$('showOld').checked?'1':'0');render()};
 $('showInst').onchange=()=>{SS('showInst',$('showInst').checked?'1':'0');render()};
 render();
 loadInstalledSet();
-if(LS('tab')==='inst')showTab(true); else if(LS('tab')==='geo')showTab('geo'); else if(LS('tab')==='use')showTab('use');
+if(LS('tab')==='inst')showTab(true); else if(LS('tab')==='geo')showTab('geo'); else if(LS('tab')==='use')showTab('use'); else if(LS('tab')==='dep')showTab('dep');
 </script>
 <script>
 document.querySelectorAll('.fFmt,.fNet,.fOff').forEach(el=>{ const k=el.classList.contains('fFmt')?'fFmt':el.classList.contains('fNet')?'fNet':'fOff'; el.value=LS(k)||'all';

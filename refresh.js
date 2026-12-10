@@ -85,14 +85,15 @@ const progressOf = (env, f) => async (pct, step, w) => {
 async function rtStale(env, id) {
   const cm = await env.BUCKET.get(`idx/${id}/meta.json`); if (!cm) return true;
   const m = await cm.json().catch(() => ({})); if (m.fmt !== INDEX_FMT) return true;
-  const S = await getSettings(env), X = +S.rtDays || 7; if ((m.rtd || 7) !== X || (m.rtb || 1) !== (+S.rtBlock || 1)) return true; // réglage du moteur modifié
+  const S = await getSettings(env), X = S.rtDays ?? 7; if ((m.rtd ?? 7) !== X || (m.rtb || 1) !== (+S.rtBlock || 1)) return true; // réglage du moteur modifié
   const days = Object.keys(m.rt || {}).map(Number); if (!days.length) return false;
   const H = +S.updateHours || 0, M = (H > 0 ? Math.max(X <= 3 ? 1 : 2, Math.ceil(H / 24) + 1) : 2) + (+S.rtSpread || 1); // + jours d'étalement : l'ancien fichier doit tenir pendant le déploiement // le fichier doit tenir jusqu'à la prochaine vérification (+1 jour)
   const d = new Date(Date.now() + M * 864e5), lim = d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
-  return Math.max(...days) < lim;
+  if (X === 0) return false; // « Total » : couvre tout le calendrier du GTFS, refait seulement quand le GTFS change
+  return (m.rtEnd || Math.max(...days)) < lim;
 }
 async function refreshInner(env, f, force) {
-  { const S = await getSettings(env); f = { ...f, rtDays: +S.rtDays || 7, rtBlock: +S.rtBlock || 1, rtSpread: +S.rtSpread || 1, slim: S.slim !== false }; }
+  { const S = await getSettings(env); f = { ...f, rtDays: S.rtDays ?? 7, rtBlock: +S.rtBlock || 1, rtSpread: +S.rtSpread || 1, slim: S.slim !== false, how: force ? 'manuel' : 'auto' }; }
   const prog = progressOf(env, f);
   // Fichier importé à la main : déjà dans R2, on l'indexe seulement
   if (f.uploaded) {

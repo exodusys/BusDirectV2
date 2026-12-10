@@ -122,18 +122,33 @@ const H = {
         'Cache-Control': versioned ? 'public, max-age=604800, immutable' : key.startsWith('rt/') ? 'public, max-age=10' : 'public, max-age=60',
         'X-At': obj.customMetadata?.at || '' } });
     }
+    // Moteurs publiés (page Déploiement) : horaires (une source installée = un moteur) et adresses & lieux (un pays = un moteur)
+    if (p === '/engines' && req.method === 'GET') {
+      const out = [], feeds = (await getConfig(env)).filter((f) => f.kind === 'static');
+      await Promise.all(feeds.map(async (f) => { const o = await env.BUCKET.get(`idx/${f.id}/meta.json`).catch(() => null); if (!o) return; const m = await o.json().catch(() => null); if (!m || !m.rt) return;
+        const days = Object.keys(m.rt).map(Number).sort(), last = m.rtHist && m.rtHist.at(-1);
+        const hs = [...new Set(Object.values(m.rt))], b = (await Promise.all(hs.map((h) => env.BUCKET.head(`idx/${f.id}/o/${h}.json`).then((x) => x?.size || 0).catch(() => 0)))).reduce((a, x) => a + x, 0);
+        out.push({ kind: 'gtfs', id: f.id, name: f.name || f.id, at: m.rtAt || m.built, how: last?.how, d0: days[0], d1: days.at(-1), b: b || last?.b, deploys: (m.rtHist || []).length || 1, hist: m.rtHist || [], prev: Object.keys(m.rtPrev || {}).length > 0 }); }));
+      const ixo = await env.BUCKET.get('geo/index.json').catch(() => null), ix = ixo ? await gunzipJson(ixo).catch(() => ({})) : {};
+      await Promise.all(Object.keys(ix.countries || {}).map(async (cc) => { const o = await env.BUCKET.get(`geo/${cc}/manifest.json`).catch(() => null); if (!o) return; const m = await gunzipJson(o).catch(() => null); if (!m || !m.engine) return;
+        out.push({ kind: 'geo', id: cc, name: cc, at: m.engine.at || m.at, how: m.engine.how, b: m.engine.b, n: m.engine.n, deploys: (m.engine.hist || []).length || 1, hist: m.engine.hist || [] }); }));
+      out.sort((a, b) => (a.kind > b.kind) - (a.kind < b.kind) || String(a.name).localeCompare(String(b.name)));
+      return json({ engines: out }, 200, { 'Cache-Control': 'no-store' });
+    }
     // Base d'adresses, lieux et POI (préparée par GitHub Actions)
     if (p === '/geo' && req.method === 'GET') {
       const [c, st, ix] = await Promise.all([env.CFG.get('geo'), env.CFG.get('geo_status'), env.BUCKET.get('geo/index.json')]);
       const cfg = JSON.parse(c || '{}'), feedCC = [...new Set((await getConfig(env)).map((f) => String(f.country || '').toUpperCase()).filter(Boolean))];
-      return json({ countries: cfg.countries || null, types: cfg.types || {}, feedCountries: feedCC, status: JSON.parse(st || 'null'), index: ix ? await gunzipJson(ix) : { countries: {} } }, 200, { 'Cache-Control': 'no-store' });
+      return json({ auto: cfg.auto ?? 7, countries: cfg.countries || null, types: cfg.types || {}, feedCountries: feedCC, status: JSON.parse(st || 'null'), index: ix ? await gunzipJson(ix) : { countries: {} } }, 200, { 'Cache-Control': 'no-store' });
     }
     if (p === '/geo' && req.method === 'PUT') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       const b = await req.json().catch(() => ({}));
+      const prevCfg = JSON.parse((await env.CFG.get('geo')) || '{}');
+      if (b.auto != null && !b.countries) { const a = +b.auto; if (![0, 7, 30, 90].includes(a)) return json({ error: 'fréquence invalide' }, 400); await env.CFG.put('geo', JSON.stringify({ ...prevCfg, auto: a })); return json({ ok: true, auto: a }); } // mise à jour auto / manuelle
       const countries = [...new Set((b.countries || []).map((c) => String(c).toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))];
       const types = {}; for (const [c, t] of Object.entries(b.types || {})) if (/^[A-Z]{2}$/.test(c)) types[c] = (t || []).filter((x) => ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'walk', 'near'].includes(x));
-      await env.CFG.put('geo', JSON.stringify({ countries, types }));
+      await env.CFG.put('geo', JSON.stringify({ ...prevCfg, countries, types }));
       return json({ ok: true, countries, types });
     }
     if (p === '/geo/run' && req.method === 'POST') {
@@ -285,15 +300,15 @@ const H = {
       if (req.method === 'GET') return json(await getSettings(env), 200, { 'Cache-Control': 'no-store' });
       if (req.method === 'PUT') {
         if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
-        const b = await req.json().catch(() => ({})), cur = await getSettings(env), was = (cur.rtDays || 7) + ':' + (cur.rtBlock || 1);
+        const b = await req.json().catch(() => ({})), cur = await getSettings(env), was = (cur.rtDays ?? 7) + ':' + (cur.rtBlock || 1);
         if (b.updateHours != null) { const h = +b.updateHours; if (!(h >= 0 && h <= 24 * 90)) return json({ error: 'fréquence invalide' }, 400); cur.updateHours = h; }
         if (b.rtSpread != null) { const x = +b.rtSpread; if (!(x >= 1 && x <= 14)) return json({ error: 'étalement invalide' }, 400); cur.rtSpread = Math.round(x); }
-        if (b.rtBlock != null) { const x = +b.rtBlock; if (!(x >= 1 && x <= 100)) return json({ error: 'fréquence du moteur invalide' }, 400); cur.rtBlock = Math.round(x); }
-        if (b.rtDays != null) { const x = +b.rtDays; if (!(x >= 1 && x <= 100)) return json({ error: 'nombre de jours invalide' }, 400); cur.rtDays = Math.round(x); }
+        if (b.rtBlock != null) { const x = +b.rtBlock; if (!(x >= 1 && x <= 402)) return json({ error: 'fréquence du moteur invalide' }, 400); cur.rtBlock = Math.round(x); }
+        if (b.rtDays != null) { const x = +b.rtDays; if (!(x === 0 || (x >= 1 && x <= 400))) return json({ error: 'nombre de jours invalide' }, 400); cur.rtDays = Math.round(x); }
         await env.CFG.put('settings', JSON.stringify(cur));
         // moteur rapide modifié : toutes les sources sont refaites tout de suite (sans attendre la prochaine vérification)
         let requeued = 0;
-        if ((cur.rtDays || 7) + ':' + (cur.rtBlock || 1) !== was) { const ids = (await getConfig(env)).filter((f) => f.kind === 'static').map((f) => f.id); if (ids.length) { await queue(env, ids); requeued = ids.length; try { kick(env, ctx); } catch {} } }
+        if ((cur.rtDays ?? 7) + ':' + (cur.rtBlock || 1) !== was) { const ids = (await getConfig(env)).filter((f) => f.kind === 'static').map((f) => f.id); if (ids.length) { await queue(env, ids); requeued = ids.length; try { kick(env, ctx); } catch {} } }
         return json({ ok: true, requeued, ...cur });
       }
     }

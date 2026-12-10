@@ -347,7 +347,7 @@ async function buildIndexInner(B, f, progress) {
   // Pour chaque jour (aujourd'hui − 1 → + 7) : courses groupées par parcours identique (« routes » RAPTOR), heures en tableaux d'entiers,
   // lignes passant par chaque arrêt et correspondances à pied (≤ 400 m). Un seul fichier par jour → calcul en mémoire, en millisecondes.
   const oldObj = await B.get(`idx/${f.id}/meta.json`).catch(() => null), oldMeta = oldObj ? await oldObj.json().catch(() => null) : null;
-  const RT = {};
+  const RT = {}, RTB = {}; let rtEnd = 0; // taille compressée de chaque fichier du moteur
   if (typeof process !== 'undefined' && process.versions?.node && nT) {
     await progress(99, 'Moteur rapide : préparation');
     const nS = stops.length;
@@ -378,10 +378,13 @@ async function buildIndexInner(B, f, progress) {
       o.g = GRID; return o; })();
     const XC = {}; stops.forEach((s, i) => { const t = chgAt.get(s[0]) || (parOf[i] && chgAt.get(parOf[i])) || 0; if (t) XC[i] = t; }); // temps de changement officiel à chaque arrêt
     const XS = stops.map((s, i) => { const r = [...s, tileKeys[stopTile[i]]]; r[2] = Math.round(r[2] * 1e5) / 1e5; r[3] = Math.round(r[3] * 1e5) / 1e5; return r; }); // positions à ~1 m près (fichier plus léger) // arrêts (nom, position, quai, dalle) pour le fichier du moteur
-    const RTD = Math.max(1, Math.min(100, +f.rtDays || 7)); // nombre de jours préparés (Réglages : J+X)
+    const lastDay = Object.keys(months).sort().map((m) => Object.keys(months[m]).sort().map((d) => +(m + d))).flat().pop() || t0d;
+    const toEnd = Math.max(1, Math.round((Date.UTC(+String(lastDay).slice(0, 4), +String(lastDay).slice(4, 6) - 1, +String(lastDay).slice(6)) - Date.UTC(+String(t0d).slice(0, 4), +String(t0d).slice(4, 6) - 1, +String(t0d).slice(6))) / 864e5));
+    // validité du moteur (Sources → Installées) : 1, 3, 6 mois, ou 0 = tout le calendrier du GTFS
+    const RTD = +f.rtDays === 0 ? Math.min(400, toEnd) : Math.max(1, Math.min(400, Math.min(+f.rtDays || 7, toEnd + 1)));
     // Fichier par bloc de P jours (Réglages : fréquence de téléchargement du moteur) : chaque course n'y est qu'une fois,
     // avec pour chaque jour la liste des courses qui roulent → le téléphone ne retélécharge qu'une fois par bloc.
-    const PB = Math.max(1, Math.min(100, +f.rtBlock || 1));
+    const PB = +f.rtDays === 0 ? RTD + 2 : Math.max(1, Math.min(402, +f.rtBlock || 1));
     const dayList = [];
     for (let dd = -1; dd <= RTD; dd++) {
       const ymd = addD(t0d, dd), bt = bitsOf(ymd), bp = bitsOf(addD(ymd, -1)); if (!bt && !bp) continue;
@@ -389,6 +392,7 @@ async function buildIndexInner(B, f, progress) {
       for (let t = 0; t < nT; t++) { if (start[t + 1] - start[t] < 2) continue; const sv = trips[t][2];
         if (isOn(bt, sv)) L.push(t * 2); if (isOn(bp, sv) && cA[ord[start[t + 1] - 1]] >= 86400) L.push(t * 2 + 1); } // les deux : la course d'aujourd'hui ET celle d'hier qui roule encore après minuit (bus de nuit tous les jours)
       dayList.push([ymd, L]); }
+    rtEnd = dayList.length ? dayList[dayList.length - 1][0] : 0;
     for (let b0 = 0; b0 < dayList.length; b0 += PB) {
       const blk = dayList.slice(b0, b0 + PB), ymd = blk[0][0], uni = new Set();
       for (const [, L] of blk) for (const x of L) uni.add(x);
@@ -439,12 +443,16 @@ async function buildIndexInner(B, f, progress) {
         put(xb.length); if (vn + xb.length > vb.length) { const nb = new Uint8Array(vn + xb.length + 16); nb.set(vb.subarray(0, vn)); vb = nb; } vb.set(xb, vn); vn += xb.length; }
       const all = { buffer: vb.slice(0, vn).buffer };
       const raw = new Uint8Array(all.buffer), d = await sha7(raw), h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`; used.add(key);
-      if (!have.has(key)) { const gz = await gzip7(raw); have.add(key); wb += gz.length; written++; await B.put(key, gz, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); }
+      if (!have.has(key)) { const gz = await gzip7(raw); RTB[h] = gz.length; have.add(key); wb += gz.length; written++; await B.put(key, gz, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); }
       for (const [y] of blk) RT[y] = h; console.log(`${f.id} : moteur rapide ${ymd} (${blk.length} j) — ${R} parcours, ${nTr} courses, ${(raw.length / 1e6).toFixed(1)} Mo`);
     }
   }
   // Déploiement étalé (Réglages : sur 1 à 7 jours) : l'ancien fichier du moteur reste valable pour les jours qu'il couvre ;
   // chaque téléphone passe au nouveau à une heure tirée au hasard dans la période (même après un horaire modifié : le fichier est autonome).
+  // historique des versions publiées du moteur (page Déploiement)
+  let rtHist = (oldMeta && oldMeta.rtHist) || [];
+  { const changed = !oldMeta || !oldMeta.rt || Object.keys(RT).some((y) => oldMeta.rt[y] !== RT[y]);
+    if (changed && Object.keys(RT).length) { const h0 = Object.values(RT)[0]; rtHist = [...rtHist, { at: Date.now(), how: f.how || 'auto', h: h0, b: RTB[h0] || (oldMeta && oldMeta.rtHist || []).find((x) => x.h === h0)?.b }].slice(-30); } }
   const RTS = Math.max(1, Math.min(14, +f.rtSpread || 1)), rtPrev = {}; let rtAt = Date.now();
   if (oldMeta && oldMeta.fmt >= 12 && oldMeta.rt) {
     let same = true; for (const y of Object.keys(RT)) if (oldMeta.rt[y] !== RT[y]) { same = false; break; }
@@ -455,7 +463,7 @@ async function buildIndexInner(B, f, progress) {
   }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 14, slim: SLIM, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: Math.max(1, Math.min(100, +f.rtDays || 7)), rtb: Math.max(1, Math.min(100, +f.rtBlock || 1)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 14, slim: SLIM, rtHist, rtEnd, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: f.rtDays ?? 7, rtb: +f.rtBlock || 1, h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
