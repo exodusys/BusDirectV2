@@ -133,8 +133,23 @@ async function refreshInner(env, f, force) {
   if (len && !enc && typeof FixedLengthStream !== 'undefined') { const fl = new FixedLengthStream(len); r.body.pipeTo(fl.writable); body = fl.readable; }
   else if (typeof process !== 'undefined' && process.versions?.node) {
     // GitHub Actions : téléchargement par morceaux avec progression (Mo reçus / total)
+    let rAlt = null;
+    // gros fichier : 8 connexions en parallèle (morceaux Range), beaucoup plus rapide
+    if (len > 30e6 && /bytes/i.test(r.headers.get('Accept-Ranges') || '') && !enc) {
+      try { r.body.cancel().catch(() => {}); const P = 8, sz = Math.ceil(len / P), out = new Uint8Array(len); let got = 0, last = 0;
+        await Promise.all(Array.from({ length: P }, async (_, k) => { let a = k * sz; const z = Math.min(len, a + sz) - 1;
+          for (let t = 0; a <= z; t++) { if (t > 6) throw new Error('morceau ' + k + ' : trop de coupures');
+            try { const [u2, h2] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-GTFS-sync', Range: `bytes=${a}-${z}` }); const r2 = await fetch(u2, { headers: h2, redirect: 'follow' });
+              if (r2.status !== 206) throw new Error('reprise impossible (' + r2.status + ')'); const rd2 = r2.body.getReader();
+              for (;;) { const { done, value } = await rd2.read(); if (done) break; out.set(value, a); a += value.length; got += value.length;
+                if (Date.now() - last > 3000) { last = Date.now(); prog(5 + Math.round((got / len) * 20), 'Téléchargement ' + Math.round(got / 1e6) + ' / ' + Math.round(len / 1e6) + ' Mo (8 connexions)').catch(() => {}); } }
+            } catch (e) { if (/reprise impossible/.test(e.message)) throw e; await new Promise((ok) => setTimeout(ok, 2000 * (t + 1))); } } }));
+        body = Buffer.from(out.buffer); await prog(26, 'Envoi vers R2 (' + Math.round(len / 1e6) + ' Mo)');
+      } catch (e) { console.log(f.id + ' : téléchargement parallèle impossible (' + e.message + '), téléchargement simple'); body = null;
+        const [u3, h3] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-GTFS-sync' }); rAlt = await fetch(u3, { headers: h3, redirect: 'follow' }); } }
+    if (!body) {
     // connexion coupée par le serveur (« terminated ») : on reprend là où on en était (Range), jusqu'à 5 fois
-    const chunks = []; let got = 0, last = 0, rd = r.body.getReader(), tries = 0;
+    const chunks = []; let got = 0, last = 0, rd = (rAlt || r).body.getReader(), tries = 0;
     for (;;) { let x; try { x = await rd.read(); } catch (e) {
         if (++tries > 5) throw new Error('téléchargement interrompu par le serveur (' + (e.message || e) + '), réessaie plus tard');
         await new Promise((ok) => setTimeout(ok, 3000 * tries)); await prog(5, 'Connexion coupée, reprise (' + tries + '/5) à ' + Math.round(got / 1e6) + ' Mo').catch(() => {});
@@ -146,6 +161,7 @@ async function refreshInner(env, f, force) {
       if (Date.now() - last > 3000) { last = Date.now(); await prog(5 + (len ? Math.round((got / len) * 20) : 10), 'Téléchargement ' + Math.round(got / 1e6) + (len ? ' / ' + Math.round(len / 1e6) : '') + ' Mo').catch((e) => { if (e instanceof Cancelled) throw e; }); } }
     body = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
     await prog(26, 'Envoi vers R2 (' + Math.round(body.length / 1e6) + ' Mo)');
+    }
   }
   else body = await r.arrayBuffer();
   if (!(len || body.byteLength)) return { id: f.id, status: 'erreur fichier vide' };
