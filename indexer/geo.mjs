@@ -63,7 +63,12 @@ export async function download(url, file) {
   }
   return downloadOne(url, file);
 }
-async function downloadOne(url, file) {
+async function downloadOne(url, file) { // jusqu'à 5 essais (coupure réseau : « fetch failed »)
+  for (let t = 0; ; t++) { try { return await downloadOnce(url, file); }
+    catch (e) { const why = e.cause?.code || e.cause?.message || ''; console.error(`téléchargement ${url} : ${e.message}${why ? ' (' + why + ')' : ''} — essai ${t + 1}/5`);
+      if (t >= 4) throw new Error(`téléchargement impossible (${new URL(url).host}) : ${e.message}${why ? ' — ' + why : ''}`); await new Promise((r) => setTimeout(r, 5000 * (t + 1))); } }
+}
+async function downloadOnce(url, file) {
   if (existsSync(file)) rmSync(file);
   const r = await fetch(url, { headers: { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' } });
   if (!r.ok) throw new Error(url + ' : HTTP ' + r.status);
@@ -349,7 +354,7 @@ export async function main(B) {
       const wc = await writeCountry(B, cc); index.countries[cc] = { ...wc, colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, sizes: { ...(wc.sizes || {}), ...(colorsB ? { colors: colorsB } : {}), ...(shapes?.bytes ? { shapes: shapes.bytes } : {}), ...(walk?.bytes ? { walk: walk.bytes } : {}) }, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
       await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
       st.done.push(cc); st.cpct = 100;
-    } catch (e) { console.error(`${cc} : ${e.message}`); st.errors[cc] = e.message; streets.clear(); places.clear(); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); }
+    } catch (e) { const why = e.cause?.code || e.cause?.message || ''; const msg = (st.cstep ? st.cstep + ' : ' : '') + e.message + (why ? ' (' + why + ')' : ''); console.error(`${cc} : ${msg}`, e); st.errors[cc] = msg; streets.clear(); places.clear(); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); }
   }
   await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
   st.running = false; st.endedAt = new Date().toISOString(); await status('terminé');
