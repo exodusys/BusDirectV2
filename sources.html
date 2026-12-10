@@ -798,6 +798,9 @@ function card(f){
   cb.onchange=()=>{cb.checked?sel.set(f.id,f):sel.delete(f.id);saveSel();render(true)};
   return d;
 }
+// taille totale : des sources cochées s'il y en a, sinon de toutes celles du pays (estimation si certaines tailles sont inconnues)
+function grpSize(arr,n){ const L=n?arr.filter(f=>sel.has(f.id)):arr; let t=0,k=0; for(const f of L){ const z=f.size!=null?f.size:SIZES[f.url]; if(z>0){ t+=z; k++ } }
+  return t?' · '+(k<L.length?'≥ ':'')+fmtSize(t):'' }
 function render(keepScroll){
   const y=scrollY, vis=visible(), groups={};
   vis.forEach(f=>(groups[f.country||'?']||=[]).push(f));
@@ -812,7 +815,7 @@ function render(keepScroll){
     const arr=groups[c].sort((a,b)=>(a.kind>b.kind)-(a.kind<b.kind)||a.name.localeCompare(b.name,'fr'));
     const n=arr.filter(f=>sel.has(f.id)).length;
     const det=document.createElement('details');det.open=single||open.has(c);
-    det.innerHTML=`<summary><span>${flag(c)}</span><span class="cname"></span><span class="cnt">${n?n+' ✓ · ':''}${arr.length}</span><button class="sm">Tout</button></summary><div class="items"></div>`;
+    det.innerHTML=`<summary><span>${flag(c)}</span><span class="cname"></span><span class="cnt">${n?n+' ✓ · ':''}${arr.length}${grpSize(arr,n)}</span><button class="sm">Tout</button></summary><div class="items"></div>`;
     det.querySelector('.cname').textContent=c==='?'?'Pays inconnu':cname(c);
     const fill=()=>{const box=det.querySelector('.items');if(box.childElementCount)return;arr.forEach(f=>box.appendChild(card(f)))};
     if(det.open)fill();
