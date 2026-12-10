@@ -133,8 +133,16 @@ async function refreshInner(env, f, force) {
   if (len && !enc && typeof FixedLengthStream !== 'undefined') { const fl = new FixedLengthStream(len); r.body.pipeTo(fl.writable); body = fl.readable; }
   else if (typeof process !== 'undefined' && process.versions?.node) {
     // GitHub Actions : téléchargement par morceaux avec progression (Mo reçus / total)
-    const chunks = []; let got = 0, last = 0; const rd = r.body.getReader();
-    for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); got += value.length;
+    // connexion coupée par le serveur (« terminated ») : on reprend là où on en était (Range), jusqu'à 5 fois
+    const chunks = []; let got = 0, last = 0, rd = r.body.getReader(), tries = 0;
+    for (;;) { let x; try { x = await rd.read(); } catch (e) {
+        if (++tries > 5) throw new Error('téléchargement interrompu par le serveur (' + (e.message || e) + '), réessaie plus tard');
+        await new Promise((ok) => setTimeout(ok, 3000 * tries)); await prog(5, 'Connexion coupée, reprise (' + tries + '/5) à ' + Math.round(got / 1e6) + ' Mo').catch(() => {});
+        const [fu2, fh2] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-GTFS-sync', ...(got ? { Range: 'bytes=' + got + '-' } : {}) });
+        const r2 = await fetch(fu2, { headers: fh2, redirect: 'follow' });
+        if (r2.status === 206) rd = r2.body.getReader(); else if (r2.ok) { chunks.length = 0; got = 0; rd = r2.body.getReader(); } else throw new Error('reprise du téléchargement : erreur ' + r2.status);
+        continue; }
+      const { done, value } = x; if (done) break; chunks.push(value); got += value.length;
       if (Date.now() - last > 3000) { last = Date.now(); await prog(5 + (len ? Math.round((got / len) * 20) : 10), 'Téléchargement ' + Math.round(got / 1e6) + (len ? ' / ' + Math.round(len / 1e6) : '') + ' Mo').catch((e) => { if (e instanceof Cancelled) throw e; }); } }
     body = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
     await prog(26, 'Envoi vers R2 (' + Math.round(body.length / 1e6) + ' Mo)');
@@ -180,7 +188,7 @@ export async function runBatch(env, opt = {}) {
     ...feeds.filter((f) => st[f.id]?.running && (st[f.id].beat ? now - +new Date(st[f.id].beat) > 10 * 60e3 : now - +new Date(st[f.id].startedAt) > 60 * 60e3)).map((f) => f.id), // interrompues (plus de nouvelles depuis 10 min)
     ...feeds.filter((f) => MAX_AGE > 0 && st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
   const lot = todo.slice(0, BATCH), res = [];
-  const done = [], PAR = opt.parallel || 1; let next = 0; // plusieurs sources à la fois sur GitHub
+  const done = [], PAR = 1; let next = 0; // une seule source à la fois (attend la fin de l'indexation avant la suivante) // plusieurs sources à la fois sur GitHub
   const lane = async () => {
     while (next < lot.length) {
       if (Date.now() - t0 > MAX_MS) return; // le reste passera au prochain passage

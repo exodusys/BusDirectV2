@@ -238,22 +238,30 @@ function trimSeg(c, a, b) {
     return c2; };
   return out.length > 1 ? out : c;
 }
+// Tracés des lignes : section « sh » du moteur adresses & lieux (geo/<pays>/manifest.json → engine.off.sh)
+function shEngine(env, cc) { let p = mem.geoSh.get('eng:' + cc); if (p !== undefined) return p;
+  p = (async () => { const mo = await env.BUCKET.get(`geo/${cc}/manifest.json`).catch(() => null); if (!mo) return null;
+    const m = JSON.parse(new TextDecoder().decode(await bytesOf(mo))), e = m && m.engine; if (!e || !e.off || !e.off.sh) return null;
+    const o = await env.BUCKET.get(`geo/${cc}/o/${e.h}.bin`).catch(() => null); if (!o) return null;
+    const u = (await bytesOf(o)).subarray(e.off.sh[0], e.off.sh[0] + e.off.sh[1]); let q = 0;
+    const get = () => { let x = 0, sh = 0, b; do { b = u[q++]; x |= (b & 127) << sh; sh += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
+    const n = get(), H = new Uint32Array(n), N = new Int32Array(n), S = new Int32Array(n + 1); let ph = 0;
+    for (let i = 0; i < n; i++) H[i] = ph = (ph + get()) >>> 0;
+    for (let i = 0; i < n; i++) { N[i] = get(); S[i + 1] = S[i] + N[i]; }
+    const C = new Int32Array(S[n] * 2); for (let i = 0; i < C.length; i++) C[i] = gz();
+    return { H, S, C, n }; })().catch(() => null);
+  mem.geoSh.set('eng:' + cc, p); return p; }
+function shLookup(P, h, a) { let lo = 0, hi = P.n - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (P.H[m] < h) lo = m + 1; else if (P.H[m] > h) hi = m - 1; else {
+    const out = []; let la = Math.round(a[1] * 1e5), ln = Math.round(a[0] * 1e5); for (let k = P.S[m]; k < P.S[m + 1]; k++) { la += P.C[2 * k]; ln += P.C[2 * k + 1]; out.push([ln / 1e5, la / 1e5]); } return out; } }
+  return null; }
 async function geoShape(env, I, rtype, pts) {
   const k = segKind(rtype), cc = String(I.country || '').toUpperCase(); if (!k || !cc || pts.length < 2) return null;
   let out = []; let any = false;
   for (let j = 0; j + 1 < pts.length; j++) {
     const a = pts[j], b = pts[j + 1], h = fnv(k + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5));
-    const nm = (h & 255).toString(16).padStart(2, '0');
-    // version du paquet (empreinte dans sh/manifest.json) : une mise à jour des tracés change l'adresse → jamais d'ancien paquet en cache
-    let man = mem.geoSh.get('man:' + cc);
-    if (man === undefined) { man = env.BUCKET.get(`geo/${cc}/sh/manifest.json`).then((o) => (o ? textOf(o).then(JSON.parse) : {})).catch(() => ({})); mem.geoSh.set('man:' + cc, man); }
-    man = await man; const ver = String(man[nm] || '').split(':')[0];
-    const pk = `geo/${cc}/sh/${nm}.json` + (ver ? '#' + ver : '');
-    let pack = mem.geoSh.get(pk);
-    if (pack === undefined) { const p = (async () => { const o = await env.BUCKET.get(pk).catch(() => null); return o ? textOf(o).then(JSON.parse).catch(() => null) : null; })(); mem.geoSh.set(pk, p); pack = p; }
-    pack = await pack; if (pack === null && j === 0) return null; // pas de tracés pour ce pays
-    const enc = pack && pack[h.toString(36)];
-    if (enc) { out.push(...trimSeg(decPoly5(enc, a), a, b)); any = true; mem.shHit = (mem.shHit || 0) + 1; } else { out.push(a, b); mem.shMiss = (mem.shMiss || 0) + 1; } // tracé posé sur la route (sinon ligne droite entre arrêts)
+    const pack = await shEngine(env, cc); if (!pack && j === 0) return null; // pas de tracés pour ce pays
+    const enc = pack && shLookup(pack, h, a);
+    if (enc) { out.push(...trimSeg(enc, a, b)); any = true; mem.shHit = (mem.shHit || 0) + 1; } else { out.push(a, b); mem.shMiss = (mem.shMiss || 0) + 1; } // tracé posé sur la route (sinon ligne droite entre arrêts)
   }
   if (!any) return null;
   // retire les allers-retours (arrêt accroché à une petite rue voisine : « bras » en T vers une impasse)
@@ -315,6 +323,29 @@ const km = (a, b) => { const R = 6371, dLa = ((b.lat - a.lat) * Math.PI) / 180, 
   const h = Math.sin(dLa / 2) ** 2 + Math.cos((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) * Math.sin(dLo / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
 const WALK = 1.2;
 const walkSec = (m) => Math.round((m * 1.3) / WALK);
+// Boucle inutile : on monte, on va au terminus et on revient en repassant par un arrêt déjà visité
+// (ex. 8 jusqu'à Veyrier-Douane puis retour par Les Quibières) → on monte directement au passage de retour.
+function dedupLoops(its) { const seen = new Set(); return its.map(cutLoops).filter((it) => { const k = it.legs.filter((l) => l.mode !== 'WALK').map((l) => l.tripId + '@' + l.from.name).join('>') + '|' + it.endTime; if (seen.has(k)) return false; seen.add(k); return true; }); }
+function cutLoops(it) {
+  const L = it.legs, same = (a, b) => a && b && (a.stopId && a.stopId === b.stopId || (a.name === b.name && km(a, b) < 0.4));
+  for (let j = L.length - 1; j > 0; j--) { const lj = L[j]; if (lj.mode === 'WALK' || !lj.intermediateStops) continue;
+    for (let i = 0; i < j; i++) { const li = L[i]; if (li.mode === 'WALK') continue;
+      const cands = [li.from, ...(li.intermediateStops || []), li.to];
+      // premier arrêt du trajet i (le plus tôt) que la course j repasse ensuite
+      for (let c = 0; c < cands.length; c++) { const k = lj.intermediateStops.findIndex((p) => same(p, cands[c])); if (k < 0) continue;
+        const nf = lj.intermediateStops[k], keepI = c > 0; // c=0 : on n'a pas besoin du trajet i du tout
+        const nl = { ...lj, from: nf, startTime: nf.departure, scheduledStartTime: nf.scheduledDeparture, intermediateStops: lj.intermediateStops.slice(k + 1) };
+        nl.duration = Math.round((new Date(nl.endTime) - new Date(nl.startTime)) / 1000);
+        nl.legGeometry = { points: encPoly([nf, ...nl.intermediateStops, nl.to].map((p) => [p.lon, p.lat])), precision: 6 };
+        let pre = L.slice(0, i);
+        if (keepI) { const ix = cands.indexOf(cands[c]); const ni = { ...li, to: cands[c], endTime: cands[c].arrival, scheduledEndTime: cands[c].scheduledArrival, intermediateStops: (li.intermediateStops || []).slice(0, ix - 1) };
+          ni.duration = Math.round((new Date(ni.endTime) - new Date(ni.startTime)) / 1000); ni.legGeometry = { points: encPoly([ni.from, ...ni.intermediateStops, ni.to].map((p) => [p.lon, p.lat])), precision: 6 }; pre.push(ni); }
+        else if (pre.length && pre.at(-1).mode === 'WALK') { const w = pre.pop(); pre.push(walkLeg(w.from, nf, +new Date(nf.departure) - w.duration * 1000)); }
+        const legs = [...pre, nl, ...L.slice(j + 1)], tl = legs.filter((l) => l.mode !== 'WALK');
+        return cutLoops({ ...it, legs, startTime: legs[0].startTime, duration: Math.round((new Date(it.endTime) - new Date(legs[0].startTime)) / 1000), transfers: Math.max(0, tl.length - 1) }); }
+    } }
+  return it;
+}
 function walkLeg(a, b, t0) {
   const m = km(a, b) * 1000, d = walkSec(m);
   return { mode: 'WALK', from: { name: a.name || 'START', lat: a.lat, lon: a.lon, stopId: a.stopId }, to: { name: b.name || 'END', lat: b.lat, lon: b.lon, stopId: b.stopId },
@@ -504,7 +535,7 @@ async function planAt(env, q) {
   if (!origins.length || !dests.size) return json(res);
 
   // Moteur rapide (horaire compact du jour en mémoire) : trajets en quelques dizaines de millisecondes ; sinon calcul classique ci-dessous
-  try { const its = await fastPlan(env, from, to, origins, dests, t0, win, n, dbg); if (its && its.length) { res.itineraries = its; dbg.fast = true;
+  try { const its = await fastPlan(env, from, to, origins, dests, t0, win, n, dbg); if (its && its.length) { res.itineraries = dedupLoops(its); dbg.fast = true;
     const last = its.at(-1); res.nextPageCursor = iso(+new Date(last.legs.find((l) => l.mode !== 'WALK').scheduledStartTime) + 60e3); return json(res); } }
   catch (e) { dbg.fastErr = String(e && e.message || e); }
 
@@ -691,6 +722,7 @@ async function planAt(env, q) {
     res.itineraries = res.itineraries.filter((i) => !i.transfers || !directs.some((d) => d.startTime >= i.startTime && d.endTime <= i.endTime))
       .sort((a, b) => new Date(a.startTime) - new Date(b.startTime)).slice(0, n);
   }
+  res.itineraries = dedupLoops(res.itineraries);
   const last = res.itineraries.at(-1);
   if (last) res.nextPageCursor = iso(+new Date(last.legs.find((l) => l.mode !== 'WALK').scheduledStartTime) + 60e3);
   return json(res);

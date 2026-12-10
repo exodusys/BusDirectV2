@@ -89,7 +89,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-10-wrap149'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-10-eng153'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -453,9 +453,13 @@ function geoEngine(cc,h){ if(geoMem.eng[cc]?.h===h) return geoMem.eng[cc].p;
     const n=get(), T=new Uint8Array(n), N=new Int32Array(n), Z=new Int32Array(n), LA=new Int32Array(n), LO=new Int32Array(n), W=new Float32Array(n), H=new Array(n); let L=0,O=0;
     for(let i=0;i<n;i++){ T[i]=get(); N[i]=get(); Z[i]=get(); L+=gz(); O+=gz(); LA[i]=L; LO[i]=O;
       if(T[i]===0){ const k=get(), hs=[]; for(let j=0;j<k;j++){ const a=get(), b=get(); const num=a?(a-1)+(b?S[b-1]:''):S[b]; hs.push([num,gz(),gz()]) } H[i]=hs } else W[i]=get()/10 }
+    let C=null; if(q<u.length){ try{ const l=get(); C=JSON.parse(dec.decode(u.subarray(q,q+l))) }catch{} } // couleurs des lignes
     const hay=new Array(n); for(let i=0;i<n;i++) hay[i]=' '+snrm(S[N[i]]+' '+S[Z[i]]);
-    return {S,T,N,Z,LA,LO,W,H,hay,n} })().catch(()=>null);
+    return {S,T,N,Z,LA,LO,W,H,hay,n,C} })().catch(()=>null);
   geoMem.eng[cc]={h,p}; return p }
+async function geoEngines(){ const ix=(await geoIndex().catch(()=>null))||{countries:{}}, out=[];
+  await Promise.all(Object.keys(ix.countries||{}).map(async cc=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); if(m?.engine?.h){ const E=await geoEngine(cc,m.engine.h); if(E) out.push([cc,E]) } }));
+  return out }
 function geoEngSearch(E,cc,words,num,out){ const TY=['','PLACE','PLACE','STOP'];
   for(let i=0;i<E.n&&out.length<400;i++){ const hay=E.hay[i]; if(!words.every(w=>hay.includes(' '+w))) continue;
     const name=E.S[E.N[i]], zone=E.S[E.Z[i]], la=E.LA[i]/1e5, lo=E.LO[i]/1e5;
@@ -1449,8 +1453,7 @@ const OSMCOL={rows:null,loading:null};
 function loadOsmColors(){
   if(OSMCOL.rows||OSMCOL.loading) return;
   OSMCOL.loading=(async()=>{ try{
-    const ix=(await r2json('geo/index.json'))||{countries:{}};
-    const all=[]; await Promise.all(Object.entries(ix.countries||{}).filter(([,x])=>x.colors).map(async([cc])=>{ const q=await r2json('geo/'+cc+'/colors.json'); if(q) all.push(...q) }));
+    const all=[]; for(const [,E] of await geoEngines()) if(E.C) all.push(...E.C); // couleurs rangées dans le moteur
     const m=new Map(); for(const row of all){ const k=String(row[0]).toLowerCase().replace(/\s+/g,''); (m.get(k)||m.set(k,[]).get(k)).push(row) }
     OSMCOL.rows=m; refreshColorsUI();
   }catch(e){ OSMCOL.rows=new Map() } })();
@@ -1930,19 +1933,14 @@ let CANTON=null, cantonKey='';
 let addrPos=null, addrT=0, addrBusy=false;
 // Adresse la plus proche : zones « Adresse de ma position » (geo/<pays>/near/<lat>_<lon>.json, 0,05°)
 const nearMem=new Map(); let nearCCs=null;
-async function nearAddr(p){
+async function nearAddr(p){ // adresse de ma position : lue dans le moteur « Adresses & lieux » (rues triées par latitude)
   if(!p||!Number.isFinite(+p.lat)) return null;
-  if(!nearCCs){ const ix=(await r2json('geo/index.json').catch(()=>null))||{countries:{}}; nearCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.near).map(([c])=>c) }
-  if(!nearCCs.length) return null;
-  const la0=Math.floor(p.lat*20), lo0=Math.floor(p.lon*20), keys=[];
-  for(let a=-1;a<=1;a++) for(let b=-1;b<=1;b++) keys.push((la0+a)+'_'+(lo0+b));
-  const parts=await Promise.all(keys.flatMap(k=>nearCCs.map(cc=>{ const key='geo/'+cc+'/near/'+k+'.json'; if(!nearMem.has(key)) nearMem.set(key,r2json(key).then(v=>v?{cc,v}:null).catch(()=>null)); return nearMem.get(key) })));
-  while(nearMem.size>80) nearMem.delete(nearMem.keys().next().value);
-  let best=null; const kx=Math.cos(p.lat*Math.PI/180);
-  for(const part of parts){ if(!part) continue;
-    for(const [n,zl,L,O,nums,canton] of part.v) for(const h of String(nums||'').split('|')){ const [num,dla,dlo]=h.split(':');
-      const la=L+(+dla||0)/1e5, lo=O+(+dlo||0)/1e5, d=((la-p.lat)**2+((lo-p.lon)*kx)**2);
-      if(!best||d<best.d) best={d,street:n,num,zl,canton,cc:part.cc} } }
+  const L0=Math.round(p.lat*1e5), kx=Math.cos(p.lat*Math.PI/180); let best=null;
+  for(const [cc,E] of await geoEngines()){ let a=0,b=E.n; while(a<b){ const m=(a+b)>>1; if(E.LA[m]<L0-3000) a=m+1; else b=m }
+    for(let i=a;i<E.n&&E.LA[i]<=L0+3000;i++){ if(E.T[i]!==0) continue; const hs=E.H[i]||[];
+      if(Math.abs(E.LO[i]/1e5-p.lon)*kx>0.03) continue;
+      for(const [num,da,db] of hs.length?hs:[['',0,0]]){ const la=(E.LA[i]+da)/1e5, lo=(E.LO[i]+db)/1e5, d=(la-p.lat)**2+((lo-p.lon)*kx)**2;
+        if(!best||d<best.d) best={d,street:E.S[E.N[i]],num,zl:E.S[E.Z[i]],canton:'',cc} } } }
   return best&&best.d<(0.01*0.01)?best:null } // à moins d'environ 1 km
 function updateAddr(){
   const el=$('#locLabel'); if(!el||!pos) return;
@@ -3512,17 +3510,33 @@ async function osmWalkArea(me,stop,strict=false){
 // Zones de chemins à pied (geo/<pays>/walk/<lat>_<lon>.json, 0,02°) → éléments au format attendu par osmWalkGraph
 const walkTileMem=new Map(); let walkCCs=null;
 function decPoly5w(s){ const o=[]; let i=0,la=0,lo=0; while(i<s.length){ for(const k of [0,1]){ let r=0,sh=0,b; do{ b=s.charCodeAt(i++)-63; r|=(b&31)<<sh; sh+=5 }while(b>=32); const d=r&1?~(r>>1):r>>1; if(k) lo+=d; else la+=d } o.push({lat:la/1e5,lon:lo/1e5}) } return o }
+// Chemins à pied : section « walk » du moteur adresses & lieux (geo/<pays>/o/<n°>.bin, déjà téléchargé pour la recherche)
+const WCLS=[{highway:'footway'},{railway:'platform'},{highway:'steps'},{highway:'steps',conveying:'yes'},{highway:'cycleway',foot:'yes'},{highway:'cycleway'},{highway:'living_street'},{highway:'residential',sidewalk:'both'},{highway:'residential'},{highway:'primary',sidewalk:'both'},{highway:'primary'}];
+const walkEngMem=new Map();
+function walkEngine(cc){ if(walkEngMem.has(cc)) return walkEngMem.get(cc);
+  const p=(async()=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); const e=m?.engine; if(!e?.off?.walk) return null;
+    const r=await r2fetch(`geo/${cc}/o/${e.h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
+    if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    u=u.subarray(e.off.walk[0],e.off.walk[0]+e.off.walk[1]); let q=0;
+    const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
+    const n=get(), U=get(), cls=u.slice(q,q+n); q+=n; // U : unité des coordonnées (×1e-5°) const S=new Int32Array(n+1); for(let i=0;i<n;i++) S[i+1]=S[i]+get()+2;
+    const C=new Int32Array(S[n]*2); let fa=0,fb=0;
+    for(let i=0;i<n;i++){ let a=fa+gz(), b=fb+gz(); fa=a; fb=b; C[2*S[i]]=a*U; C[2*S[i]+1]=b*U; for(let k=S[i]+1;k<S[i+1];k++){ a+=gz(); b+=gz(); C[2*k]=a*U; C[2*k+1]=b*U } }
+    const ne=get(), EV=new Int32Array(ne*2); { let a=0,b=0; for(let i=0;i<ne;i++){ a+=gz(); b+=gz(); EV[2*i]=a*U; EV[2*i+1]=b*U } }
+    const grid=new Map(); // zones de 0,02° → tronçons qui y passent
+    for(let i=0;i<n;i++){ let last=''; for(let k=S[i];k<S[i+1];k++){ const key=Math.floor(C[2*k]/2000)+'_'+Math.floor(C[2*k+1]/2000); if(key===last) continue; last=key; const a=grid.get(key); if(a){ if(a[a.length-1]!==i) a.push(i) } else grid.set(key,[i]) } }
+    return {cls,S,C,EV,grid} })().catch(()=>null);
+  walkEngMem.set(cc,p); return p }
 async function walkTilesArea(b){
   try{ if(!walkCCs){ const ix=(await r2json('geo/index.json').catch(()=>null))||{countries:{}}; walkCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.walk).map(([c])=>c) }
     if(!walkCCs.length) return null;
-    const S=50, keys=[]; for(let la=Math.floor(b[0]*S);la<=Math.floor(b[2]*S);la++) for(let lo=Math.floor(b[1]*S);lo<=Math.floor(b[3]*S);lo++) keys.push(la+'_'+lo);
+    const keys=[]; for(let la=Math.floor(b[0]*50);la<=Math.floor(b[2]*50);la++) for(let lo=Math.floor(b[1]*50);lo<=Math.floor(b[3]*50);lo++) keys.push(la+'_'+lo);
     if(keys.length>16) return null;
-    const parts=await Promise.all(keys.flatMap(k=>walkCCs.map(cc=>{ const key='geo/'+cc+'/walk/'+k+'.json'; if(!walkTileMem.has(key)) walkTileMem.set(key,r2json(key).catch(()=>null)); return walkTileMem.get(key) })));
-    const seen=new Set(), els=[];
-    for(const ways of parts) for(const w of ways||[]){ const [t,g]=w;
-      if(t==='E'){ const id='E'+g+','+w[2]; if(seen.has(id)) continue; seen.add(id); els.push({tags:{highway:'elevator',level:w[3]||''},geometry:[{lon:g,lat:w[2]}],point:true}); continue } // ascenseur
-      if(seen.has(g)) continue; seen.add(g); els.push({tags:t,geometry:decPoly5w(g)}) }
-    while(walkTileMem.size>60) walkTileMem.delete(walkTileMem.keys().next().value);
+    const els=[];
+    for(const cc of walkCCs){ const W=await walkEngine(cc); if(!W) continue; const seen=new Set();
+      for(const k of keys) for(const i of W.grid.get(k)||[]){ if(seen.has(i)) continue; seen.add(i); const g=[];
+        for(let j=W.S[i];j<W.S[i+1];j++) g.push({lat:W.C[2*j]/1e5,lon:W.C[2*j+1]/1e5}); els.push({tags:WCLS[W.cls[i]]||WCLS[0],geometry:g}) }
+      for(let e=0;e<W.EV.length/2;e++){ const la=W.EV[2*e]/1e5, lo=W.EV[2*e+1]/1e5; if(la<b[0]||la>b[2]||lo<b[1]||lo>b[3]) continue; els.push({tags:{highway:'elevator'},geometry:[{lon:lo,lat:la}],point:true}) } }
     return els.length?els:null }catch{ return null } }
 function heapPush(h,x){ h.push(x); let i=h.length-1; while(i){ const j=(i-1)>>1; if(h[j][0]<=h[i][0]) break; [h[i],h[j]]=[h[j],h[i]]; i=j } }
 function heapPop(h){ const top=h[0], last=h.pop(); if(h.length){ h[0]=last; let i=0; for(;;){ const l=2*i+1, r=l+1; let m=i; if(l<h.length&&h[l][0]<h[m][0]) m=l; if(r<h.length&&h[r][0]<h[m][0]) m=r; if(m===i) break; [h[i],h[m]]=[h[m],h[i]]; i=m } } return top }
