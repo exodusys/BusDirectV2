@@ -873,7 +873,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
   const ymd2 = addDays(ymd, 1), base2 = dayBase(I.tz, ymd2);
   if (found.length < Math.max(1, n) && t0 + win > base2) { const D2 = await rtData(env, I, ymd2).catch(() => null); if (D2) scan(D2, ymd2, base2); } // après minuit : courses du lendemain (ex. 00:20)
   // Tous les départs : chaque départ de chaque ligne à l'arrêt le plus proche (pour cette ligne) qui mène à la destination
-  { const lim = (t0 - base) / 1000 + win / 1000, t0s = (t0 - base) / 1000, best = new Map(); // parcours (route) → arrêt de départ le plus proche
+  if (found.length < Math.max(1, n) + 3) { const lim = (t0 - base) / 1000 + win / 1000, t0s = (t0 - base) / 1000, best = new Map(); // parcours (route) → arrêt de départ le plus proche
     for (const [g, w] of starts) for (let o = D.srO[g]; o < D.srO[g + 1]; o++) { const r = D.srR[o], p = D.srP[o]; if (p >= D.rSO[r + 1] - D.rSO[r] - 1) continue; const b = best.get(r); if (!b || w < b.w) best.set(r, { g, w, p }); }
     const ev = [], ON = D.on || null;
     for (const [r, { g, w, p }] of best) { const so = D.rSO[r], nn = D.rSO[r + 1] - so, ho = D.rHO[r];
@@ -881,7 +881,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
         const dep = D.tm[ho + (j * nn + p) * 2 + 1]; if (dep >= t0s && dep <= lim) ev.push({ r, j, g, w, dep, gi }); } }
     ev.sort((x, y) => x.dep - y.dep);
     let tries = 0;
-    for (const e of ev) { if (tries > 20 || Date.now() - T0 > 6e3) break;
+    for (const e of ev) { if (tries > 8 || Date.now() - T0 > 3e3) break; // allégé : 8 vérifications au plus
       if (found.some((f) => f.segs[0].ti === D.tTi[e.gi] && f.segs[0].c.from === e.g)) continue;
       tries++; const rr = rtRaptor(D, [[e.g, 0]], targets, e.dep, 4); if (!rr || !rr.chain.length) continue;
       const c0 = rr.chain.find((c) => !c.walk); if (!c0 || c0.r !== e.r || c0.j !== e.j) continue; // ce départ ne mène pas (au mieux) à la destination

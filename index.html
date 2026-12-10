@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-10-more133'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-10-lite134'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -637,7 +637,7 @@ async function nextDepartures(dest,from,onMore){
     if(from&&from.name) l=l.map(it=>{ const w=it.legs?.[0]; if(w&&w.mode==='WALK'&&/^start$/i.test(w.from?.name||'')) return {...it,legs:[{...w,from:{...w.from,name:from.name}},...it.legs.slice(1)]}; return it });
     return l };
   // 5 calculs en même temps : l'heure demandée et +30, +60, +90, +120 min (trajets 1 à 5)
-  let par=null; if(onMore&&!window.__nearOff){ const t0=+(planTime||new Date()); par=[30,60,90,120].map(m=>plan(dest,new Date(t0+m*60e3),null,from,true,true).catch(()=>null)); par.run=(window.__parRun=(window.__parRun||0)+1) }
+  let par=null; if(onMore&&!window.__nearOff){ const t0=+(planTime||new Date()); par=[45].map(m=>plan(dest,new Date(t0+m*60e3),null,from,true,true).catch(()=>null)); par.run=(window.__parRun=(window.__parRun||0)+1) }
   const d=await plan(dest,planTime,null,from,true);    
   window.__noData=d&&d.noData||null; window.__dbg=d&&d.debug||null;
   const onlyStop=its=>{ if(dest.type!=='STOP'||!nearOn()||dest===origDest) return its||[];    
@@ -1459,8 +1459,8 @@ function fmtMapCountdown(at){const t=fmtCd(Number(at));return t==='à quai'?t:'d
 setInterval(()=>document.querySelectorAll('#mapSub .map-countdown').forEach(el=>{const text=fmtMapCountdown(el.dataset.at);if(el.textContent!==text)el.textContent=text}),1000);
 function fmtCd(at){let d=Math.round((at-Date.now())/1000);if(d<=0)return 'à quai';const h=Math.floor(d/3600),m=Math.floor(d%3600/60),x=d%60;return (h?h+'h ':'')+(h||m?String(m).padStart(h?2:1,'0')+'m ':'')+String(x).padStart(2,'0')+'s'}
  
-// bandes « Maintenant » / « atteignables à pied » : repositionnées toutes les 20 s quand le temps avance
-setInterval(()=>{ try{ if(document.visibilityState==='visible'&&selDest&&curList.length&&!loading){ renderJourneyList(); followTimeBar() } }catch{} },20000);
+// bandes « Maintenant » / « atteignables à pied » : repositionnées chaque minute (allégé : moins de calculs, téléphone moins chaud)
+setInterval(()=>{ try{ if(document.visibilityState==='visible'&&!moreBusy&&!pastBusy&&selDest&&curList.length&&!loading){ renderJourneyList(); followTimeBar() } }catch{} },60000);
 setInterval(()=>document.querySelectorAll('.cd-t').forEach(e=>{const t=fmtCd(+e.dataset.at);if(e.textContent!==t)e.textContent=t;const left=+e.dataset.at-Date.now();e.classList.toggle('urgent',left<60000);e.classList.toggle('soon',left>=60000&&left<300000)}),1000);    
  
 const EFFECT={DETOUR:'Déviation',NO_SERVICE:'Supprimé',REDUCED_SERVICE:'Service réduit',SIGNIFICANT_DELAYS:'Retards importants',
