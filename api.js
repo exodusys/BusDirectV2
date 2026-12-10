@@ -872,19 +872,6 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
   scan(D, ymd, base);
   const ymd2 = addDays(ymd, 1), base2 = dayBase(I.tz, ymd2);
   if (found.length < Math.max(1, n) && t0 + win > base2) { const D2 = await rtData(env, I, ymd2).catch(() => null); if (D2) scan(D2, ymd2, base2); } // après minuit : courses du lendemain (ex. 00:20)
-  // départs « à courir » : pas encore partis mais impossibles à attraper en marchant normalement → affichés entre « Maintenant » et « Arrêts atteignables à pied »
-  if (found.length) { const first = Math.min(...found.map((f) => f.segs[0].ms)), s0 = starts.map(([g]) => [g, 0]);
-    let ts = Math.round((t0 - base) / 1000);
-    for (let k = 0; k < 4 && Date.now() - T0 < 8e3; k++) {
-      const r = rtRaptor(D, s0, targets, ts); if (!r || !r.chain.length) break;
-      const segs = []; let ok = true;
-      for (const c of r.chain) { if (c.walk) continue; const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
-        if (ap < 0) { ok = false; break; } const gi = D.rTO[c.r] + c.j, dep = D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1];
-        segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep, ms: base + dep * 1000 }); }
-      if (!ok || !segs.length || segs[0].ms > Math.max(first, t0 + 30 * 60e3)) break;
-      const late = segs[0].ms - (W0.get(segs[0].c.from) || 0) * 1000 < t0; // pas attrapable en marchant normalement
-      if (late && !found.some((f) => f.segs[0].ti === segs[0].ti && f.segs[0].tymd === segs[0].tymd)) found.push({ r, segs });
-      ts = segs[0].dep + 60; } }
   // Tous les départs : chaque départ de chaque ligne à l'arrêt le plus proche (pour cette ligne) qui mène à la destination
   { const lim = (t0 - base) / 1000 + win / 1000, t0s = (t0 - base) / 1000, best = new Map(); // parcours (route) → arrêt de départ le plus proche
     for (const [g, w] of starts) for (let o = D.srO[g]; o < D.srO[g + 1]; o++) { const r = D.srR[o], p = D.srP[o]; if (p >= D.rSO[r + 1] - D.rSO[r] - 1) continue; const b = best.get(r); if (!b || w < b.w) best.set(r, { g, w, p }); }
