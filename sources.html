@@ -998,8 +998,10 @@ const geoPct=st=>!st||!st.countries?.length?0:Math.min(100,Math.round((st.done.l
 const GEO_T=[['places','🏙️ Lieux'],['addr','🏠 Adresses'],['poi','📍 POI'],['colors','🎨 Couleurs des lignes'],['shapes','🛣️ Tracés des lignes (suivent la route)'],['walk','🚶 Chemins à pied (trottoirs, passages, gares)'],['near','📍 Adresse de ma position (remplace Nominatim)']], GEO_DEF=['places','addr','poi','colors'];
 const typesOf=c=>(geoTypes[c]||GEO_DEF).filter(t=>GEO_T.some(g=>g[0]===t));
 const fmtMo2=b=>!b?'0 Mo':b>1e9?(b/1e9).toFixed(2).replace('.',',')+' Go':(b/1e6).toFixed(1).replace('.',',')+' Mo';
+let GENGB={}; // taille du moteur adresses & lieux par pays
 async function loadGeo(){
   clearTimeout(gTimer); const w=LS('wurl'); if(!w)return; loadGithub();
+  fetch(w+'/engines',{cache:'no-store'}).then(r=>r.json()).then(j=>{GENGB={}; for(const e of j.engines||[]) if(e.kind==='geo') GENGB[e.id]=e.b||0; renderGeoCC()}).catch(()=>{});
   try{
     const j=geoData=await (await fetch(w+'/geo',{cache:'no-store'})).json();
     if(!geoSel){ geoSel=new Set(j.countries||j.feedCountries||[]); geoTypes={...(j.types||{})} }
@@ -1027,7 +1029,7 @@ function renderGeoCC(){
         :x?`<span class="st-ok">● en ligne</span> · ${[x.places!=null&&(x.types||GEO_DEF).includes('places')?x.places.toLocaleString('fr-CH')+' lieux':'',x.streets?x.streets.toLocaleString('fr-CH')+' rues':'',x.poi?x.poi.toLocaleString('fr-CH')+' POI':'',x.stops?x.stops.toLocaleString('fr-CH')+' arrêts':'',x.colors?x.colors.toLocaleString('fr-CH')+' couleurs de lignes':'',x.shapes?x.shapes.toLocaleString('fr-CH')+' tronçons tracés':'',x.walk?x.walk.toLocaleString('fr-CH')+' zones de chemins à pied':''].filter(Boolean).join(' · ')} · ${fmtMo2(x.bytes)} · ${fmtDate(x.at)} · ${esc(x.source||'')}${x.types&&x.types.slice().sort().join()!==typesOf(c).slice().sort().join()?' · <span class="st-wait">choix modifié : appuie sur Mettre à jour</span>':''}`
         :geoSel.has(c)?'<span class="st-wait">pas encore préparé</span>':'non inclus';
       const chip=busy?`<span class="st-wait">⏳ ${st.cpct||0} %</span>`:queued?'<span class="st-wait">en attente</span>':err?'<span class="st-err">⚠️</span>':x?'<span class="st-ok">●</span>':geoSel.has(c)?'<span class="st-wait">○</span>':'', open=geoOpen.has(c);
-      return `<div class="geo-row${open?' open':''}"><div class="geo-h"><input type="checkbox" data-cc="${c}" ${geoSel.has(c)?'checked':''}><span class="geo-n" data-open="${c}"><b>${flagOf(c)} ${n}</b>${feed.has(c)?' <small class="meta">GTFS</small>':''}<span class="geo-chip">${chip} <i>${typesOf(c).length}/${GEO_T.length}</i> ${open?'▾':'▸'}</span></span></div>
+      return `<div class="geo-row${open?' open':''}"><div class="geo-h"><input type="checkbox" data-cc="${c}" ${geoSel.has(c)?'checked':''}><span class="geo-n" data-open="${c}"><b>${flagOf(c)} ${n}</b>${GENGB[c]?' <small class="meta">⚡ '+fmtSize(GENGB[c])+'</small>':''}${feed.has(c)?' <small class="meta">GTFS</small>':''}<span class="geo-chip">${chip} <i>${typesOf(c).length}/${GEO_T.length}</i> ${open?'▾':'▸'}</span></span></div>
         ${busy?`<div class="pbar"><i style="width:${st.cpct||0}%"></i></div>`:''}
         ${open?`<div class="meta" style="margin-top:6px">${state}</div>
         <div class="geo-t">${GEO_T.map(([t,l])=>{ const sz=x&&x.sizes&&x.sizes[t]; return `<label><input type="checkbox" data-t="${t}" data-c="${c}" ${typesOf(c).includes(t)?'checked':''}> ${l}${sz?` <small class="meta">· ${fmtSz(sz)}</small>`:''}</label>` }).join('')}${x&&x.sizes?`<div class="meta" style="margin-top:4px">Total sur R2 : <b>${fmtSz(Object.values(x.sizes).reduce((a,b)=>a+b,0))}</b> (fichiers compressés)</div>`:''}</div>
