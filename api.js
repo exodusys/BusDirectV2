@@ -70,8 +70,8 @@ async function getJson(env, key, cache, max) {
   return v;
 }
 // Arrêts d'une zone : pris dans le moteur quand il est chargé (plus de fichier « arrêts par zone » à télécharger)
-const tile = (env, I, k) => { const E = ENG.get(I.id); if (E && E.X) { if (!E.byTile) { E.byTile = new Map(); E.X.s.forEach((s, g) => { let T = E.byTile.get(s[5]); if (!T) E.byTile.set(s[5], (T = { s: {}, r: E.X.r, h: E.X.h })); T.s[g] = s; }); } return E.byTile.get(k) || null; }
-  return I.tileSet.has(k) ? getJson(env, fkey(I, 't', k), mem.tiles, 80) : null; };
+const tile = (env, I, k) => { const E = ENG.get(I.id); if (E && E.X) { if (!E.byTile) { E.byTile = new Map(); E.X.s.forEach((s, g) => { let T = E.byTile.get(s[5]); if (!T) E.byTile.set(s[5], (T = { s: {}, r: E.X.r, h: E.X.h })); T.s[g] = s; }); } return Promise.resolve(E.byTile.get(k) || null); } // toujours une promesse (appels avec .catch)
+  return I.tileSet.has(k) ? getJson(env, fkey(I, 't', k), mem.tiles, 80) : Promise.resolve(null); };
 async function trip(env, I, ti) {
   { const E = engineTrip(ENG.get(I.id), ti); if (E) return E; } // moteur autonome : aucun fichier de courses
   const b = Math.floor(ti / I.bs), B = await getJson(env, fkey(I, 'b', b), mem.buckets, 60);
