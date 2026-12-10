@@ -210,7 +210,7 @@ async function writeCountry(B, cc) {
   for (const p of places.values()) { const e = [1, p[0], p[1], +p[2].toFixed(5), +p[3].toFixed(5), Math.round(p[4] * 10) / 10, p[6]]; for (const k of keysOf(p[0])) push(k, e); }
   const pre = `geo/${cc}/o/`, have = new Set(); let cur;
   do { const l = await B.list({ prefix: pre, cursor: cur, limit: 1000 }); l.objects.forEach((o) => have.add(o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
-  const man = {}, used = new Set(), jobs = []; // moteur seul : plus de petits fichiers par lettres (les anciens sont supprimés de R2) let written = 0, bytes = 0, i = 0, gzTot = 0, rawTot = 0;
+  const man = {}, used = new Set(), jobs = []; let written = 0, bytes = 0, i = 0, gzTot = 0, rawTot = 0; // moteur seul : plus de petits fichiers par lettres (les anciens sont supprimés de R2)
   await Promise.all([...Array(64)].map(async () => {
     while (i < jobs.length) {
       const [k, list] = jobs[i++], body = JSON.stringify(list), h = createHash('sha1').update('gz|').update(body).digest('hex').slice(0, 16), key = pre + h + '.json';
@@ -249,7 +249,10 @@ async function writeCountry(B, cc) {
     const all = new Uint8Array(head.length + body.length - q); all.set(head, 0); all.set(body.subarray(q), head.length);
     const gzE = await gzipA(all), hE = createHash('sha1').update(all).digest('hex').slice(0, 16), kE = `${pre}${hE}.bin`;
     used.add(kE); if (!have.has(kE)) await B.put(kE, gzE, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } });
-    geoEng = { h: hE, b: gzE.length, n: E.length }; console.log(`${cc} : moteur adresses & lieux — ${E.length} entrées, ${(gzE.length / 1e6).toFixed(1)} Mo compressé`); }
+    let hist = [], oldAt = null; try { const mo = await B.get(`geo/${cc}/manifest.json`); if (mo) { const { gunzipSync } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); const om = JSON.parse(new TextDecoder().decode(u)); hist = om.engine?.hist || []; if (om.engine?.h === hE) oldAt = om.engine.at; } } catch {}
+    const how = process.env.GITHUB_EVENT_NAME === 'schedule' ? 'auto' : 'manuel';
+    if (!oldAt) hist = [...hist, { at: Date.now(), how, h: hE, b: gzE.length }].slice(-30); // nouvelle version publiée
+    geoEng = { h: hE, b: gzE.length, n: E.length, at: oldAt || Date.now(), how: oldAt ? (hist.at(-1)?.how || how) : how, hist }; console.log(`${cc} : moteur adresses & lieux — ${E.length} entrées, ${(gzE.length / 1e6).toFixed(1)} Mo compressé`); }
   await B.put(`geo/${cc}/manifest.json`, await gzipA(JSON.stringify({ at: new Date().toISOString(), shards: man, engine: geoEng })), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
   const gone = [...have].filter((k) => !used.has(k));
   for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000));
@@ -285,6 +288,10 @@ export async function main(B) {
   const env = withCfg({ BUCKET: B });
   await env.CFG.put('geo_stop', 'false'); // un arrêt demandé avant le démarrage ne bloque pas cette exécution
   const cfg = JSON.parse((await env.CFG.get('geo')) || '{}'), job = JSON.parse((await env.CFG.get('geo_job')) || '{}');
+  // lancement automatique (planifié chaque lundi par GitHub) : seulement si la fréquence choisie est atteinte (Sources → Adresses & lieux)
+  if (process.env.GITHUB_EVENT_NAME === 'schedule') { const A = cfg.auto ?? 7; const last = +(await env.CFG.get('geo_last').catch(() => 0)) || 0;
+    if (!A || Date.now() - last < (A - 0.5) * 864e5) { console.log(A ? `mise à jour automatique : pas encore due (tous les ${A} jours)` : 'mise à jour manuelle : rien d’automatique'); return; } }
+  await env.CFG.put('geo_last', String(Date.now())).catch(() => {});
   await env.CFG.put('geo_job', '{}');
   const fromFeeds = (await getConfig(env)).map((f) => String(f.country || '').toUpperCase());
   const wanted = [...new Set(cfg.countries ? cfg.countries : fromFeeds)].filter((c) => GEOFABRIK[c]);
