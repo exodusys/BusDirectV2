@@ -328,21 +328,22 @@ export async function main(B) {
       else await osm(cc, true);
       let colors = 0; colorsB = 0; colorRows = null; shapeSec = null; walkSec = null;
       if (TYPES.has('colors')) colors = await osmColors(cc);
-      let shapes = null;
-      if (TYPES.has('shapes')) { // tracés des lignes qui suivent la route / les voies (OSRM)
-        await status(`${cc} : tracés des lignes`, cc);
+      // tracés des lignes (OSRM) et chemins à pied (osmium) calculés EN MÊME TEMPS (indépendants, tous les cœurs utilisés)
+      let shapes = null, walk = null;
+      const shapesP = (async () => { if (TYPES.has('shapes')) { // tracés des lignes qui suivent la route / les voies (OSRM)
+        await status(`${cc} : tracés des lignes et chemins à pied`, cc);
         const { buildShapes } = await import('./osrm.mjs');
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
         try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); shapeSec = shapes?.sec || null; }
         catch (e) { console.error(`${cc} tracés : ${e.message}`); st.errors[cc] = 'tracés : ' + e.message; }
-      } else { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); }
-      let walk = null;
-      { const W = await import('./walk.mjs');
-        if (TYPES.has('walk')) { await status(`${cc} : chemins à pied`, cc);
-          const stopPts = []; for (const p of places.values()) if (p[6] === 's') stopPts.push([p[3], p[2]]); if (shapes?.stops) stopPts.push(...shapes.stops);
-          try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopPts); walkSec = walk?.sec || null; }
+      } else { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); } })();
+      const walkP = (async () => { const W = await import('./walk.mjs');
+        if (TYPES.has('walk')) {
+          const stopsP = shapesP.then(() => { const s = []; for (const p of places.values()) if (p[6] === 's') s.push([p[3], p[2]]); if (shapes?.stops) s.push(...shapes.stops); return s; });
+          try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopsP); walkSec = walk?.sec || null; }
           catch (e) { console.error(`${cc} chemins à pied : ${e.message}`); st.errors[cc] = 'chemins à pied : ' + e.message; } }
-        else await W.removeWalk(B, cc).catch(() => {}); }
+        else await W.removeWalk(B, cc).catch(() => {}); })();
+      await Promise.all([shapesP, walkP]);
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
       PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
       const wc = await writeCountry(B, cc); index.countries[cc] = { ...wc, colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, sizes: { ...(wc.sizes || {}), ...(colorsB ? { colors: colorsB } : {}), ...(shapes?.bytes ? { shapes: shapes.bytes } : {}), ...(walk?.bytes ? { walk: walk.bytes } : {}) }, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };

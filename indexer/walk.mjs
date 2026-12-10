@@ -28,10 +28,7 @@ function clsOf(t) { const h = t.highway || '', sw = /both|left|right|yes|separat
   if (h === 'living_street') return 6; if (/residential|service|track|unclassified|road/.test(h)) return sw ? 7 : 8; return sw ? 9 : 10; }
 // Réseau piéton du pays → section binaire du moteur (plus de zones walk/ séparées).
 // Compression : coordonnées entières 1e-5°, tracés simplifiés (≈ 2 m) en gardant tous les carrefours, colonnes séparées, ordre géographique.
-export async function buildWalk(B, cc, pbf, prog = () => {}, stops = []) {
-  // zones utiles : cases de 0,01° (≈ 1 km) autour de chaque arrêt → on ne garde que les chemins à moins d'environ 1 à 2 km d'un arrêt
-  const near = new Set(); for (const [lo, la] of stops) { const a = Math.floor(la * 100), b = Math.floor(lo * 100); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) near.add((a + i) * 100000 + (b + j)); }
-  const useful = (pts) => !near.size || pts.some(([a, b]) => near.has(Math.floor(a / 1000) * 100000 + Math.floor(b / 1000)));
+export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // stopsP : liste des arrêts ou promesse (tracés calculés en même temps)
   if (!pbf || !existsSync(pbf)) throw new Error('carte OpenStreetMap absente');
   const f = `/tmp/walk-${cc}.osm.pbf`;
   prog(5, 'chemins à pied : filtrage de la carte');
@@ -47,13 +44,17 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stops = []) {
     if (/^(no|private)$/.test(p.foot || '') || /^(private|no)$/.test(p.access || '')) continue;
     const c = clsOf(p), pts = [];
     for (const [lo, la] of g) { const a = Math.round(la * 5e4), b = Math.round(lo * 5e4), l = pts[pts.length - 1]; /* unités de 2e-5° (≈ 2 m) */ if (l && l[0] === a && l[1] === b) continue; pts.push([a, b]); }
-    if (pts.length < 2 || !useful(pts.map(([a, b]) => [a * 2, b * 2]))) continue;
-    for (const [a, b] of pts) { const k = K(a, b); use.set(k, (use.get(k) || 0) + 1); }
+    if (pts.length < 2) continue;
     ways.push([c, pts]);
     if (++n % 200000 === 0) prog(25 + Math.min(30, n / 200000), `chemins à pied : ${n.toLocaleString('fr-CH')} tronçons lus`);
   }
   await new Promise((r) => ch.on('close', r));
   rmSync(f, { force: true });
+  // zones utiles : cases de 0,01° (≈ 1 km) autour de chaque arrêt → on ne garde que les chemins à moins d'environ 1 à 2 km d'un arrêt
+  { const stops = (await stopsP) || [], near = new Set();
+    for (const [lo, la] of stops) { const a = Math.floor(la * 100), b = Math.floor(lo * 100); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) near.add((a + i) * 100000 + (b + j)); }
+    if (near.size) { let k = 0; for (const w of ways) if (w[1].some(([a, b]) => near.has(Math.floor(a / 500) * 100000 + Math.floor(b / 500)))) ways[k++] = w; ways.length = k; } }
+  for (const [, pts] of ways) for (const [a, b] of pts) { const k = K(a, b); use.set(k, (use.get(k) || 0) + 1); }
   prog(60, 'chemins à pied : simplification');
   // simplification entre carrefours (les points partagés par plusieurs tronçons sont toujours gardés : le réseau reste relié)
   let before = 0, after = 0;
