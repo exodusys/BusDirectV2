@@ -138,23 +138,23 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
       if (bestC !== v[2]) { best.set(key, [v[0], a, bestC]); fixed++; } } };
     await Promise.all(Array.from({ length: 48 }, work3));
     console.log(`${cc} : ${fixed}/${bad.length} tronçons de bus raccourcis (arrêt accroché à la mauvaise rue)`); }
-  for (const [key, [, a, coords]] of best) { const h = fnv(key); packs[h & 255][h.toString(36)] = enc5(simplify(coords, 0.00001), a); ok++; } // ≈ 1 m : courbes des voies et giratoires fidèles
-  const list = [...segs.keys()];
-  let bytes = 0;
-  const { gzipSync } = await import('node:zlib'), { createHash } = await import('node:crypto');
-  // incrémental : un paquet n'est renvoyé que si son contenu a changé (empreintes dans sh/manifest.json)
-  const mo = await B.get(`geo/${cc}/sh/manifest.json`).catch(() => null); let old = {};
-  if (mo) { try { old = JSON.parse(await mo.text()); } catch {} }
-  const man = {}; let written = 0;
-  for (let x = 0; x < 256; x++) { const name = x.toString(16).padStart(2, '0'), json = JSON.stringify(Object.fromEntries(Object.entries(packs[x]).sort((p, q) => (p[0] < q[0] ? -1 : 1)))); // ordre fixe : même contenu → même empreinte
-    const h = createHash('sha1').update(json).digest('hex').slice(0, 12), o = String(old[name] || '').split(':');
-    if (o[0] === h && +o[1]) { man[name] = old[name]; bytes += +o[1]; continue; }
-    const body = gzipSync(json, { level: 9, memLevel: 9 }); bytes += body.length; written++; man[name] = h + ':' + body.length; // compressé (gzip, décompressé par le navigateur)
-    await B.put(`geo/${cc}/sh/${name}.json`, body, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=86400' } }); }
-  await B.put(`geo/${cc}/sh/manifest.json`, JSON.stringify(man), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
-  console.log(`${cc} : ${written}/256 paquets de tracés écrits (les autres n'ont pas changé)`);
-  console.log(`${cc} : ${ok}/${list.length} tronçons tracés (OSRM)`);
+  // Section « tracés » du moteur adresses & lieux (plus de fichiers sh/ séparés) : colonnes compactes
+  //   n · écarts d'empreintes (triées) · nombre de points · points en entiers 1e-5° (écart à l'arrêt de départ puis au point précédent)
+  const list = [...segs.keys()], rows = [];
+  for (const [key, [, a, coords]] of best) { const pts = simplify(coords, 0.00005); rows.push([fnv(key), a, pts]); ok++; } // ≈ 5 m
+  rows.sort((x, y) => x[0] - y[0]);
+  const W = () => { let b = new Uint8Array(1 << 20), n = 0; const g = (k) => { if (n + k > b.length) { const nb = new Uint8Array(Math.max(b.length * 2, n + k)); nb.set(b.subarray(0, n)); b = nb; } };
+    return { put(x) { g(5); x >>>= 0; while (x > 127) { b[n++] = (x & 127) | 128; x >>>= 7; } b[n++] = x; }, zz(x) { this.put((x << 1) ^ (x >> 31)); }, out: () => b.subarray(0, n) }; };
+  const H = W(), N = W(), C = W(); let ph = 0;
+  for (const [h, a, pts] of rows) { H.put(h - ph); ph = h; N.put(pts.length); let pl = Math.round(a[1] * 1e5), pn = Math.round(a[0] * 1e5);
+    for (const [lo, la] of pts) { const x = Math.round(la * 1e5), y = Math.round(lo * 1e5); C.zz(x - pl); C.zz(y - pn); pl = x; pn = y; } }
+  const head = W(); head.put(rows.length); const parts = [head.out(), H.out(), N.out(), C.out()], len = parts.reduce((s, p) => s + p.length, 0), sec = new Uint8Array(len);
+  { let q = 0; for (const p of parts) { sec.set(p, q); q += p.length; } }
+  // anciens paquets séparés : supprimés
+  { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); }
+  console.log(`${cc} : ${ok}/${list.length} tronçons tracés (OSRM), section moteur ${(sec.length / 1e6).toFixed(2)} Mo avant compression`);
   { const n = { C: [0, 0], R: [0, 0] }; for (const [key, [k]] of segs) { n[k][1]++; if (best.has(key)) n[k][0]++; }
     console.log(`${cc} : bus ${n.C[0]}/${n.C[1]}, trains ${n.R[0]}/${n.R[1]} tronçons tracés`); }
-  return { segs: ok, bytes };
+  const stops = []; for (const [, a, b] of segs.values()) stops.push(a, b); // arrêts (pour ne garder que les chemins à pied utiles)
+  return { segs: ok, bytes: 0, sec, stops };
 }

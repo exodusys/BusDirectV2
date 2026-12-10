@@ -17,45 +17,70 @@ function enc5(coords) { let out = '', pl = 0, pn = 0;
   for (const [lo, la] of coords) { const a = Math.round(la * 1e5), b = Math.round(lo * 1e5); out += e(a - pl) + e(b - pn); pl = a; pn = b; } return out; }
 const run = (cmd, args) => new Promise((res, rej) => { const ch = spawn(cmd, args, { stdio: 'inherit' }); ch.on('exit', (c) => (c === 0 ? res() : rej(new Error(cmd + ' : code ' + c)))); ch.on('error', rej); });
 
-export async function buildWalk(B, cc, pbf, prog = () => {}) {
+// Classe de marche de chaque tronçon (ce que l'app utilise pour choisir le chemin) au lieu de toutes les étiquettes OSM
+export const WCLS = [{ highway: 'footway' }, { railway: 'platform' }, { highway: 'steps' }, { highway: 'steps', conveying: 'yes' }, { highway: 'cycleway', foot: 'yes' }, { highway: 'cycleway' },
+  { highway: 'living_street' }, { highway: 'residential', sidewalk: 'both' }, { highway: 'residential' }, { highway: 'primary', sidewalk: 'both' }, { highway: 'primary' }];
+function clsOf(t) { const h = t.highway || '', sw = /both|left|right|yes|separate/.test(t.sidewalk || t['sidewalk:both'] || t['sidewalk:left'] || t['sidewalk:right'] || '');
+  if (t.conveying && t.conveying !== 'no') return 3; if (h === 'steps') return 2;
+  if (t.railway === 'platform' || t.public_transport === 'platform' || h === 'platform') return 1;
+  if (t.indoor === 'corridor' || /footway|pedestrian|path|corridor|elevator/.test(h) || t.footway === 'sidewalk' || t.footway === 'crossing') return 0;
+  if (h === 'cycleway') return /yes|designated|permissive/.test(t.foot || '') ? 4 : 5;
+  if (h === 'living_street') return 6; if (/residential|service|track|unclassified|road/.test(h)) return sw ? 7 : 8; return sw ? 9 : 10; }
+// Réseau piéton du pays → section binaire du moteur (plus de zones walk/ séparées).
+// Compression : coordonnées entières 1e-5°, tracés simplifiés (≈ 2 m) en gardant tous les carrefours, colonnes séparées, ordre géographique.
+export async function buildWalk(B, cc, pbf, prog = () => {}, stops = []) {
+  // zones utiles : cases de 0,01° (≈ 1 km) autour de chaque arrêt → on ne garde que les chemins à moins d'environ 1 à 2 km d'un arrêt
+  const near = new Set(); for (const [lo, la] of stops) { const a = Math.floor(la * 100), b = Math.floor(lo * 100); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) near.add((a + i) * 100000 + (b + j)); }
+  const useful = (pts) => !near.size || pts.some(([a, b]) => near.has(Math.floor(a / 1000) * 100000 + Math.floor(b / 1000)));
   if (!pbf || !existsSync(pbf)) throw new Error('carte OpenStreetMap absente');
   const f = `/tmp/walk-${cc}.osm.pbf`;
   prog(5, 'chemins à pied : filtrage de la carte');
   await run('osmium', ['tags-filter', pbf, `w/highway=${HW}`, 'w/railway=platform', 'w/public_transport=platform', 'n/highway=elevator', '-o', f, '--overwrite']);
-  prog(25, 'chemins à pied : découpage en zones');
-  const tiles = new Map(); let n = 0;
+  prog(25, 'chemins à pied : lecture');
+  const ways = [], elev = [], use = new Map(), K = (a, b) => (a + 9e6) * 4e7 + (b + 1.8e7); let n = 0;
   const ch = spawn('osmium', ['export', f, '-f', 'geojsonseq', '--geometry-types=linestring,point', '-x', 'print_record_separator=false', '-o', '-'], { stdio: ['ignore', 'pipe', 'inherit'] });
   for await (const line of createInterface({ input: ch.stdout })) {
     if (!line) continue; let ft; try { ft = JSON.parse(line); } catch { continue; }
     const p = ft.properties || {}, g = ft.geometry?.coordinates;
-    if (ft.geometry?.type === 'Point') { // ascenseur (nœud OSM highway=elevator)
-      if (p.highway !== 'elevator' || !g) continue; const k = Math.floor(g[1] * WALK_STEP) + '_' + Math.floor(g[0] * WALK_STEP);
-      let a = tiles.get(k); if (!a) tiles.set(k, (a = [])); a.push(['E', +g[0].toFixed(5), +g[1].toFixed(5), p.level || '']); continue; }
+    if (ft.geometry?.type === 'Point') { if (p.highway === 'elevator' && g) elev.push([Math.round(g[1] * 5e4), Math.round(g[0] * 5e4)]); continue; }
     if (!g || g.length < 2) continue;
     if (/^(no|private)$/.test(p.foot || '') || /^(private|no)$/.test(p.access || '')) continue;
-    const t = {}; for (const k of KEEP) if (p[k] != null) t[k] = p[k];
-    const way = [t, enc5(g)], seen = new Set();
-    for (const [lo, la] of g) { const k = Math.floor(la * WALK_STEP) + '_' + Math.floor(lo * WALK_STEP); if (seen.has(k)) continue; seen.add(k);
-      let a = tiles.get(k); if (!a) tiles.set(k, (a = [])); a.push(way); }
+    const c = clsOf(p), pts = [];
+    for (const [lo, la] of g) { const a = Math.round(la * 5e4), b = Math.round(lo * 5e4), l = pts[pts.length - 1]; /* unités de 2e-5° (≈ 2 m) */ if (l && l[0] === a && l[1] === b) continue; pts.push([a, b]); }
+    if (pts.length < 2 || !useful(pts.map(([a, b]) => [a * 2, b * 2]))) continue;
+    for (const [a, b] of pts) { const k = K(a, b); use.set(k, (use.get(k) || 0) + 1); }
+    ways.push([c, pts]);
     if (++n % 200000 === 0) prog(25 + Math.min(30, n / 200000), `chemins à pied : ${n.toLocaleString('fr-CH')} tronçons lus`);
   }
   await new Promise((r) => ch.on('close', r));
   rmSync(f, { force: true });
-  // écriture : seulement les zones qui ont changé (empreinte gardée dans walk/manifest.json)
-  const pre = `geo/${cc}/walk/`, mo = await B.get(pre + 'manifest.json').catch(() => null);
-  let old = {}; if (mo) { try { old = JSON.parse(await mo.text()); } catch {} }
-  const man = {}, list = [...tiles.entries()]; let i = 0, done = 0, written = 0, bytes = 0, total = 0;
-  await Promise.all(Array.from({ length: 48 }, async () => { while (i < list.length) { const [k, ways] = list[i++];
-    const body = JSON.stringify(ways), h = createHash('sha1').update(body).digest('hex').slice(0, 12), o = String(old[k] || '').split(':');
-    if (o[0] === h && +o[1]) { man[k] = old[k]; total += +o[1]; }
-    else { const z = await gz(body); bytes += z.length; total += z.length; written++; man[k] = h + ':' + z.length;
-      await B.put(pre + k + '.json', z, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=86400' } }); }
-    if (++done % 500 === 0) prog(60 + (done / list.length) * 35, `chemins à pied : ${done.toLocaleString('fr-CH')}/${list.length.toLocaleString('fr-CH')} zones`); } }));
-  const gone = Object.keys(old).filter((k) => !man[k]).map((k) => pre + k + '.json');
-  for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000)).catch(() => {});
-  await B.put(pre + 'manifest.json', JSON.stringify(man), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
-  console.log(`${cc} : ${list.length} zones de chemins à pied (${written} écrites, ${gone.length} supprimées, ${n} tronçons)`);
-  return { tiles: list.length, written, bytes: total };
+  prog(60, 'chemins à pied : simplification');
+  // simplification entre carrefours (les points partagés par plusieurs tronçons sont toujours gardés : le réseau reste relié)
+  let before = 0, after = 0;
+  for (const w of ways) { const p = w[1], kx = Math.cos(p[0][0] / 5e4 * Math.PI / 180), keep = new Uint8Array(p.length); before += p.length;
+    keep[0] = keep[p.length - 1] = 1; for (let i = 1; i < p.length - 1; i++) if (use.get(K(p[i][0], p[i][1])) > 1) keep[i] = 1;
+    let s = 0; for (let e = 1; e < p.length; e++) { if (!keep[e]) continue; const st = [[s, e]];
+      while (st.length) { const [a, b] = st.pop(); const ax = p[a][1] * kx, ay = p[a][0], dx = p[b][1] * kx - ax, dy = p[b][0] - ay, L = dx * dx + dy * dy; let md = 0, mi = -1;
+        for (let i = a + 1; i < b; i++) { const x = p[i][1] * kx, y = p[i][0]; let t = L ? ((x - ax) * dx + (y - ay) * dy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t; const ex = ax + t * dx - x, ey = ay + t * dy - y, d = ex * ex + ey * ey; if (d > md) { md = d; mi = i; } }
+        if (mi > 0 && md > 2 * 2) { keep[mi] = 1; st.push([a, mi], [mi, b]); } } // 2 unités de 2e-5° ≈ 4 m
+      s = e; }
+    w[1] = p.filter((_, i) => keep[i]); after += w[1].length; }
+  use.clear();
+  // ordre géographique (zones de 0,02°) : points voisins → petits écarts → meilleure compression
+  const tk = (w) => Math.floor(w[1][0][0] / 1000) * 100000 + Math.floor(w[1][0][1] / 1000);
+  ways.sort((x, y) => tk(x) - tk(y) || x[1][0][0] - y[1][0][0]);
+  const Wr = () => { let b = new Uint8Array(1 << 20), m = 0; const g = (k) => { if (m + k > b.length) { const nb = new Uint8Array(Math.max(b.length * 2, m + k)); nb.set(b.subarray(0, m)); b = nb; } };
+    return { byte(x) { g(1); b[m++] = x; }, put(x) { g(5); x >>>= 0; while (x > 127) { b[m++] = (x & 127) | 128; x >>>= 7; } b[m++] = x; }, zz(x) { this.put((x << 1) ^ (x >> 31)); }, out: () => b.subarray(0, m) }; };
+  const Hd = Wr(), Cl = Wr(), Np = Wr(), Co = Wr(), Ev = Wr();
+  Hd.put(ways.length); Hd.put(2); let fa = 0, fb = 0; // 2 = unité des coordonnées (×1e-5°)
+  for (const [c, p] of ways) { Cl.byte(c); Np.put(p.length - 2); Co.zz(p[0][0] - fa); Co.zz(p[0][1] - fb); fa = p[0][0]; fb = p[0][1];
+    for (let i = 1; i < p.length; i++) { Co.zz(p[i][0] - p[i - 1][0]); Co.zz(p[i][1] - p[i - 1][1]); } }
+  elev.sort((x, y) => x[0] - y[0]); Ev.put(elev.length); { let a = 0, b = 0; for (const [x, y] of elev) { Ev.zz(x - a); Ev.zz(y - b); a = x; b = y; } }
+  const parts = [Hd.out(), Cl.out(), Np.out(), Co.out(), Ev.out()], sec = new Uint8Array(parts.reduce((s, x) => s + x.length, 0));
+  { let q = 0; for (const x of parts) { sec.set(x, q); q += x.length; } }
+  await removeWalk(B, cc).catch(() => {}); // anciennes zones séparées
+  console.log(`${cc} : chemins à pied — ${ways.length} tronçons, ${before} → ${after} points, ${elev.length} ascenseurs, section ${(sec.length / 1e6).toFixed(1)} Mo avant compression`);
+  return { tiles: ways.length, written: 0, bytes: 0, sec };
 }
 export async function removeWalk(B, cc) {
   const pre = `geo/${cc}/walk/`; const keys = []; let cur;

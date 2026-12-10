@@ -77,7 +77,7 @@ const lines = (cmd, args) => { const p = spawn(cmd, args, { stdio: ['ignore', 'p
 // ---------- Collecte ----------
 export const GEO_TYPES = ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'walk', 'near'], GEO_DEFAULT = ['places', 'addr', 'poi', 'colors'];
 let TYPES = new Set(GEO_DEFAULT); // données choisies pour le pays en cours
-let colorsB = 0; // taille du fichier des couleurs (affichée dans la page)
+let colorsB = 0, colorRows = null, shapeSec = null, walkSec = null; // sections du moteur // taille du fichier des couleurs (affichée dans la page)
 const streets = new Map(); // « rue|localité » → { n, z, c, h: [[numéro, lat, lon]] }
 const places = new Map();  // « nom|lat≈|lon≈ » → [nom, détail, lat, lon, poids]
 function addAddr(cc, street, num, loc, la, lo, canton = '') {
@@ -163,8 +163,7 @@ async function osmColors(cc) {
   rmSync(g);
   const rows = [...seen.values()];
   const cj = JSON.stringify(rows), cz = await gzipA(cj); colorsB = cz.length;
-  const prevC = await currentB.get(`geo/${cc}/colors.json`).then((o) => (o ? o.text() : null)).catch(() => null);
-  if (prevC !== cj) await currentB.put(`geo/${cc}/colors.json`, cz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
+  colorRows = rows; // rangées dans le moteur (plus de fichier colors.json séparé)
   console.log(`${cc} : ${rows.length} couleurs de lignes (OpenStreetMap)`);
   return rows.length;
 }
@@ -240,6 +239,8 @@ async function writeCountry(B, cc) {
         for (const h of hs) { const m = /^(\d+)(.*)$/.exec(h[0]); if (m) { put(+m[1] + 1); put(m[2] ? si(m[2]) + 1 : 0); } else { put(0); put(si(h[0])); }
           zz(Math.round(h[1] * 1e5) - e.L); zz(Math.round(h[2] * 1e5) - e.O); } }
       else put(e.w); }
+    { const cb = new TextEncoder().encode(JSON.stringify(colorRows || [])); put(cb.length); grow(cb.length); vb.set(cb, vn); vn += cb.length; } // couleurs des lignes (OSM) dans le moteur
+    const secOff = {}; for (const [nm, sec] of [['sh', shapeSec], ['walk', walkSec]]) { const b = sec || new Uint8Array(0); put(b.length); grow(b.length); secOff[nm] = [vn, b.length]; vb.set(b, vn); vn += b.length; } // tracés des lignes, puis chemins à pied
     // les suffixes de numéros (« a », « bis »…) ajoutés après l'écriture de la table : on la réécrit en tête
     const body = vb.slice(0, vn), head = (() => { let hb = [], x; const p2 = (v) => { v >>>= 0; while (v > 127) { hb.push((v & 127) | 128); v >>>= 7; } hb.push(v); };
       p2(1); p2(S.length); for (const t of S) { const b = enc.encode(t); p2(b.length); hb.push(...b); } return Uint8Array.from(hb); })();
@@ -252,24 +253,27 @@ async function writeCountry(B, cc) {
     let hist = [], oldAt = null; try { const mo = await B.get(`geo/${cc}/manifest.json`); if (mo) { const { gunzipSync } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); const om = JSON.parse(new TextDecoder().decode(u)); hist = om.engine?.hist || []; if (om.engine?.h === hE) oldAt = om.engine.at; } } catch {}
     const how = process.env.GITHUB_EVENT_NAME === 'schedule' ? 'auto' : 'manuel';
     if (!oldAt) hist = [...hist, { at: Date.now(), how, h: hE, b: gzE.length }].slice(-30); // nouvelle version publiée
-    geoEng = { h: hE, b: gzE.length, n: E.length, at: oldAt || Date.now(), how: oldAt ? (hist.at(-1)?.how || how) : how, hist }; console.log(`${cc} : moteur adresses & lieux — ${E.length} entrées, ${(gzE.length / 1e6).toFixed(1)} Mo compressé`); }
+    const off = {}; for (const k in secOff) if (secOff[k][1]) off[k] = [secOff[k][0] - q + head.length, secOff[k][1]]; // position des sections dans le fichier décompressé
+    geoEng = { off, h: hE, b: gzE.length, n: E.length, at: oldAt || Date.now(), how: oldAt ? (hist.at(-1)?.how || how) : how, hist }; console.log(`${cc} : moteur adresses & lieux — ${E.length} entrées, ${(gzE.length / 1e6).toFixed(1)} Mo compressé`); }
   await B.put(`geo/${cc}/manifest.json`, await gzipA(JSON.stringify({ at: new Date().toISOString(), shards: man, engine: geoEng })), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
   const gone = [...have].filter((k) => !used.has(k));
   for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000));
   const cnt = { p: 0, o: 0, s: 0 }; for (const p of places.values()) cnt[p[6]]++;
   // adresse de ma position : rues regroupées par zones de 0,05° (≈ 5 km), avec leurs numéros
   let nearB = 0, nearN = 0;
-  if (TYPES.has('near')) { const tiles = new Map();
+  if (false) { const tiles = new Map(); // « adresse de ma position » : lue directement dans le moteur
     for (const s of streets.values()) { if (!s.h.length) continue;
       let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } la /= s.h.length; lo /= s.h.length;
       const L = Math.round(la * 1e5), O = Math.round(lo * 1e5);
       const nums = s.h.map((h) => (h[0] || '').replace(/[|:]/g, '') + ':' + (Math.round(h[1] * 1e5) - L) + ':' + (Math.round(h[2] * 1e5) - O)).join('|');
       const k = Math.floor(la * 20) + '_' + Math.floor(lo * 20); let a = tiles.get(k); if (!a) tiles.set(k, (a = [])); a.push([s.n, s.z, L / 1e5, O / 1e5, nums, s.k || '']); }
     const w = await writeTiles(B, `geo/${cc}/near/`, tiles); nearB = w.bytes; nearN = w.tiles;
-  } else await removePrefix(B, `geo/${cc}/near/`);
+  }
+  // fin du processus : on ne garde que le moteur (et le manifest) → anciens fichiers séparés supprimés
+  await removePrefix(B, `geo/${cc}/near/`).catch(() => {}); await B.delete([`geo/${cc}/colors.json`]).catch(() => {});
   const ratio = rawTot ? gzTot / rawTot : 0.3, sizes = {}; for (const t of Object.keys(raw)) if (raw[t]) sizes[t] = Math.round(raw[t] * ratio);
   if (nearB) sizes.near = nearB;
-  const r = { at: new Date().toISOString(), sizes, near: nearN, streets: streets.size, places: cnt.p, poi: cnt.o, stops: cnt.s, types: [...TYPES], files: shards.size, bytes, written, removed: gone.length };
+  const r = { at: new Date().toISOString(), sizes, near: TYPES.has('near') && streets.size ? 1 : 0, eng: geoEng ? geoEng.b : 0, streets: streets.size, places: cnt.p, poi: cnt.o, stops: cnt.s, types: [...TYPES], files: shards.size, bytes, written, removed: gone.length };
   console.log(`${cc} : ${r.streets} rues, ${r.places} lieux, ${r.files} fichiers (${written} écrits, ${gone.length} supprimés)`);
   streets.clear(); places.clear();
   return r;
@@ -322,20 +326,21 @@ export async function main(B) {
     try {
       if (cc === 'CH' || cc === 'LI') { if (TYPES.has('addr')) await swisstopo(cc, cc === 'CH' ? SWISSTOPO_CSV : SWISSTOPO_LI); await osm(cc, false); }
       else await osm(cc, true);
-      let colors = 0; colorsB = 0;
-      if (TYPES.has('colors')) colors = await osmColors(cc); else await B.delete([`geo/${cc}/colors.json`]).catch(() => {});
+      let colors = 0; colorsB = 0; colorRows = null; shapeSec = null; walkSec = null;
+      if (TYPES.has('colors')) colors = await osmColors(cc);
       let shapes = null;
       if (TYPES.has('shapes')) { // tracés des lignes qui suivent la route / les voies (OSRM)
         await status(`${cc} : tracés des lignes`, cc);
         const { buildShapes } = await import('./osrm.mjs');
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
-        try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); }
+        try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); shapeSec = shapes?.sec || null; }
         catch (e) { console.error(`${cc} tracés : ${e.message}`); st.errors[cc] = 'tracés : ' + e.message; }
       } else { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); }
       let walk = null;
       { const W = await import('./walk.mjs');
         if (TYPES.has('walk')) { await status(`${cc} : chemins à pied`, cc);
-          try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w)); }
+          const stopPts = []; for (const p of places.values()) if (p[6] === 's') stopPts.push([p[3], p[2]]); if (shapes?.stops) stopPts.push(...shapes.stops);
+          try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopPts); walkSec = walk?.sec || null; }
           catch (e) { console.error(`${cc} chemins à pied : ${e.message}`); st.errors[cc] = 'chemins à pied : ' + e.message; } }
         else await W.removeWalk(B, cc).catch(() => {}); }
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
