@@ -75,7 +75,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
   <section class="view" id="v-tickets"><h2>Tickets</h2><div class="card glass"><div class="row between"><div><b id="regionName">Région</b><div class="muted" style="font-size:12px">Ticket SMS selon ta position</div></div><button class="btn ghost sm" onclick="locate(true)">📍</button></div></div><h3>Tickets disponibles</h3><div class="card glass" id="smsList"></div><h3>Autres régions</h3><div class="card glass" id="smsOther"></div><p class="muted" style="font-size:12px;margin:6px">Tarifs et mots-clés indicatifs : vérifie auprès de l'opérateur avant l'envoi. Le ticket SMS est facturé sur ta facture mobile (abonnement suisse requis).</p></section>
 
   
-  <section class="view" id="v-parametres"><div class="row between"><h2>Paramètres</h2><button class="info-btn" onclick="toggleInfo(true)" aria-label="Informations">i</button></div><h3>Apparence</h3><div class="card glass"><div class="set"><span>Style</span><div class="seg" id="styleSeg"><button data-v="round">Arrondi</button><button data-v="classic">Classique</button></div></div><div class="set"><span>Thème</span><div class="seg" id="themeSeg"><button data-v="light">Clair</button><button data-v="dark">Sombre</button><button data-v="auto">Auto</button></div></div><div class="set"><span>Couleur d'accent</span><input type="color" id="accent" style="width:44px;height:30px;border:none;background:none"></div></div><h3>Liquid Glass</h3><div class="card glass"><div class="set"><span>Activer l'effet</span><label class="switch"><input type="checkbox" id="glassOn"><span></span></label></div><div class="set"><span>Flou</span><input type="range" id="blur" min="0" max="100"><output class="range-value" id="blurValue" for="blur">20%</output></div><div class="set"><span>Transparence</span><input type="range" id="alpha" min="0" max="100"><output class="range-value" id="alphaValue" for="alpha">80%</output></div><div class="set"><span>Saturation</span><input type="range" id="sat" min="0" max="100"><output class="range-value" id="satValue" for="sat">0%</output></div></div><div class="card glass"><b style="font-size:19px">Logo de l'application</b><div class="muted" style="font-size:13px;margin:4px 0 10px">Choisissez le logo affiché en haut de l'écran.</div><div class="picker2 logos" id="logoPicker"></div></div><div class="card glass"><b style="font-size:19px">Fond d'écran</b><div class="muted" style="font-size:13px;margin:4px 0 10px">Fond affiché derrière l'application, avec ou sans effet Liquid Glass.</div><div class="picker2 walls" id="wallPicker"></div></div><h3>Itinéraires</h3><div class="card glass"><div class="set" style="flex-wrap:wrap;row-gap:10px"><div style="flex:1 1 100%"><b style="white-space:nowrap">📏 Distance des arrêts proches</b><div class="muted" style="font-size:12px">Rayon de recherche de l'arrêt de départ et de l'arrêt final. Les trajets finissent à l'arrêt le plus proche de ta destination ; s'il n'y en a aucun, l'app essaie les autres arrêts proches.</div></div><style>#nearRSeg button.on{box-shadow:inset 0 0 0 1.5px var(--accent),0 1px 4px rgba(0,0,0,.15)}</style><div class="seg" id="nearRSeg" style="flex:1 1 100%"><button data-v="250" onclick="setNearR(250)">250</button><button data-v="500" onclick="setNearR(500)">500</button><button data-v="750" onclick="setNearR(750)">750</button><button data-v="1000" onclick="setNearR(1000)">1000</button></div></div></div><h3>Tickets</h3><div class="card glass"><div class="set"><div><b>🎫 Tickets SMS</b><div class="muted" style="font-size:12px">Affiche l'onglet Tickets quand un service SMS existe dans ton canton</div></div><label class="switch"><input type="checkbox" id="smsOn" onchange="setSmsTab(this.checked)"><span></span></label></div></div><h3>Capteurs</h3><div class="card glass"><div class="set"><div><b>📍 Localisation</b><div class="sstat" id="geoStat"></div></div><label class="switch"><input type="checkbox" id="geoOn" onchange="setGeo(this.checked)"><span></span></label></div><div class="set"><div><b>🧭 Mouvement et orientation</b><div class="sstat" id="motStat"></div></div><label class="switch"><input type="checkbox" id="motOn" onchange="setMotion(this.checked)"><span></span></label></div></div><h3>Données</h3><div class="card glass"><div class="set"><div><b>🧹 Vider le cache</b><div class="muted" style="font-size:12px" id="cacheTxt">Couleurs des lignes, quais et voies, trajets des véhicules…</div></div><button class="btn ghost sm" type="button" onclick="clearDataCache()">Vider</button></div></div><input type="file" id="fileIn" accept="image/*" hidden></section></main>
+  <section class="view" id="v-parametres"><div class="row between"><h2>Paramètres</h2><button class="info-btn" onclick="toggleInfo(true)" aria-label="Informations">i</button></div><h3>Apparence</h3><div class="card glass"><div class="set"><span>Style</span><div class="seg" id="styleSeg"><button data-v="round">Arrondi</button><button data-v="classic">Classique</button></div></div><div class="set"><span>Thème</span><div class="seg" id="themeSeg"><button data-v="light">Clair</button><button data-v="dark">Sombre</button><button data-v="auto">Auto</button></div></div><div class="set"><span>Couleur d'accent</span><input type="color" id="accent" style="width:44px;height:30px;border:none;background:none"></div></div><h3>Liquid Glass</h3><div class="card glass"><div class="set"><span>Activer l'effet</span><label class="switch"><input type="checkbox" id="glassOn"><span></span></label></div><div class="set"><span>Flou</span><input type="range" id="blur" min="0" max="100"><output class="range-value" id="blurValue" for="blur">20%</output></div><div class="set"><span>Transparence</span><input type="range" id="alpha" min="0" max="100"><output class="range-value" id="alphaValue" for="alpha">80%</output></div><div class="set"><span>Saturation</span><input type="range" id="sat" min="0" max="100"><output class="range-value" id="satValue" for="sat">0%</output></div></div><div class="card glass"><b style="font-size:19px">Logo de l'application</b><div class="muted" style="font-size:13px;margin:4px 0 10px">Choisissez le logo affiché en haut de l'écran.</div><div class="picker2 logos" id="logoPicker"></div></div><div class="card glass"><b style="font-size:19px">Fond d'écran</b><div class="muted" style="font-size:13px;margin:4px 0 10px">Fond affiché derrière l'application, avec ou sans effet Liquid Glass.</div><div class="picker2 walls" id="wallPicker"></div></div><h3>Itinéraires</h3><div class="card glass"><div class="set"><div><b>🚏 Arrêt le plus proche</b><div class="muted" style="font-size:12px" id="nearestTxt"></div></div><label class="switch"><input type="checkbox" id="nearestOn" onchange="setNearestOnly(this.checked)"><span></span></label></div><div class="set" style="flex-wrap:wrap;gap:8px"><div style="flex-basis:100%"><b style="white-space:nowrap">📏 Distance des arrêts proches</b><div class="muted" style="font-size:12px">Rayon de recherche des arrêts autour de ta position et de la destination</div></div><div class="seg" id="nearRSeg"><button data-v="250" onclick="setNearR(250)">250 m</button><button data-v="500" onclick="setNearR(500)">500 m</button><button data-v="750" onclick="setNearR(750)">750 m</button><button data-v="1000" onclick="setNearR(1000)">1000 m</button></div></div></div><h3>Tickets</h3><div class="card glass"><div class="set"><div><b>🎫 Tickets SMS</b><div class="muted" style="font-size:12px">Affiche l'onglet Tickets quand un service SMS existe dans ton canton</div></div><label class="switch"><input type="checkbox" id="smsOn" onchange="setSmsTab(this.checked)"><span></span></label></div></div><h3>Capteurs</h3><div class="card glass"><div class="set"><div><b>📍 Localisation</b><div class="sstat" id="geoStat"></div></div><label class="switch"><input type="checkbox" id="geoOn" onchange="setGeo(this.checked)"><span></span></label></div><div class="set"><div><b>🧭 Mouvement et orientation</b><div class="sstat" id="motStat"></div></div><label class="switch"><input type="checkbox" id="motOn" onchange="setMotion(this.checked)"><span></span></label></div></div><h3>Données</h3><div class="card glass"><div class="set"><div><b>🧹 Vider le cache</b><div class="muted" style="font-size:12px" id="cacheTxt">Couleurs des lignes, quais et voies, trajets des véhicules…</div></div><button class="btn ghost sm" type="button" onclick="clearDataCache()">Vider</button></div></div><input type="file" id="fileIn" accept="image/*" hidden></section></main>
 
 <nav class="glass" id="tabs"><button data-v="horaires" class="active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Horaires</button><button data-v="suivis" id="tabSuivis"><span class="tab-badge" id="suivisBadge"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Suivis</button><button data-v="parcours"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.5"/></svg>Parcours</button><button data-v="tickets" id="tabTickets"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 8a2 2 0 0 0 0 4v0a2 2 0 0 1 0 4v2h18v-2a2 2 0 0 1 0-4 2 2 0 0 0 0-4V6H3z"/><path d="M14 6v12" stroke-dasharray="2 2"/></svg>Tickets</button><button data-v="parametres"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Paramètres</button></nav>
 <script>(function(){try{var t=localStorage.getItem('bd_tab');if(!t||t==='horaires')return;var v=document.getElementById('v-'+t),b=document.querySelector('#tabs button[data-v="'+t+'"]');if(!v||!b||b.offsetParent===null)return;document.querySelectorAll('.view').forEach(function(e){e.classList.toggle('active',e===v)});document.querySelectorAll('#tabs button').forEach(function(e){e.classList.toggle('active',e===b)});var st=document.createElement('style');st.id='bootNoAnim';st.textContent='.view{animation:none!important}';document.head.appendChild(st);addEventListener('load',function(){setTimeout(function(){st.remove()},400)})}catch(e){}})();</script>
@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-09-spr110'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-10-near132'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -349,20 +349,22 @@ async function setShowPaths(on){
   if(typeof mlMap!=='undefined'&&mlMap){ try{ mlMap.setStyle(await buildStyle(),{diff:false}); await new Promise(r=>mlMap.once('style.load',r)); applyBuildings(); if(mapIt){ drawItinerary(mapIt); if(mapWalk!=null) setRouteDim(true) } }catch{} }
 }
 function setNearestOnly(on){
-  S.settings.nearestOnly=on; save(); syncNearestUI();
+  S.settings.nearestOnly=on; save(); syncNearestUI(); window.__nearOff=false;
+  for(const d of [selDest,...(S.dests||[])]) if(d&&d.nearStop) delete d.nearStop;
   try{Object.keys(sessionStorage).filter(k=>k.startsWith('bd_jc_')).forEach(k=>sessionStorage.removeItem(k))}catch{}
   if(selDest){ loadedFor=null; $('#journeys').innerHTML=''; loadJourneys() }
   toast(on?'Arrêt le plus proche':'Autres arrêts acceptés');
 }
 // arrêt le plus proche de la destination : automatique ; si aucun trajet n'y arrive, on accepte les autres arrêts proches
-function nearOn(){ return !window.__nearOff }
-function nearR(){ const r=+S.settings.nearR; return [250,500,750,1000].includes(r)?r:500 }
+function nearOn(){ return S.settings.nearestOnly!==false&&!window.__nearOff } // option « Arrêt le plus proche » (Paramètres) ; si aucun trajet n'y arrive, les autres arrêts proches sont acceptés
+function nearR(){ const r=+S.settings.nearR; return [250,500,750,1000].includes(r)?r:500 } // Distance des arrêts proches (Paramètres), 500 m par défaut
 function setNearR(r){ S.settings.nearR=r; save(); syncNearestUI();
   try{Object.keys(sessionStorage).filter(k=>k.startsWith('bd_jc_')).forEach(k=>sessionStorage.removeItem(k))}catch{}
   for(const d of [selDest,...(S.dests||[])]) if(d&&d.nearStop) delete d.nearStop;
   if(selDest){ loadedFor=null; $('#journeys').innerHTML=''; loadJourneys() } }
-function syncNearestUI(){ const on=nearOn(); if($('#nearestOn')) $('#nearestOn').checked=on; document.querySelectorAll('#nearRSeg button').forEach(b=>b.classList.toggle('on',+b.dataset.v===nearR()));
-  if($('#nearestTxt')) $('#nearestTxt').textContent=on?'Activé : tous les trajets finissent au même arrêt, le plus proche de ta destination, puis à pied. Plus simple à comparer, parfois un peu plus long.':'Désactivé : les trajets peuvent finir à n\'importe quel arrêt proche de ta destination, puis à pied. L\'app garde les plus rapides.' }
+function syncNearestUI(){ const on=S.settings.nearestOnly!==false; if($('#nearestOn')) $('#nearestOn').checked=on;
+  if($('#nearestTxt')) $('#nearestTxt').textContent=on?'Activé : les trajets finissent à l\'arrêt le plus proche de ta destination, puis à pied. Si aucun trajet n\'y arrive, les autres arrêts proches sont proposés.':'Désactivé : tous les arrêts proches de la destination sont acceptés, avec la marche jusqu\'à la destination.';
+  const r=nearR(); document.querySelectorAll('#nearRSeg button').forEach(b=>{ const a=+b.dataset.v===r; b.classList.toggle('active',a); b.classList.toggle('on',a); b.style.outline=a?'2px solid var(--accent)':''; b.style.outlineOffset=a?'-2px':'' }) }
 function setSmsTab(on){
   S.settings.smsOn=on; save(); applySmsTab();
   toast(on?'Onglet Tickets affiché':'Onglet Tickets masqué');
@@ -478,8 +480,8 @@ async function plan(dest, time, cursor, from, quick, par){
   const to = dest.type==='STOP' && dest.id ? dest.id : `${dest.lat},${dest.lon}`;
    
   let qs = `fromPlace=${encodeURIComponent(from?fromPlaceOf(from):P.lat+','+P.lon)}&toPlace=${encodeURIComponent(to)}&time=${encodeURIComponent((time||new Date()).toISOString())}`
-    +`&nearR=${nearR()}&numItineraries=10&maxPreTransitTime=900&preTransitModes=WALK&searchWindow=5400&detailedTransfers=true&joinInterlinedLegs=false`;
-  if(dest.type==='STOP'&&dest.id&&nearOn()) qs+=dest===selDest?.nearStop?`&maxPostTransitTime=0`:`&maxPostTransitTime=600`;    
+    +`&numItineraries=10&maxPreTransitTime=900&preTransitModes=WALK&searchWindow=5400&detailedTransfers=true&joinInterlinedLegs=false`;
+  qs+=`&nearR=${nearR()}`; if(dest.type==='STOP'&&dest.id&&nearOn()) qs+=dest===selDest?.nearStop?`&maxPostTransitTime=0`:`&maxPostTransitTime=600`; else qs+=`&maxPostTransitTime=900`;    
   if(cursor) qs+=`&pageCursor=${encodeURIComponent(cursor)}`;
   if(par) qs+='&par=1'; // calcul simultané : ne fait pas la queue derrière les autres
    
@@ -514,7 +516,7 @@ async function nearestStop(p){
     list.sort((a,b)=>dist(p,a)-dist(p,b)); const st=list[0];
     return {type:'STOP',id:st.stopId||st.id,name:st.name,lat:st.lat,lon:st.lon} };
   let found=null;
-  for(const d of [nearR()/111000,0.015,0.03]){            // rayon choisi (Paramètres), puis 1,5 km, puis 3 km
+  for(const d of [nearR()/111000,0.015,0.03]){            // distance choisie (Paramètres), puis 1,5 km, puis 3 km
     for(const v of ['v1','v5','v2']){
       try{const r=await fetch(`${API}/${v}/map/stops?min=${p.lat+d},${p.lon-d*1.4}&max=${p.lat-d},${p.lon+d*1.4}`); if(!r.ok) continue;
         found=pick(await r.json()); break}catch{}
@@ -761,7 +763,7 @@ function freshPos(){
 }
 async function pickPair(from,to,viaDrag=false){
   hideStartWalkForDraggedPair=!!viaDrag;
-  alignNow=true; alignToNow.done=false; $('#journeys').style.paddingTop=''; listPos=null; walkIt=null; shown=5;pastReserve=[];pastCur=null;nextCur=null;listCur=null;pastFloor=null;loadedFor=null;selFrom=from;selDest=to;renderTiles(); openList();
+  alignNow=true; alignToNow.done=false; $('#journeys').style.paddingTop=''; $('#journeys').style.paddingBottom=''; listPos=null; walkIt=null; shown=5;pastReserve=[];pastCur=null;nextCur=null;listCur=null;pastFloor=null;loadedFor=null;selFrom=from;selDest=to;renderTiles(); openList();
   $('#jrHead').style.display='flex';setListTitle();
   $('#timeBar').style.display='flex'; try{syncTimeBar()}catch{} // bandeau date + Maintenant tout de suite, avant la liste
   $('#journeys').innerHTML='<div class="spin"></div><p class="muted" style="text-align:center;font-size:12px;margin:0">Localisation…</p>';
@@ -1009,6 +1011,13 @@ function renderJourneyList(){
     const hh=(document.querySelector('header')?.getBoundingClientRect().bottom)||0;
     for(const c of box.querySelectorAll(':scope > .jr')){ const r=c.getBoundingClientRect(); if(r.bottom>hh+4){anc=c.dataset.k;ancTop=r.top;break} } }
   if(selDest?.type!=='TRIP') lastJourneys=lastJourneys.filter(it=>{const f=firstTransit(it);return new Date(f.startTime)>Math.min(pastFloor??Infinity,(planTime?+planTime:Date.now())-60000)});
+  // parcours les plus rapides seulement : un parcours qui part plus tôt mais arrive en même temps ou plus tard qu'un autre est retiré → les arrivées suivent l'ordre des départs
+  if(selDest?.type!=='TRIP'){ const dep=it=>+new Date((it.legs[0]||{}).startTime||it.startTime), arr=it=>+new Date(it.endTime||it.legs.at(-1).endTime);
+    const srt=[...lastJourneys].sort((a,b)=>dep(a)-dep(b)||arr(a)-arr(b)), keep=new Set(); let mn=Infinity;
+    for(let i=srt.length-1;i>=0;i--){ const a=arr(srt[i]); if(a<mn){ keep.add(srt[i]); mn=a } }
+    lastJourneys=lastJourneys.filter(it=>keep.has(it)) }
+  // départs « à courir » (pas encore partis, mais impossibles à attraper à pied) : pas affichés
+  if(selDest?.type!=='TRIP'&&!planTime){ const nw=Date.now(); lastJourneys=lastJourneys.filter(it=>{ const f=firstTransit(it); if(!f) return true; const dep=+new Date(f.startTime), leave=+new Date((it.legs[0]||f).startTime); return !(dep>=nw-60000&&leave<nw-30000) }) }
   $('#moreTop').style.display=lastJourneys.length?'':'none';
    
   const walkNow=planTime?+planTime:Date.now(), nextVeh=lastJourneys.filter(it=>jStart(it)>=walkNow-60000).sort((a,b)=>jStart(a)-jStart(b))[0];
@@ -1102,12 +1111,16 @@ let alignNow=false;
 const JPAD_K='bd_jpad_'+((navigator.standalone||matchMedia('(display-mode: standalone)').matches)?'app':'web');
 const jpadSaved=()=>{ try{ return localStorage.getItem(JPAD_K)||'' }catch{ return '' } };
 // place la bande « Maintenant » juste sous le bandeau de la date (réessaie pendant que la page bouge : animation, bandeau qui se fixe)
-function alignToNow(){ const place=()=>{ if(!alignNow) return; const ns=document.querySelector('#journeys > .now-sep'); if(!ns) return;
+function alignToNow(){ const place=()=>{ if(!alignNow) return; let ns=document.querySelector('#journeys > .now-sep'); if(!ns) return;
+    // liste affichée à partir de « Arrêts atteignables à pied » ; s'il n'y a aucun parcours entre les deux bandes, les deux bandes restent visibles
+    { const ws=document.querySelector('#journeys > .walk-sep'); if(ws&&ns.compareDocumentPosition(ws)&Node.DOCUMENT_POSITION_FOLLOWING){ let x=ns.nextElementSibling, between=false; while(x&&x!==ws){ if(x.classList.contains('jr')) { between=true; break } x=x.nextElementSibling } if(between) ns=ws } }
     const hb=Math.max(...['#jrHead','#timeBar'].map(q=>{const e=document.querySelector(q);return e&&getComputedStyle(e).display!=='none'?e.getBoundingClientRect().bottom:0}));
     const dy=ns.getBoundingClientRect().top-(hb+10); if(Math.abs(dy)<=1) return;
     let sc=ns.parentElement; while(sc&&sc!==document.body&&!(sc.scrollHeight>sc.clientHeight+2&&/(auto|scroll)/.test(getComputedStyle(sc).overflowY))) sc=sc.parentElement;
     const top0=sc&&sc!==document.body?sc.scrollTop:window.scrollY;
     if(top0<=0&&dy<0) return; // tout en haut : la liste commence déjà sous la date (espace prévu en CSS)
+    { const el=sc&&sc!==document.body?sc:document.scrollingElement, room=el.scrollHeight-el.clientHeight-el.scrollTop; // pas assez de liste en dessous pour remonter la bande : espace ajouté en bas
+      if(dy>room){ const bx=document.querySelector('#journeys'); bx.style.paddingBottom=((parseFloat(bx.style.paddingBottom)||0)+(dy-room)+4)+'px' } }
     if(sc&&sc!==document.body) sc.scrollBy(0,dy); else window.scrollBy(0,dy) };
   // la liste reste invisible le temps du placement (animation de la page) : plus de bandes qui passent sous la date puis glissent
   const bx=document.querySelector('#journeys'), vl=document.querySelector('#v-list'), anim=vl&&vl.classList.contains('pg-in');
@@ -1166,6 +1179,8 @@ async function loadPastJourneys(){
       else if(!pastCur){ cursor-=step*60000; step=Math.min(step*2,720) }
       pastReserve=got.concat(pastReserve).sort((a,b)=>new Date(firstTransit(a).startTime)-new Date(firstTransit(b).startTime));
     }
+    // parcours passés : même règle que les parcours à venir (une ligne et direction → un seul arrêt de départ, le plus proche)
+    { const keep=new Set(nearestBoard(pastReserve.concat(lastJourneys))); pastReserve=pastReserve.filter(x=>keep.has(x)); }
     const add=pastReserve.slice(-5); pastReserve=pastReserve.slice(0,-5);
     await new Promise(r=>setTimeout(r,Math.max(0,150-(Date.now()-t0))));
     if(add.length){
@@ -1184,6 +1199,11 @@ function followTimeBar(){
   if(!listOpen()||document.activeElement===$('#planTime')) return;
   const tb=$('#timeBar'); if(!tb||tb.style.display==='none') return;
   const limit=tb.getBoundingClientRect().bottom+4;
+  // bande « Maintenant » visible (pas d'heure choisie) : le bandeau affiche l'heure actuelle, pas celle du premier parcours
+  { const ns=document.querySelector('#journeys > .now-sep'), nb=ns&&ns.getBoundingClientRect();
+    // un parcours passé bien visible (au moins 60 px) au-dessus de « Maintenant » : on suit ce parcours (heure en rouge)
+    const pastVis=ns&&[...document.querySelectorAll('#journeys > .jr')].some(c=>{ const r=c.getBoundingClientRect(); return r.bottom<=nb.top+2&&r.bottom>limit+60 });
+    if(!planTime&&ns&&nb.bottom>=limit-8&&!pastVis){ const inp=$('#planTime'), v=toLocalInput(new Date()); if(inp.value!==v) inp.value=v; inp.classList.remove('past','future','custom'); return } }
   const cards=[...document.querySelectorAll('#journeys > .jr')]; const vis=cards.find(c=>c.getBoundingClientRect().bottom>limit);
   if(!vis) return; const it=curList[+vis.dataset.i]; if(!it) return; const f=firstTransit(it); if(!f) return;
   const inp=$('#planTime'), v=toLocalInput(new Date(f.startTime)); if(inp.value!==v) inp.value=v;
@@ -1437,7 +1457,7 @@ setInterval(()=>document.querySelectorAll('#mapSub .map-countdown').forEach(el=>
 function fmtCd(at){let d=Math.round((at-Date.now())/1000);if(d<=0)return 'à quai';const h=Math.floor(d/3600),m=Math.floor(d%3600/60),x=d%60;return (h?h+'h ':'')+(h||m?String(m).padStart(h?2:1,'0')+'m ':'')+String(x).padStart(2,'0')+'s'}
  
 // bandes « Maintenant » / « atteignables à pied » : repositionnées toutes les 20 s quand le temps avance
-setInterval(()=>{ try{ if(document.visibilityState==='visible'&&selDest&&curList.length&&!loading) renderJourneyList() }catch{} },20000);
+setInterval(()=>{ try{ if(document.visibilityState==='visible'&&selDest&&curList.length&&!loading){ renderJourneyList(); followTimeBar() } }catch{} },20000);
 setInterval(()=>document.querySelectorAll('.cd-t').forEach(e=>{const t=fmtCd(+e.dataset.at);if(e.textContent!==t)e.textContent=t;const left=+e.dataset.at-Date.now();e.classList.toggle('urgent',left<60000);e.classList.toggle('soon',left>=60000&&left<300000)}),1000);    
  
 const EFFECT={DETOUR:'Déviation',NO_SERVICE:'Supprimé',REDUCED_SERVICE:'Service réduit',SIGNIFICANT_DELAYS:'Retards importants',
