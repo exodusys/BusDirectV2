@@ -855,6 +855,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
   const T0 = Date.now(), out = [], found = [];
   const oByG = new Map(origins.filter((o) => o.I === I).map((o) => [o.g, o])), dByG = new Map([...dests.values()].filter((d) => d.I === I).map((d) => [d.g, d]));
   // 1) calcul de tous les trajets (en mémoire, sans lire de fichier) ; si la période passe minuit, suite avec l'horaire du lendemain
+  const W0 = new Map(starts.map(([g, w]) => [g, w])); // temps de marche jusqu'à chaque arrêt de départ
   const scan = (D, ymd, base) => { let ts = Math.max(0, Math.round((t0 - base) / 1000)); const lim = (t0 - base) / 1000 + win / 1000;
     for (let k = found.length; k < Math.max(1, n) && ts < lim && Date.now() - T0 < 8e3; k++) {
       const r = rtRaptor(D, starts, targets, ts); if (!r || !r.chain.length) break;
@@ -866,7 +867,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
       if (!ok || !segs.length) { ts += 120; k--; continue; }
       if (segs[0].dep > lim) break;
       if (!found.some((f) => f.segs[0].ti === segs[0].ti && f.segs[0].tymd === segs[0].tymd)) found.push({ r, segs }); else k--;
-      ts = segs[0].dep + 60;
+      ts = Math.max(ts + 60, segs[0].dep - (W0.get(segs[0].c.from) || 0) + 60); // départ de chez toi (marche comprise) + 1 min : un bus plus loin mais attrapable (ex. 20 à Sierne) n'est plus sauté
     } };
   scan(D, ymd, base);
   const ymd2 = addDays(ymd, 1), base2 = dayBase(I.tz, ymd2);
