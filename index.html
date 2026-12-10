@@ -88,7 +88,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-10-past139'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-10-slim142'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -442,13 +442,37 @@ const r2json=async k=>{ const r=await r2fetch(k); if(!r.ok) return null; // fich
   let u=new Uint8Array(await r.arrayBuffer()); if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   return JSON.parse(new TextDecoder().decode(u)) };
 async function geoIndex(){ if(!geoMem.idx||Date.now()-geoMem.at>3600e3){ geoMem.idx=(await r2json('geo/index.json'))||{countries:{}}; geoMem.at=Date.now(); geoMem.man={} } return geoMem.idx }
+// Décodage du moteur adresses & lieux (format v1 : entiers variables, textes sans doublons, positions en différences)
+geoMem.eng={};
+function geoEngine(cc,h){ if(geoMem.eng[cc]?.h===h) return geoMem.eng[cc].p;
+  const p=(async()=>{ const r=await r2fetch(`geo/${cc}/o/${h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
+    if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
+    if(get()!==1) return null; const dec=new TextDecoder(), nS=get(), S=new Array(nS); for(let i=0;i<nS;i++){ const l=get(); S[i]=dec.decode(u.subarray(q,q+l)); q+=l }
+    const n=get(), T=new Uint8Array(n), N=new Int32Array(n), Z=new Int32Array(n), LA=new Int32Array(n), LO=new Int32Array(n), W=new Float32Array(n), H=new Array(n); let L=0,O=0;
+    for(let i=0;i<n;i++){ T[i]=get(); N[i]=get(); Z[i]=get(); L+=gz(); O+=gz(); LA[i]=L; LO[i]=O;
+      if(T[i]===0){ const k=get(), hs=[]; for(let j=0;j<k;j++){ const a=get(), b=get(); const num=a?(a-1)+(b?S[b-1]:''):S[b]; hs.push([num,gz(),gz()]) } H[i]=hs } else W[i]=get()/10 }
+    const hay=new Array(n); for(let i=0;i<n;i++) hay[i]=' '+snrm(S[N[i]]+' '+S[Z[i]]);
+    return {S,T,N,Z,LA,LO,W,H,hay,n} })().catch(()=>null);
+  geoMem.eng[cc]={h,p}; return p }
+function geoEngSearch(E,cc,words,num,out){ const TY=['','PLACE','PLACE','STOP'];
+  for(let i=0;i<E.n&&out.length<400;i++){ const hay=E.hay[i]; if(!words.every(w=>hay.includes(' '+w))) continue;
+    const name=E.S[E.N[i]], zone=E.S[E.Z[i]], la=E.LA[i]/1e5, lo=E.LO[i]/1e5;
+    if(E.T[i]===0){ let LA=la, LO=lo, label=name, ok=!num;
+      if(num) for(const [n,a,b] of E.H[i]||[]) if(String(n).toLowerCase()===num){ LA=(E.LA[i]+a)/1e5; LO=(E.LO[i]+b)/1e5; label=name+' '+n; ok=true; break }
+      if(num&&!ok) continue;
+      out.push({type:'ADDRESS',id:null,name:label,lat:LA,lon:LO,zip:'',category:'adresse',areas:[{name:zone,default:true}],_w:num?3:1,_cc:cc});
+    } else out.push({type:TY[E.T[i]]||'PLACE',id:null,name,lat:la,lon:lo,zip:'',category:zone,areas:[{name:zone,default:true}],_w:E.W[i]||2,_cc:cc}) } }
 async function geocodeGeo(text){
   const q=snrm(text); if(!q) return [];
   const toks=q.split(' '), words=toks.filter(t=>!/^\d+[a-z]?$/.test(t)), num=toks.find(t=>/^\d+[a-z]?$/.test(t));
   // Chaque mot peut être le nom de la rue ou la localité : on lit le fichier de chaque mot (3 au plus) et on garde ce qui contient tous les mots
   const keys=[...new Set(words.filter(w=>w.length>=3&&!GEO_STOP.has(w)).sort((a,b)=>b.length-a.length).map(w=>w.slice(0,3)))].slice(0,3); if(!keys.length) return [];
   const ix=await geoIndex(), out=[];
-  await Promise.all(Object.keys(ix.countries||{}).flatMap(cc=>keys.map(k3=>[cc,k3])).map(async([cc,k3])=>{
+  // moteur adresses & lieux : un seul fichier par pays, déjà en mémoire → recherche instantanée, sans autre téléchargement
+  const engCCs=[];
+  await Promise.all(Object.keys(ix.countries||{}).map(async cc=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`)); if(m?.engine?.h){ const E=await geoEngine(cc,m.engine.h); if(E){ engCCs.push(cc); geoEngSearch(E,cc,words,num,out) } } }));
+  await Promise.all(Object.keys(ix.countries||{}).filter(cc=>!engCCs.includes(cc)).flatMap(cc=>keys.map(k3=>[cc,k3])).map(async([cc,k3])=>{
     const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`)); const h=m?.shards?.[k3]; if(!h) return;
     const sk=cc+'/'+h; let list=geoMem.shard.get(sk); if(!list){ list=(await r2json(`geo/${cc}/o/${h}.json`))||[]; geoMem.shard.set(sk,list); if(geoMem.shard.size>40) geoMem.shard.delete(geoMem.shard.keys().next().value) }
     for(const e of list){

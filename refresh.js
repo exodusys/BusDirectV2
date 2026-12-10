@@ -92,7 +92,7 @@ async function rtStale(env, id) {
   return Math.max(...days) < lim;
 }
 async function refreshInner(env, f, force) {
-  { const S = await getSettings(env); f = { ...f, rtDays: +S.rtDays || 7, rtBlock: +S.rtBlock || 1, rtSpread: +S.rtSpread || 1 }; }
+  { const S = await getSettings(env); f = { ...f, rtDays: +S.rtDays || 7, rtBlock: +S.rtBlock || 1, rtSpread: +S.rtSpread || 1, slim: S.slim !== false }; }
   const prog = progressOf(env, f);
   // Fichier importé à la main : déjà dans R2, on l'indexe seulement
   if (f.uploaded) {

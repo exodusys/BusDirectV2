@@ -270,7 +270,9 @@ async function buildIndexInner(B, f, progress) {
   // Un fichier identique à la version précédente a la même empreinte : il n'est pas renvoyé.
   const have = new Set(); { let cur; do { const l = await B.list({ prefix: `idx/${f.id}/o/`, cursor: cur, limit: 1000 }); l.objects.forEach((o) => have.add(o.key)); cur = l.truncated ? l.cursor : null; } while (cur); }
   const HX = { t: {}, b: {}, c: {}, sh: {}, D: {} }, used = new Set();
+  const SLIM = f.slim !== false; // index allégé : seulement le moteur (+ tracés, recherche, meta) ; plus de fichiers de secours sur R2
   const putObj = async (kind, name, body) => {
+    if (SLIM && (kind === 't' || kind === 'b' || kind === 'D' || kind === 'c')) return;
     // format 7 : fichiers compressés (gzip, décompressés par le navigateur) ; départs en binaire brut
     const raw = typeof body === 'string' ? new TextEncoder().encode(body) : body;
     const d = await sha7(raw);
@@ -453,7 +455,7 @@ async function buildIndexInner(B, f, progress) {
   }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 14, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: Math.max(1, Math.min(100, +f.rtDays || 7)), rtb: Math.max(1, Math.min(100, +f.rtBlock || 1)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 14, slim: SLIM, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: Math.max(1, Math.min(100, +f.rtDays || 7)), rtb: Math.max(1, Math.min(100, +f.rtBlock || 1)), h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
