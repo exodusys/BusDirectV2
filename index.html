@@ -90,7 +90,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-reg166'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-11-reg167'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -433,10 +433,15 @@ const r2json=async k=>{ const r=await r2fetch(k); if(!r.ok) return null; // fich
   return JSON.parse(new TextDecoder().decode(u)) };
 async function geoIndex(){ if(!geoMem.idx||Date.now()-geoMem.at>3600e3){ geoMem.idx=(await r2json('geo/index.json'))||{countries:{}}; geoMem.at=Date.now(); geoMem.man={} } return geoMem.idx }
 // Décodage du moteur adresses & lieux (format v1 : entiers variables, textes sans doublons, positions en différences)
+// Fichier du moteur adresses & lieux : un seul téléchargement partagé (recherche + chemins à pied), oublié après 60 s (mémoire du téléphone)
+const geoBinMem=new Map();
+function geoBin(cc,h){ const k=cc+'/'+h; let p=geoBinMem.get(k); if(p) return p;
+  p=(async()=>{ const r=await r2fetch(`geo/${cc}/o/${h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
+    if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); return u })();
+  geoBinMem.set(k,p); p.catch(()=>geoBinMem.delete(k)); setTimeout(()=>geoBinMem.delete(k),60e3); return p }
 geoMem.eng={};
 function geoEngine(cc,h){ const ek=cc+'/'+h; if(geoMem.eng[ek]) return geoMem.eng[ek];
-  const p=(async()=>{ const r=await r2fetch(`geo/${cc}/o/${h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
-    if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  const p=(async()=>{ const u=await geoBin(cc,h); if(!u) return null;
     let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
     if(get()!==1) return null; const dec=new TextDecoder(), nS=get(), S=new Array(nS); for(let i=0;i<nS;i++){ const l=get(); S[i]=dec.decode(u.subarray(q,q+l)); q+=l }
     const n=get(), T=new Uint8Array(n), N=new Int32Array(n), Z=new Int32Array(n), LA=new Int32Array(n), LO=new Int32Array(n), W=new Float32Array(n), H=new Array(n); let L=0,O=0;
@@ -3414,18 +3419,18 @@ const WCLS=[{highway:'footway'},{railway:'platform'},{highway:'steps'},{highway:
 const walkEngMem=new Map(); let walkCCs=null;
 function walkEngine(cc,rk){ const wk=cc+'/'+(rk||''); if(walkEngMem.has(wk)) return walkEngMem.get(wk);
   const p=(async()=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); const e0=m?.engine, e=rk?e0?.reg?.[rk]:e0; if(!e?.off?.walk) return null;
-    const r=await r2fetch(`geo/${cc}/o/${e.h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
-    if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    let u=await geoBin(cc,e.h); if(!u) return null;
     u=u.subarray(e.off.walk[0],e.off.walk[0]+e.off.walk[1]); let q=0;
     const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
     const n=get(), U=get(), cls=u.slice(q,q+n); q+=n; /* U : unité des coordonnées (×1e-5°) */ const S=new Int32Array(n+1); for(let i=0;i<n;i++) S[i+1]=S[i]+get()+2;
     const C=new Int32Array(S[n]*2); let fa=0,fb=0;
     for(let i=0;i<n;i++){ let a=fa+gz(), b=fb+gz(); fa=a; fb=b; C[2*S[i]]=a*U; C[2*S[i]+1]=b*U; for(let k=S[i]+1;k<S[i+1];k++){ a+=gz(); b+=gz(); C[2*k]=a*U; C[2*k+1]=b*U } }
     const ne=get(), EV=new Int32Array(ne*2); { let a=0,b=0; for(let i=0;i<ne;i++){ a+=gz(); b+=gz(); EV[2*i]=a*U; EV[2*i+1]=b*U } }
-    const grid=new Map(); // zones de 0,02° → tronçons qui y passent
-    for(let i=0;i<n;i++){ let last=''; for(let k=S[i];k<S[i+1];k++){ const key=Math.floor(C[2*k]/2000)+'_'+Math.floor(C[2*k+1]/2000); if(key===last) continue; last=key; const a=grid.get(key); if(a){ if(a[a.length-1]!==i) a.push(i) } else grid.set(key,[i]) } }
+    const g0=new Map(); // zones de 0,02° → tronçons qui y passent (clé numérique)
+    for(let i=0;i<n;i++){ let last=-1; for(let k=S[i];k<S[i+1];k++){ const key=Math.floor(C[2*k]/2000)*100000+Math.floor(C[2*k+1]/2000); if(key===last) continue; last=key; const a=g0.get(key); if(a){ if(a[a.length-1]!==i) a.push(i) } else g0.set(key,[i]) } }
+    const grid={ get:(k)=>{ const [a,b]=String(k).split('_'); return g0.get(+a*100000+(+b)) } };
     return {cls,S,C,EV,grid} })().catch(()=>null);
-  walkEngMem.set(wk,p); if(walkEngMem.size>16) walkEngMem.delete(walkEngMem.keys().next().value); return p }
+  walkEngMem.set(wk,p); if(walkEngMem.size>3) walkEngMem.delete(walkEngMem.keys().next().value); return p }
 async function walkTilesArea(b){
   try{ if(!walkCCs){ const ix=(await r2json('geo/index.json').catch(()=>null))||{countries:{}}; walkCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.walk).map(([c])=>c) }
     if(!walkCCs.length) return null;
@@ -3526,7 +3531,12 @@ function walkFeatures(els,path){
       if(a0!=null&&a1!=null&&a0!==a1&&a1<a0) t={...t,incline:t.incline==='up'?'down':'up'} }
     out.push({p:q,kind,t}) }
   return out.slice(0,20) }
-async function walkRouteOSM(me,stop){
+// un seul calcul à la fois par trajet à pied (la position GPS change souvent : avant, chaque mise à jour relançait un calcul complet)
+const walkInFlight=new Map(); let walkLast=null;
+function walkRouteOSM(me,stop){ const k=walkKey(me,stop); if(walkInFlight.has(k)) return walkInFlight.get(k);
+  if(walkInFlight.size>=2) return Promise.resolve(null); // déjà 2 calculs en cours : ligne directe en attendant
+  const p=walkRouteOSM0(me,stop).catch(()=>null).finally(()=>walkInFlight.delete(k)); walkInFlight.set(k,p); walkLast=p; return p }
+async function walkRouteOSM0(me,stop){
   const crow=kmDist(me,[stop.lon,stop.lat]); if(crow>2.5||crow<0.05) return null; // moins de 50 m : ligne directe (évite les crochets inutiles)
   const k=walkKey(me,stop); if(osmWalkCache.has(k)) return osmWalkCache.get(k);
   const pg=walkPersistGet(k); if(pg){ osmWalkCache.set(k,pg); return pg }
