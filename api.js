@@ -1303,9 +1303,11 @@ export async function warmLight(env, lat, lon) { // préchargement à l'ouvertur
 // Fichier du moteur utilisé aujourd'hui par chaque source (affiché dans Paramètres)
 export async function engineInfo(env) {
   const I = await infos(env), now = Date.now();
-  return I.filter((x) => x.rt).map((x) => { const y = localYmd(x.tz, now), v = x.rt[y]; if (!v) return { id: x.id, name: x.name, y, h: null };
+  return I.filter((x) => x.rt).map((x) => { const y = localYmd(x.tz, now), v = x.rt[y];
+    const fut = {}; for (const [d, w] of Object.entries(x.rt)) if (+d > y) for (const hh of (typeof w === 'string' ? [w] : Object.values(w || {}))) if (!(hh in fut) || +d < fut[hh]) fut[hh] = +d; // fichiers des prochains jours : n° → 1er jour
+    if (!v) return { id: x.id, name: x.name, y, h: null, fut };
     const zw = ZSET.get(x.id), zk = typeof v === 'object' ? Object.keys(v).filter((z) => !zw || zw.has(z)) : null, h = typeof v === 'object' ? (zk.length ? v[zk[0]] : Object.values(v)[0]) : v;
-    const days = Object.keys(x.rt).filter((k) => JSON.stringify(x.rt[k]) === JSON.stringify(v)).map(Number).sort(); return { id: x.id, name: x.name, y, h, key: `idx/${x.id}/o/${h}.json`, d0: days[0], d1: days[days.length - 1], built: x.built, zones: zk ? zk.length : 0, zonesAll: zk ? Object.keys(v).length : 0 }; });
+    const days = Object.keys(x.rt).filter((k) => JSON.stringify(x.rt[k]) === JSON.stringify(v)).map(Number).sort(); return { id: x.id, name: x.name, y, h, fut, key: `idx/${x.id}/o/${h}.json`, d0: days[0], d1: days[days.length - 1], built: x.built, zones: zk ? zk.length : 0, zonesAll: zk ? Object.keys(v).length : 0 }; });
 }
 export async function warmEngine(env, reset, lat, lon) { // après « Vider » : seulement le moteur du pays où tu es
   if (reset) { rtMem.clear(); mem.infos.clear(); ENG.clear(); }

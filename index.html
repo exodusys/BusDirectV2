@@ -1,5 +1,20 @@
 <!DOCTYPE html><html lang="fr"><head>
 <script>
+// Compteur des appels au Worker et à R2 (affiché dans Paramètres → Données) : par catégorie, pour cette visite et pour aujourd'hui
+(function(){ const K='bd_calls', KM='bd_calls_m', day=(()=>{ const d=new Date(), z=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()) })(), mon=day.slice(0,7); // dates locales (pas UTC) let D,M; try{ D=JSON.parse(localStorage.getItem(K)||'null'); M=JSON.parse(localStorage.getItem(KM)||'null') }catch{} if(!D||D.day!==day) D={day,w:{},r:{}}; if(!M||M.mon!==mon) M={mon,w:{},r:{}}; const wk=(()=>{ const d=new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate()-((d.getDay()+6)%7)); const z=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()) })(); let W; try{ W=JSON.parse(localStorage.getItem('bd_calls_w')||'null') }catch{} if(!W||W.wk!==wk) W={wk,w:{},r:{}}; // semaine : du lundi au dimanche
+  const S={w:{},r:{}, t0:Date.now()}; window.bdCalls={S,D,W,M};
+  const cat=(u)=>{ let x; try{ x=new URL(u,location.href) }catch{ return null } const h=x.hostname, p=decodeURIComponent(x.pathname);
+    const r2k=(k)=>/^idx\/[^/]+\/meta\.json/.test(k)?'Index des horaires (meta.json)':/^idx\/[^/]+\/o\//.test(k)?'Moteur des horaires':/^idx\//.test(k)?'Autres fichiers d’horaires':/^geo\/index\.json/.test(k)?'Liste des pays (adresses)':/^geo\/[^/]+\/manifest/.test(k)?'Manifeste adresses & lieux':/^geo\/[^/]+\/o\/.*\.bin/.test(k)?'Moteur adresses & lieux':/^geo\//.test(k)?'Autres fichiers adresses':/^pub\//.test(k)?'Liste des sources (pub)':/^rt\//.test(k)?'Copies temps réel':/^cfg\//.test(k)?'Configuration':k.split('/')[0]||'autre';
+    if(/r2\.dev$/.test(h)||/r2\.cloudflarestorage/.test(h)) return ['r',r2k(p.replace(/^\//,''))];
+    if(/workers\.dev$/.test(h)||(typeof CF_WORKER!=='undefined'&&u.startsWith(CF_WORKER))){ if(p.startsWith('/r2/')) return ['r',r2k(p.slice(4))+' (via Worker)'];
+      const seg='/'+(p.split('/')[1]||''); const L={'/plan':'Calcul de trajet (serveur)','/rt':'Temps réel','/realtime':'Temps réel','/search':'Recherche d’arrêts','/public':'Adresse R2 publique','/pubcfg':'Configuration publique','/geo':'Adresses & lieux (état)','/feeds':'Sources','/status':'État des sources','/stoptimes':'Horaires d’un arrêt','/trip':'Course','/probe':'Test d’adresse'};
+      return ['w',(L[seg]||seg)] } return null };
+  const add=(u)=>{ const c=cat(u); if(!c) return; const [k,n]=c; S[k][n]=(S[k][n]||0)+1; D[k][n]=(D[k][n]||0)+1; W[k][n]=(W[k][n]||0)+1; M[k][n]=(M[k][n]||0)+1; clearTimeout(add._t); add._t=setTimeout(()=>{ try{ localStorage.setItem(K,JSON.stringify(D)); localStorage.setItem(KM,JSON.stringify(M)); localStorage.setItem('bd_calls_w',JSON.stringify(W)) }catch{} },1500) };
+  const of=window.fetch.bind(window); window.fetch=function(i,o){ try{ add(typeof i==='string'?i:(i&&i.url)||String(i)) }catch{} return of(i,o) };
+})();
+</script>
+
+<script>
 // Diagnostic des plantages : on note l'étape en cours ; si la page est relancée sans avoir été quittée proprement, on l'affiche
 (function(){ const K='bd_crumb'; let prev=null; try{ prev=JSON.parse(localStorage.getItem(K)||'null') }catch{}
   window.bdCrumb=(step)=>{ try{ const m=performance.memory?Math.round(performance.memory.usedJSHeapSize/1e6)+' Mo':''; localStorage.setItem(K,JSON.stringify({step,at:Date.now(),m,v:(typeof BD_BUILD!=='undefined'?BD_BUILD:''),open:1})) }catch{} };
@@ -103,7 +118,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-reg182'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-11-reg186'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -1399,11 +1414,14 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
             for(const [k,x] of R){ const [a,c]=k.split('_').map(Number); rows.push(line(`région ${(a/2).toFixed(1)}–${((a+1)/2).toFixed(1)}° N, ${(c/2).toFixed(1)}–${((c+1)/2).toFixed(1)}° E`,x,x.b||0)) } }
           let t=0; for(const g of ld.values()) t+=g.b;
           if(rows.length) el.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>🏠 Moteur adresses & lieux</b><br>'+rows.join('<br>')+`<br>✅ = chargé pendant cette visite · total chargé : <b>${fmtMo(t)}</b> décompressé (gardé 60 s en mémoire, puis seulement la partie utile)</div>`) }
+        { const C=window.bdCalls; if(C){ const blk=(o)=>Object.entries(o).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`&nbsp;&nbsp;· ${esc(k)} : ${v.toLocaleString('fr-CH')}`).join('<br>')||'&nbsp;&nbsp;aucun', sum=(o)=>Object.values(o).reduce((a,b)=>a+b,0);
+          const mins=Math.max(1,Math.round((Date.now()-C.S.t0)/60000));
+          el.insertAdjacentHTML('beforeend',`<div style="margin-top:8px"><b>📡 Appels réseau</b><br><b>Cette visite</b> (${mins} min) : Worker ${sum(C.S.w)} · R2 ${sum(C.S.r)}<br>Worker :<br>${blk(C.S.w)}<br>R2 :<br>${blk(C.S.r)}<br><b>Aujourd’hui</b> (${C.D.day.split('-').reverse().join('.')}) : Worker ${sum(C.D.w)} · R2 ${sum(C.D.r)}<br>Worker :<br>${blk(C.D.w)}<br>R2 :<br>${blk(C.D.r)}<br><b>Cette semaine</b> (depuis lundi ${C.W.wk.split('-').reverse().join('.')}) : Worker ${sum(C.W.w)} · R2 ${sum(C.W.r)}<br>Worker :<br>${blk(C.W.w)}<br>R2 :<br>${blk(C.W.r)}<br><b>Ce mois</b> (${['janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre'][+C.M.mon.slice(5)-1]} ${C.M.mon.slice(0,4)}) : Worker ${sum(C.M.w)} · R2 ${sum(C.M.r)}<br>Worker :<br>${blk(C.M.w)}<br>R2 :<br>${blk(C.M.r)}<br><span style="opacity:.7">Seuls les appels qui partent vraiment sur le réseau sont comptés (pas les fichiers déjà gardés dans le téléphone). Cloudflare compte en plus les appels des autres appareils et des tâches automatiques.</span></div>`) } }
         // détail de chaque fichier d'horaires gardé dans le téléphone : utilisé aujourd'hui ou ancien
-        const used=new Set(E.filter(e=>e.h).map(e=>e.h)), nm=id=>(E.find(e=>e.id===id)||{}).name||id;
+        const used=new Set(E.filter(e=>e.h).map(e=>e.h)), nm=id=>(E.find(e=>e.id===id)||{}).name||id, FUT={}; for(const e of E) Object.assign(FUT,e.fut||{});
         const rows=FILES.sort((a,b)=>b.n-a.n).map(f=>{ const m=/idx\/([^/]+)\/(?:o\/)?([^/?#]+?)(?:\.json)?(?:[?#]|$)/.exec(decodeURIComponent(f.u))||[], id=m[1]||'?', h=m[2]||'?', ok=used.has(h);
-          return `· ${ok?'✅':'🗑️'} ${esc(nm(id))} · <code>${esc(h.slice(0,16))}</code> · ${fmtMo(f.n)}${f.at?' · '+new Date(f.at).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):''}${ok?' · utilisé aujourd’hui':h==='meta'?' · index':' · ancien, plus utilisé'}` });
-        const old2=FILES.filter(f=>{ const m=/\/o\/([^/?#]+?)\.json/.exec(decodeURIComponent(f.u)); return m&&!used.has(m[1]) });
+          return `· ${ok?'✅':FUT[h]?'📅':'🗑️'} ${esc(nm(id))} · <code>${esc(h.slice(0,16))}</code> · ${fmtMo(f.n)}${f.at?' · '+new Date(f.at).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):''}${ok?' · utilisé aujourd’hui':h==='meta'?' · index':FUT[h]?' · pour les prochains jours (dès le '+dd(FUT[h])+')':' · ancien, plus utilisé'}` }).map(x=>x.replace('· 🗑️','· 🗑️'));
+        const old2=FILES.filter(f=>{ const m=/\/o\/([^/?#]+?)\.json/.exec(decodeURIComponent(f.u)); return m&&!used.has(m[1])&&!FUT[m[1]] }); // les fichiers des prochains jours ne sont pas supprimés
         if(rows.length){ el.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>🗂️ Fichiers d’horaires dans le téléphone</b><br>'+rows.join('<br>')+(old2.length?`<br><button class="btn ghost sm" id="rmOldIdx" style="margin-top:6px">Supprimer les ${old2.length} ancien${old2.length>1?'s':''} (${fmtMo(old2.reduce((a,f)=>a+f.n,0))})</button>`:'')+'</div>');
           const b=document.getElementById('rmOldIdx'); if(b) b.onclick=async()=>{ for(const f of old2){ try{ await (await caches.open(f.cache)).delete(f.req) }catch{} } updateCacheInfo() } } } }catch{}
   }catch{ el.textContent='Cache : taille indisponible' } finally{ cacheInfoBusy=false } }
