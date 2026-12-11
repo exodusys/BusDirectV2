@@ -114,6 +114,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <div class="card" style="display:block"><b>🔄 Mise à jour des sources installées</b>
       <div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap;align-items:center"><select id="iAuto"><option value="1">Automatique · chaque jour</option><option value="7">Automatique · chaque semaine</option><option value="30">Automatique · chaque mois</option><option value="90">Automatique · chaque 3 mois</option><option value="0">Manuel</option></select><span class="meta" id="iAutoTxt"></span></div>
       <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center"><span class="meta">📅 Validité du moteur</span><select id="iVal"><option value="30">1 mois</option><option value="90">3 mois</option><option value="180">6 mois</option><option value="0">Total (tout le calendrier du GTFS)</option></select><span class="meta" id="iValTxt"></span></div>
+      <div class="row" style="margin-top:10px"><button class="pri" id="iSaveUpd" style="width:100%">💾 Sauvegarder et mettre à jour</button></div>
       <div class="meta" id="iRtdDates" style="margin-top:6px;font-size:12.5px;line-height:1.45"></div></div>
     <div id="stor" class="card" style="display:block"><b>Stockage Cloudflare R2</b><div class="meta">Calcul…</div></div>
     <div id="prog" class="card" style="display:none;flex-direction:column;align-items:stretch">
@@ -1374,8 +1375,16 @@ function depTxt(){ const S=+($('iRts')?.value||1); if($('depTxt')) $('depTxt').t
 async function saveAuto(){ const v=+$('iAuto').value, d=+$('iVal').value, S=+($('iRts')?.value||1);
   try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:d,rtBlock:d?d+2:1,updateHours:v?v*24:0,rtSpread:S})});const j=await r.json().catch(()=>({}));
     log(r.ok?((j.requeued?'🔄 '+j.requeued+' source(s) remises à indexer avec la nouvelle validité. ':'')+'✅ Réglage enregistré.'):'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)} rtdDates() }
-$('iVal').onchange=()=>{ autoTxt(); saveAuto() };
-$('iAuto').onchange=()=>{ autoTxt(); saveAuto() };
+// les sélections ne s'enregistrent plus toutes seules : bouton « Sauvegarder et mettre à jour »
+$('iVal').onchange=()=>{ autoTxt() };
+$('iAuto').onchange=()=>{ autoTxt() };
+$('iSaveUpd').onclick=async()=>{ const b=$('iSaveUpd'); if(!LS('wurl')){ alert('Configure l’URL du Worker et le jeton dans les réglages.'); return }
+  if(!confirm('Enregistrer ces réglages et mettre à jour toutes les sources installées ?'))return;
+  b.disabled=true; b.textContent='⏳ Enregistrement…';
+  try{ await saveAuto(); b.textContent='⏳ Lancement de la mise à jour…';
+    const r=await fetch(LS('wurl')+'/refresh',{method:'POST',headers:auth()}); log(r.ok?'🔄 Mise à jour générale lancée avec les nouveaux réglages.':'Erreur '+r.status+' (jeton ?)'); setTimeout(loadInst,8000) }
+  catch(e){ log('Erreur : '+e.message) }
+  finally{ b.disabled=false; b.textContent='💾 Sauvegarder et mettre à jour' } };
 $('iRts').onchange=()=>{ autoTxt(); depTxt(); saveAuto() };
 // Page Déploiement : moteurs publiés (horaires + adresses & lieux)
 async function loadDep(){ loadFreq(); const box=$('depList'); box.innerHTML='<p class="meta">Chargement…</p>';
