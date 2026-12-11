@@ -582,7 +582,7 @@ async function planAt(env, q) {
 
   { const all = await infos(env), tz = all[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t0), d1 = addDays(d0, 1);
     const ok = await Promise.all(all.map(async (x) => (x.rt && (x.rt[d0] || x.rt[d1])) || (await dayBits(env, x, d0).catch(() => null)) || (await dayBits(env, x, d1).catch(() => null))));
-    ACTIVE = new Set(all.filter((x, i) => ok[i]).map((x) => x.id)); if (!ACTIVE.size) ACTIVE = null; }
+    ACTIVE = new Set(oneFeedPerDay(all.filter((x, i) => ok[i]), (x) => (x.rt && x.rt[d0] ? d0 : d1)).map((x) => x.id)); if (!ACTIVE.size) ACTIVE = null; }
   if (from.ref && ACTIVE && !ACTIVE.has(from.ref.I.id)) delete from.ref; // arrêt d'un horaire inactif : on prend l'arrêt équivalent de l'horaire actif
   if (to.ref && ACTIVE && !ACTIVE.has(to.ref.I.id)) delete to.ref;
   const NR = [250, 500, 750, 1000].includes(+q.get('nearR')) ? +q.get('nearR') : 500; // rayon des arrêts proches : ~700 m (départ et arrivée)
@@ -927,10 +927,17 @@ function engineNear(D, p, radiusM) {
   return out;
 }
 // charge le moteur du jour pour toutes les sources (arrêts, courses, départs viennent de ce fichier)
+// téléphone : un seul horaire par pays et par jour (ex. 12.12 : l'horaire 2026 roule encore, l'horaire 2027 commence → on ne charge que 2026 ; deux moteurs suisses entiers font planter Safari)
+function oneFeedPerDay(list, ymdOf) { if (typeof window === 'undefined') return list;
+  const by = new Map(); for (const x of list) { const k = x.country || ''; (by.get(k) || by.set(k, []).get(k)).push(x); }
+  const out = []; for (const L of by.values()) { if (L.length < 2) { out.push(...L); continue; }
+    const first = (x) => Math.min(...Object.keys(x.rt || {}).map(Number)), y = ymdOf(L[0]);
+    const running = L.filter((x) => first(x) < y); out.push(running.length ? running.sort((a, b) => first(b) - first(a))[0] : L.sort((a, b) => first(a) - first(b))[0]); }
+  return out; }
 async function engineLoad(env, t, pts) { // seulement les sources (pays/régions) qui couvrent les points donnés
   const P = (pts || []).filter((p) => p && isFinite(p.lat) && isFinite(p.lon));
   if (P.length) { const Z = zonesFor(P), PH = typeof window !== 'undefined'; for (const x of await infos(env)) { const s = (!PH && ZSET.get(x.id)) || new Set(); for (const z of Z) s.add(z); if (s.size > 40) { s.clear(); for (const z of Z) s.add(z); } ZSET.set(x.id, s); } } // téléphone : régions du trajet en cours seulement (avant : celles de toutes les recherches précédentes s'ajoutaient)
-  await Promise.all((await infos(env)).filter((x) => x.rt && x.rt[localYmd(x.tz, t)] && (!P.length || P.some((p) => inBox(x, p, 0.05)))).map((x) => rtData(env, x, localYmd(x.tz, t)).catch((e) => { ENGERR = x.id + ' : ' + (e && e.message || e); return null; }))); }
+  await Promise.all(oneFeedPerDay((await infos(env)).filter((x) => x.rt && x.rt[localYmd(x.tz, t)] && (!P.length || P.some((p) => inBox(x, p, 0.05)))), (x) => localYmd(x.tz, t)).map((x) => rtData(env, x, localYmd(x.tz, t)).catch((e) => { ENGERR = x.id + ' : ' + (e && e.message || e); return null; }))); }
 // Départs d'un arrêt calculés depuis le moteur (lignes qui passent à l'arrêt + courses qui roulent ce jour-là)
 async function engineDeps(env, ref, t0, t1, withLast) {
   if (ref.s && isFinite(+ref.s[2])) zoneAdd(ref.I, +ref.s[2], +ref.s[3]); // région de l'arrêt (moteur découpé)
@@ -984,11 +991,11 @@ async function rtFile(env, I, h, ymd) {
   const PH = typeof window !== 'undefined' && ymd, key = `idx/${I.id}/o/${h}.json` + (PH ? '|' + ymd : ''); let p = rtMem.get(key);
   if (!p) { p = (async () => { if (typeof window !== 'undefined' && window.bdCrumb) window.bdCrumb('moteur : lecture ' + h); const o = await env.BUCKET.get(key.split('|')[0]); if (!o) { ENGERR = I.id + ' : fichier moteur absent (' + h + ')'; return null; } const u = await bytesOf(o);
       if (I.rtv === 2) { let D; try { D = rtDecode(u, PH ? ymd : undefined); } catch (e) { ENGERR = I.id + ' décodage (' + u.length + ' o) : ' + e.message; throw e; } if (D && PH && D.days) { try { D = rtCompact(D, ymd) || D; } catch (e) { ENGERR = I.id + ' réduction : ' + e.message; } }
-      if (D && PH) { const L = ENGDAYS.get(I.id) || []; L.push(D); while (L.length > 3) L.shift(); ENGDAYS.set(I.id, L); } if (D && D.X) ENG.set(I.id, D); return D; }
+      if (D && PH) { const L = ENGDAYS.get(I.id) || []; L.push(D); while (L.length > 2) L.shift(); ENGDAYS.set(I.id, L); } if (D && D.X) ENG.set(I.id, D); return D; }
       const a = new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2);
       const np = a[0], sec = (i) => a.subarray(a[1 + i], i + 1 < np ? a[2 + i] : a.length);
       const c = sec(0); return { nS: c[0], R: c[1], nTr: c[2], rSO: sec(1), rStops: sec(2), rTO: sec(3), tTi: sec(4), tSh: sec(5), rHO: sec(6), tm: sec(7), tmU: 1, srO: sec(8), srR: sec(9), srP: sec(10), trO: sec(11), trTo: sec(12), trSec: sec(13) }; })();
-    rtMem.set(key, p); while (rtMem.size > (typeof window !== 'undefined' ? 6 : 24)) rtMem.delete(rtMem.keys().next().value); /* téléphone : peu d'horaires décodés en mémoire (plantages Safari) */ p.catch(() => rtMem.delete(key)); }
+    rtMem.set(key, p); while (rtMem.size > (typeof window !== 'undefined' ? 3 : 24)) rtMem.delete(rtMem.keys().next().value); /* téléphone : peu d'horaires décodés en mémoire (plantages Safari) */ p.catch(() => rtMem.delete(key)); }
   return p;
 }
 function rtRaptor(D, starts, targets, t0s, K = 7) {
@@ -1324,6 +1331,8 @@ export async function usedIndex(env) {
 }
 // Préchargement léger à l'ouverture de l'app : index des sources, zones d'arrêts et départs autour de la dernière position,
 // et temps réel en arrière-plan → la première recherche n'attend presque plus le réseau
+// libère toute la mémoire du moteur (appelé quand la page se ferme ou se recharge : Safari libère ainsi l'ancienne page avant de charger la nouvelle)
+export function releaseMem() { try { rtMem.clear(); ENG.clear(); ENGDAYS.clear(); mem.rt.clear(); } catch {} }
 export async function warmLight(env, lat, lon) { // préchargement à l'ouverture : seulement le moteur du jour et le temps réel (plus de fichiers d'arrêts/départs par zone)
   const I = await infos(env);
   await engineLoad(env, Date.now(), isFinite(lat) && isFinite(lon) ? [{ lat, lon }] : null); // seulement le pays où tu es

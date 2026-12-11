@@ -38,6 +38,7 @@
   addEventListener('pagehide',()=>{ try{ const c=JSON.parse(localStorage.getItem(K)||'null'); if(c){ c.open=0; localStorage.setItem(K,JSON.stringify(c)) } }catch{} });
   addEventListener('error',e=>window.bdCrumb('erreur : '+(e.message||'')+' ('+(e.lineno||'')+')'));
   addEventListener('unhandledrejection',e=>window.bdCrumb('erreur : '+String(e.reason&&e.reason.message||e.reason||'')));
+  window.bdPrevCrashed=!!(prev&&prev.open&&Date.now()-prev.at<10*60e3);
   if(prev&&prev.open&&Date.now()-prev.at<10*60e3) addEventListener('DOMContentLoaded',()=>{ const d=document.createElement('div');
     d.style.cssText='position:fixed;left:10px;right:10px;bottom:90px;z-index:99999;background:#7f1d1d;color:#fff;padding:10px 12px;border-radius:12px;font:13px -apple-system,sans-serif';
     d.textContent='⚠️ Plantage précédent pendant : '+prev.step+(prev.m?' · '+prev.m:'')+' · '+prev.v+' — appuie pour voir le journal complet'; d.onclick=()=>{ d.remove(); window.bdShowLog('prev') }; document.body.appendChild(d); setTimeout(()=>d.remove(),30000) });
@@ -135,7 +136,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-reg192'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-12-reg195'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -479,6 +480,10 @@ const r2json=async k=>{ const r=await r2fetch(k); if(!r.ok) return null; // fich
 async function geoIndex(){ if(!geoMem.idx||Date.now()-geoMem.at>3600e3){ geoMem.idx=(await r2json('geo/index.json'))||{countries:{}}; geoMem.at=Date.now(); geoMem.man={} } return geoMem.idx }
 // Décodage du moteur adresses & lieux (format v1 : entiers variables, textes sans doublons, positions en différences)
 // Fichier du moteur adresses & lieux : un seul téléchargement partagé (recherche + chemins à pied), oublié après 60 s (mémoire du téléphone)
+// manifeste adresses & lieux d'un pays : une seule demande à la fois, et un pays absent (404) n'est redemandé qu'après 5 min
+const geoManMiss={}, geoManP={};
+function geoMan(cc){ if(geoMem.man[cc]) return Promise.resolve(geoMem.man[cc]); if(geoManMiss[cc]&&Date.now()-geoManMiss[cc]<5*60e3) return Promise.resolve(null);
+  return geoManP[cc]||(geoManP[cc]=r2json(`geo/${cc}/manifest.json`).catch(()=>null).then(m=>{ delete geoManP[cc]; if(m) geoMem.man[cc]=m; else geoManMiss[cc]=Date.now(); return m })) }
 const geoBinMem=new Map(), GEO_STATS=new Map(); // GEO_STATS : fichiers du moteur adresses & lieux chargés pendant cette visite (affichés dans Paramètres)
 function geoBin(cc,h){ const k=cc+'/'+h; let p=geoBinMem.get(k); if(p) return p;
   p=(async()=>{ const r=await r2fetch(`geo/${cc}/o/${h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
@@ -503,7 +508,7 @@ const GEOZ=new Set();
 function geoNeed(la,lo){ if(!isFinite(la)||!isFinite(lo)) return; for(const a of [la-0.15,la,la+0.15]) for(const b of [lo-0.2,lo,lo+0.2]) GEOZ.add(Math.floor(a*2)+'_'+Math.floor(b*2)) }
 async function geoEngines(pts){ const ix=(await geoIndex().catch(()=>null))||{countries:{}}, out=[];
   if(pos) geoNeed(+pos.lat,+pos.lon); for(const p of pts||[]) geoNeed(+p.lat,+p.lon);
-  await Promise.all(Object.keys(ix.countries||{}).map(async cc=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)), e=m?.engine; if(!e?.h) return;
+  await Promise.all(Object.keys(ix.countries||{}).map(async cc=>{ const m=await geoMan(cc), e=m?.engine; if(!e?.h) return;
     const jobs=[geoEngine(cc,e.h).then(E=>E&&out.push([cc,E,'']))];
     for(const [k,v] of Object.entries(e.reg||{})) if(GEOZ.has(k)) jobs.push(geoEngine(cc,v.h).then(E=>E&&out.push([cc,E,k])));
     await Promise.all(jobs) }));
@@ -532,7 +537,7 @@ async function geocodeGeo(text){
     far.sort((a,b)=>b.w-a.w);
     if(far.length){ ENGS=await geoEngines(far.slice(0,3)); for(const [cc,E,k] of ENGS) if(!done.has(cc+'/'+k)){ done.add(cc+'/'+k); geoEngSearch(E,cc,words,num,out) } } }
   await Promise.all(Object.keys(ix.countries||{}).filter(cc=>!engCCs.includes(cc)).flatMap(cc=>keys.map(k3=>[cc,k3])).map(async([cc,k3])=>{
-    const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`)); const h=m?.shards?.[k3]; if(!h) return;
+    const m=await geoMan(cc); const h=m?.shards?.[k3]; if(!h) return;
     const sk=cc+'/'+h; let list=geoMem.shard.get(sk); if(!list){ list=(await r2json(`geo/${cc}/o/${h}.json`))||[]; geoMem.shard.set(sk,list); if(geoMem.shard.size>40) geoMem.shard.delete(geoMem.shard.keys().next().value) }
     for(const e of list){
       const hay=' '+snrm(e[1]+' '+e[2]);
@@ -672,7 +677,7 @@ function localApi(){
         customMetadata:{ at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } };
     const env={ BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } }, has:async k=>{ if(MEM.has(k)) return true; try{ const c=await r2Cache(); return !!(c&&await c.match(k)) }catch{ return false } }, // fichier déjà dans le téléphone ?
       CFG:{ get:async k=>{ if(k!=='feeds') return null; /* liste des sources : compartiment public (le Worker seulement si le fichier n'existe pas encore) */ const p=await r2fetchNet('pub/feeds.json').catch(()=>null); if(p&&p.ok) return p.text(); const r=await f0(CF_WORKER+'/pubcfg'); return r.ok?r.text():'[]' }, put:async()=>{} } };
-    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r)=>m.warmEngine?m.warmEngine(env,r,pos?.lat,pos?.lon):null; run.engineInfo=()=>m.engineInfo?m.engineInfo(env):[]; run.kindsOf=()=>m.kindsOf?m.kindsOf(env):new Map(); run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b)=>m.warmLight?m.warmLight(env,a,b):null; return run;
+    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r)=>m.warmEngine?m.warmEngine(env,r,pos?.lat,pos?.lon):null; run.engineInfo=()=>m.engineInfo?m.engineInfo(env):[]; run.kindsOf=()=>m.kindsOf?m.kindsOf(env):new Map(); run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b)=>m.warmLight?m.warmLight(env,a,b):null; window.bdRelease=m.releaseMem||null; return run;
   }).catch(e=>{ localApiP=null; throw e });
 }
 // Préchauffage : liste des sources, index et temps réel chargés dès l'ouverture, puis toutes les 30 s seulement quand une liste ou la carte est ouverte (le flux suisse pèse plusieurs Mo)
@@ -691,7 +696,12 @@ async function cleanR2Cache(){
   }catch(e){ console.warn('Nettoyage du cache',e) } }
 setTimeout(()=>{ (window.requestIdleCallback||setTimeout)(()=>cleanR2Cache()) },30000);
 // Préchargement 1 s après l'ouverture : la première recherche de parcours trouve déjà l'index et les arrêts du quartier
-setTimeout(()=>{ try{ const [a,b]=(localStorage.getItem('bd-lastpos')||'').split(','); localApi().then(r=>r.warmLight(a,b)).catch(()=>{}) }catch{} },1000);
+// rechargement de la page : on libère d'abord la mémoire du moteur, pour que Safari n'ait pas l'ancienne et la nouvelle page en même temps
+addEventListener('pagehide',()=>{ try{ window.bdLog&&bdLog('page fermée : mémoire libérée'); window.bdRelease&&window.bdRelease(); lastJourneys=[]; }catch{} });
+addEventListener('beforeunload',()=>{ try{ window.bdRelease&&window.bdRelease() }catch{} });
+// préchargement du moteur à l'ouverture : attendu 4 s (le temps que l'ancienne page soit libérée), et sauté si la visite précédente a planté
+setTimeout(()=>{ try{ if(window.bdPrevCrashed){ window.bdLog&&bdLog('préchargement du moteur sauté (plantage à la visite précédente)'); return }
+  const [a,b]=(localStorage.getItem('bd-lastpos')||'').split(','); localApi().then(r=>r.warmLight(a,b)).catch(()=>{}) }catch{} },4000);
 setInterval(()=>{ if(document.visibilityState==='visible'&&(document.body.classList.contains('list-page')||document.getElementById('mapView')?.classList.contains('open'))) localApi().then(r=>r.warm()).catch(()=>{}) },30000);
 window.fetch=async(u,o={})=>{
   if(typeof u==='string'&&u.startsWith(API+'/')){
@@ -1423,7 +1433,7 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
           const ix=await geoIndex().catch(()=>null), rows=[], ld=new Map([...GEO_STATS.values()].map(g=>[g.cc+'/'+g.h,g]));
           const sec=(x,dec)=>{ const o=x.off||{}, w=o.walk?o.walk[1]:0, sh=o.sh?o.sh[1]:0, parts=[]; if(dec) parts.push('adresses, rues et lieux '+fmtMo(Math.max(0,dec-w-sh)));
             if(sh) parts.push('tracés '+fmtMo(sh)); if(w) parts.push('chemins à pied '+fmtMo(w)); return parts.join(' · ') };
-          for(const [cc] of Object.entries(ix?.countries||{})){ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)), e=m?.engine; if(!e) continue;
+          for(const [cc] of Object.entries(ix?.countries||{})){ const m=await geoMan(cc), e=m?.engine; if(!e) continue;
             const R=Object.entries(e.reg||{}).sort((a,b)=>(b[1].b||0)-(a[1].b||0)), bb=e.b-R.reduce((t,[,x])=>t+(x.b||0),0);
             rows.push(`<b>${esc(cc)}</b> : ${fmtMo(e.b||0)} sur R2 (compressé, ${R.length?`base + ${R.length} régions`:'un seul fichier'})`);
             const line=(lbl,x,b)=>{ const g=ld.get(cc+'/'+x.h); return `&nbsp;&nbsp;${g?'✅':'·'} ${lbl} : ${fmtMo(b)}${g?` → ${fmtMo(g.b)} décompressé (${sec(x,g.b)})`:(x.off&&(x.off.walk||x.off.sh)?` (${sec(x,0)})`:'')}` };
@@ -3491,7 +3501,7 @@ async function osmWalkArea(me,stop,strict=false){
 const WCLS=[{highway:'footway'},{railway:'platform'},{highway:'steps'},{highway:'steps',conveying:'yes'},{highway:'cycleway',foot:'yes'},{highway:'cycleway'},{highway:'living_street'},{highway:'residential',sidewalk:'both'},{highway:'residential'},{highway:'primary',sidewalk:'both'},{highway:'primary'}];
 const walkEngMem=new Map(); let walkCCs=null;
 function walkEngine(cc,rk){ const wk=cc+'/'+(rk||''); if(walkEngMem.has(wk)) return walkEngMem.get(wk);
-  const p=(async()=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); const e0=m?.engine, e=rk?e0?.reg?.[rk]:e0; if(!e?.off?.walk) return null;
+  const p=(async()=>{ const m=await geoMan(cc); const e0=m?.engine, e=rk?e0?.reg?.[rk]:e0; if(!e?.off?.walk) return null;
     window.bdCrumb&&bdCrumb('décodage des chemins à pied'); let u=await geoBin(cc,e.h); if(!u) return null;
     u=u.subarray(e.off.walk[0],e.off.walk[0]+e.off.walk[1]); let q=0;
     const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
@@ -3511,7 +3521,7 @@ async function walkTilesArea(b){
     if(keys.length>16) return null;
     const els=[];
     const rks=new Set(); for(const a of [b[0],b[2]]) for(const c of [b[1],b[3]]) rks.add(Math.floor(a*2)+'_'+Math.floor(c*2));
-    const WS=[]; for(const cc of walkCCs){ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); if(m?.engine?.reg){ for(const k of rks) if(m.engine.reg[k]) WS.push([cc,k]) } else WS.push([cc,'']) }
+    const WS=[]; for(const cc of walkCCs){ const m=await geoMan(cc); if(m?.engine?.reg){ for(const k of rks) if(m.engine.reg[k]) WS.push([cc,k]) } else WS.push([cc,'']) }
     const seenW=new Set();
     for(const [cc,rk] of WS){ const W=await walkEngine(cc,rk); if(!W) continue; const seen=new Set();
       for(const k of keys) for(const i of W.grid.get(k)||[]){ if(seen.has(i)) continue; seen.add(i); const g=[];

@@ -399,10 +399,10 @@ async function buildIndexInner(B, f, progress) {
     const lastDay = Object.keys(months).sort().map((m) => Object.keys(months[m]).sort().map((d) => +(m + d))).flat().pop() || t0d;
     const toEnd = Math.max(1, Math.round((Date.UTC(+String(lastDay).slice(0, 4), +String(lastDay).slice(4, 6) - 1, +String(lastDay).slice(6)) - Date.UTC(+String(t0d).slice(0, 4), +String(t0d).slice(4, 6) - 1, +String(t0d).slice(6))) / 864e5));
     // validité du moteur (Sources → Installées) : 1, 3, 6 mois, ou 0 = tout le calendrier du GTFS
-    const RTD = +f.rtDays === 0 ? Math.min(14, toEnd + 1) : Math.max(1, Math.min(400, Math.min(+f.rtDays || 7, toEnd + 1))); // « 0 » : 14 jours d'avance (un fichier par jour)
+    const RTD = +f.rtDays === 0 ? Math.min(400, toEnd) : Math.max(1, Math.min(400, Math.min(+f.rtDays || 7, toEnd + 1)));
     // Fichier par bloc de P jours (Réglages : fréquence de téléchargement du moteur) : chaque course n'y est qu'une fois,
     // avec pour chaque jour la liste des courses qui roulent → le téléphone ne retélécharge qu'une fois par bloc.
-    const PB = Math.max(1, Math.min(402, +f.rtBlock || 1)); // un fichier moteur par jour (avant, « 0 jour » = tous les jours dans un seul fichier : 850 000 courses → trop lourd pour le téléphone)
+    const PB = +f.rtDays === 0 ? RTD + 2 : Math.max(1, Math.min(402, +f.rtBlock || 1));
     const dayList = [];
     for (let dd = -1; dd <= RTD; dd++) {
       const ymd = addD(t0d, dd), bt = bitsOf(ymd), bp = bitsOf(addD(ymd, -1)); if (!bt && !bp) continue;
