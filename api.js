@@ -831,8 +831,9 @@ async function rtData(env, I, ymd) {
 }
 // ---- Moteur découpé par régions (cases de 0,5° ≈ 50 km) ----
 const ZSET = new Map(); // source → régions voulues (départ, arrivée, entre les deux, arrêts consultés)
-function zonesFor(P) { const z = new Set(), add = (la, lo) => { for (const a of [la - 0.15, la, la + 0.15]) for (const b of [lo - 0.2, lo, lo + 0.2]) z.add(Math.floor(a * 2) + '_' + Math.floor(b * 2)); };
-  for (const p of P) add(p.lat, p.lon);
+function zonesFor(P) { const z = new Set(), far = P.length > 1 && Math.max(...P.map((p) => Math.abs(p.lat - P[0].lat) + Math.abs(p.lon - P[0].lon))) > 1, // long trajet : couloir étroit (mémoire du téléphone)
+    A = far ? [-0.3, 0, 0.3] : [-0.15, 0, 0.15], Bo = far ? [0] : [-0.2, 0, 0.2], add = (la, lo) => { for (const da of A) for (const db of Bo) z.add(Math.floor((la + da) * 2) + '_' + Math.floor((lo + db) * 2)); };
+  for (const p of P) { add(p.lat, p.lon); if (far) for (const da of [-0.15, 0.15]) for (const db of [-0.2, 0.2]) z.add(Math.floor((p.lat + da) * 2) + '_' + Math.floor((p.lon + db) * 2)); } // départ et arrivée : toujours avec leurs alentours
   for (let i = 1; i < P.length; i++) { const a = P[i - 1], b = P[i], n = Math.ceil(Math.max(Math.abs(a.lat - b.lat), Math.abs(a.lon - b.lon)) / 0.1); for (let k = 1; k < n; k++) add(a.lat + (b.lat - a.lat) * k / n, a.lon + (b.lon - a.lon) * k / n); }
   return z; }
 function zoneAdd(I, la, lo) { const s = ZSET.get(I.id); if (!s) return; for (const z of zonesFor([{ lat: la, lon: lo }])) s.add(z); }
@@ -880,7 +881,7 @@ function engineNear(D, p, radiusM) {
 // charge le moteur du jour pour toutes les sources (arrêts, courses, départs viennent de ce fichier)
 async function engineLoad(env, t, pts) { // seulement les sources (pays/régions) qui couvrent les points donnés
   const P = (pts || []).filter((p) => p && isFinite(p.lat) && isFinite(p.lon));
-  if (P.length) { const Z = zonesFor(P); for (const x of await infos(env)) { const s = ZSET.get(x.id) || new Set(); for (const z of Z) s.add(z); if (s.size > 40) { s.clear(); for (const z of Z) s.add(z); } ZSET.set(x.id, s); } }
+  if (P.length) { const Z = zonesFor(P), PH = typeof window !== 'undefined'; for (const x of await infos(env)) { const s = (!PH && ZSET.get(x.id)) || new Set(); for (const z of Z) s.add(z); if (s.size > 40) { s.clear(); for (const z of Z) s.add(z); } ZSET.set(x.id, s); } } // téléphone : régions du trajet en cours seulement (avant : celles de toutes les recherches précédentes s'ajoutaient)
   await Promise.all((await infos(env)).filter((x) => x.rt && x.rt[localYmd(x.tz, t)] && (!P.length || P.some((p) => inBox(x, p, 0.05)))).map((x) => rtData(env, x, localYmd(x.tz, t)).catch(() => null))); }
 // Départs d'un arrêt calculés depuis le moteur (lignes qui passent à l'arrêt + courses qui roulent ce jour-là)
 async function engineDeps(env, ref, t0, t1, withLast) {
@@ -925,6 +926,7 @@ async function rtData0(env, I, ymd) {
     const want = ZSET.get(I.id); let zs = Object.keys(h).filter((z) => !want || want.has(z)); if (!zs.length) return null;
     const hs = await Promise.all(zs.map((z) => rtPick(env, I, ymd, z))), mk = 'z:' + I.id + ':' + hs.slice().sort().join(',');
     let pm = rtMem.get(mk);
+    if (!pm && typeof window !== 'undefined') for (const k of [...rtMem.keys()]) if (k.startsWith('z:')) rtMem.delete(k); // téléphone : un seul assemblage de régions gardé
     if (!pm) { pm = Promise.all(hs.map((x) => rtFile(env, I, x))).then((L) => { L = L.filter(Boolean); const D = L.length > 1 ? rtMerge(L) : L[0] || null; if (D && D.X) ENG.set(I.id, D); return D; });
       rtMem.set(mk, pm); pm.catch(() => rtMem.delete(mk)); }
     return pm; }
