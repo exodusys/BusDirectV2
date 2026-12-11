@@ -90,7 +90,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-reg165'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-11-reg166'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -568,7 +568,7 @@ function cleanList(all){
     const k=`${f.routeShortName}|${f.from?.name}|${f.scheduledStartTime||f.startTime}`;
     if(seen.has(k)) return false; seen.add(k);
     return new Date(f.startTime)>(planTime?+planTime:Date.now())-60000;
-  }).sort((a,b)=>new Date(firstTransit(a).startTime)-new Date(firstTransit(b).startTime));
+  }).sort((a,b)=>new Date((firstTransit(a)||a.legs?.[0]||a).startTime)-new Date((firstTransit(b)||b.legs?.[0]||b).startTime));
 }
  
  
@@ -679,8 +679,9 @@ async function nextDepartures(dest,from,onMore){
   const curs={prev:d.previousPageCursor||null,next:d.nextPageCursor||null};
   // les 5 parcours affichés d'un coup : on attend tous les calculs simultanés, puis on complète si besoin, avant d'afficher la liste
   if(par){ const rs=await Promise.all(par); if(par.run===window.__parRun) for(const n of rs) if(n) all=nearestBoard(all.concat(onlyStop(n.itineraries))); }
-  { let cur=d.nextPageCursor; const tEnd=Date.now()+25e3;
-    for(let p=0;p<8&&cur&&cleanList(all).length<5&&Date.now()<tEnd;p++){ try{ const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null }catch{break} } }    
+  { let cur=d.nextPageCursor; const tEnd=Date.now()+15e3;
+    if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all)))); // premiers parcours affichés tout de suite, le reste complète la liste
+    for(let p=0;p<8&&cur&&visCount(all)<5&&Date.now()<tEnd;p++){ try{ const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null; if(onMore&&visCount(all)<5) onMore(await fin(cleanList(all))) }catch{break} } }    
   if(!all.length&&nearOn()&&(dest!==origDest||origDest.type==='STOP')){ // aucun trajet jusqu'à l'arrêt le plus proche : on essaie tous les arrêts proches
     window.__nearOff=true; try{ return await nextDepartures(origDest,from,onMore) } finally{ window.__nearOff=false } }
   all=nearestBoard(all);
@@ -1015,7 +1016,7 @@ async function loadJourneys(force){ lastListLoad=Date.now();
   finally{ if(gen===jGen){ loading=false; $('#jrHead').classList.remove('busy'); if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>' } }
 }
 let shown=5;
-const jStart=it=>+new Date(firstTransit(it).startTime);
+const jStart=it=>+new Date((firstTransit(it)||it.legs?.[0]||it).startTime);
  
 function mergeRefresh(old,data){
   if(!old.length||!data.length) return data;
@@ -1033,9 +1034,17 @@ function mergeRefresh(old,data){
 function fastOnly(L){ const dep=it=>+new Date((it.legs[0]||{}).startTime||it.startTime), arr=it=>+new Date(it.endTime||it.legs.at(-1).endTime);
   const srt=[...L].sort((a,b)=>dep(a)-dep(b)||arr(a)-arr(b)), keep=new Set(); let mn=Infinity;
   for(let i=srt.length-1;i>=0;i--){ const a=arr(srt[i]); if(a<mn){ keep.add(srt[i]); mn=a } } return L.filter(it=>keep.has(it)) }
-const jkey=it=>{const f=firstTransit(it);return `${f?.routeShortName}|${f?.from?.name}|${f?.scheduledStartTime||f?.startTime}`};
+const jkey=it=>{const f=firstTransit(it)||it?.legs?.[0];return `${f?.routeShortName}|${f?.from?.name}|${f?.scheduledStartTime||f?.startTime||it?.startTime}`};
  
-function renderJourneyList(){
+// correspondance possible (retards en direct compris) : arrivée + marche avant le départ suivant
+function connOk(it){ const L=it.legs||[], T=L.filter(l=>l.mode!=='WALK'); for(let i=1;i<T.length;i++){ const a=+new Date(T[i-1].endTime), wk=L.slice(L.indexOf(T[i-1])+1,L.indexOf(T[i])).reduce((x,l)=>x+(l.duration||0),0)*1000; if(+new Date(T[i].startTime)<a+Math.min(wk,15*60000)) return false } return true }
+// ce qui sera vraiment affiché (même filtres que la liste) : sert à compter les 5 parcours
+const visCount=L=>fastOnly(cleanList(L).filter(connOk)).length;
+let topUp={k:'',n:0};
+// une erreur sur un parcours ne doit plus figer toute la liste : on l'écarte et on réaffiche
+function renderJourneyList(){ try{ return renderJourneyList0() }catch(e){ console.error('liste',e);
+  try{ lastJourneys=lastJourneys.filter(it=>it&&Array.isArray(it.legs)&&it.legs.length&&firstTransit(it)); return renderJourneyList0() }catch(e2){ const b=$('#journeys'); if(b) b.insertAdjacentHTML('afterbegin','<div class="card glass empty" style="font-size:12.5px">Erreur d’affichage : '+String(e2.message||e2).replace(/</g,'&lt;')+'</div>') } } }
+function renderJourneyList0(){
   const box=$('#journeys');
   // Positions avant mise à jour : permettent un FLIP fluide quand les horaires changent.
   const beforeRects=new Map([...box.querySelectorAll(':scope > .jr[data-k]')].map(el=>[el.dataset.k,el.getBoundingClientRect()]));
@@ -1043,10 +1052,10 @@ function renderJourneyList(){
   let anc=null, ancTop=0; if(!appending&&(document.querySelector('main')?.scrollTop||0)>2){   // en haut de liste : pas d'ancre, le premier départ en direct reste visible
     const hh=(document.querySelector('header')?.getBoundingClientRect().bottom)||0;
     for(const c of box.querySelectorAll(':scope > .jr')){ const r=c.getBoundingClientRect(); if(r.bottom>hh+4){anc=c.dataset.k;ancTop=r.top;break} } }
-  if(selDest?.type!=='TRIP') lastJourneys=lastJourneys.filter(it=>{const f=firstTransit(it);return new Date(f.startTime)>Math.min(pastFloor??Infinity,(planTime?+planTime:Date.now())-60000)});
+  if(selDest?.type!=='TRIP') lastJourneys=lastJourneys.filter(it=>{const f=firstTransit(it);if(!f) return false;return new Date(f.startTime)>Math.min(pastFloor??Infinity,(planTime?+planTime:Date.now())-60000)});
   // parcours les plus rapides seulement : un parcours qui part plus tôt mais arrive en même temps ou plus tard qu'un autre est retiré → les arrivées suivent l'ordre des départs
   // correspondance devenue impossible avec les retards en direct (ex. 11 à +20 min qui arrive après le départ du 20) : parcours retiré
-  if(selDest?.type!=='TRIP') lastJourneys=lastJourneys.filter(it=>{ const T=(it.legs||[]).filter(l=>l.mode!=='WALK'); for(let i=1;i<T.length;i++){ const a=+new Date(T[i-1].endTime), wk=(it.legs||[]).slice(it.legs.indexOf(T[i-1])+1,it.legs.indexOf(T[i])).reduce((x,l)=>x+(l.duration||0),0)*1000; if(+new Date(T[i].startTime)<a+Math.min(wk,15*60000)) return false } return true });
+  if(selDest?.type!=='TRIP') lastJourneys=lastJourneys.filter(connOk);
   if(selDest?.type!=='TRIP') lastJourneys=fastOnly(lastJourneys);
   // départs « à courir » (pas encore partis, mais impossibles à attraper à pied) : pas affichés
   if(selDest?.type!=='TRIP'&&!planTime){ const nw=Date.now(); lastJourneys=lastJourneys.filter(it=>{ const f=firstTransit(it); if(!f) return true; const dep=+new Date(f.startTime), leave=+new Date((it.legs[0]||f).startTime); return !(dep>=nw-60000&&leave<nw-30000) }) }
@@ -1088,7 +1097,7 @@ function renderJourneyList(){
   sen.style.display=(walkIt&&!list.length)?'none':'';    
    
   const want=new Set(); let lastDay=new Date().toDateString();
-  box.querySelectorAll(':scope > .jr').forEach(el=>{const it=list[+el.dataset.i]; if(!it) return; const d=new Date(firstTransit(it).startTime);
+  box.querySelectorAll(':scope > .jr').forEach(el=>{const it=list[+el.dataset.i]; if(!it) return; const d=new Date((firstTransit(it)||it.legs?.[0]||it).startTime);
     if(d.toDateString()!==lastDay){ lastDay=d.toDateString(); want.add(el.dataset.k);
       const prevEl=el.previousElementSibling; if(!(prevEl&&prevEl.classList.contains('day-sep')&&prevEl.dataset.for===el.dataset.k)){
         const sep=document.createElement('div'); sep.className='day-sep mk-new'; sep.addEventListener('animationend',()=>sep.classList.remove('mk-new'),{once:true}); sep.dataset.for=el.dataset.k;
@@ -1139,6 +1148,10 @@ function renderJourneyList(){
     followTimeBar();
   });
   bindJourneys(box,null,false);
+  // moins de 5 parcours visibles (parcours passés, correspondances impossibles, filtrés) : on complète automatiquement (2 essais par liste)
+  if(selDest&&selDest.type!=='TRIP'&&!loading&&!moreBusy&&lastJourneys.length&&visCount(lastJourneys)<5){
+    const k=(selFrom?.uid||'me')+'>'+selDest.uid+(planTime?'@'+(+planTime):''); if(topUp.k!==k) topUp={k,n:0};
+    if(topUp.n<2){ topUp.n++; setTimeout(()=>{ if(!loading&&!moreBusy) loadMoreJourneys() },300) } }
 }
 let alignNow=false;
 // espace au-dessus de la liste (sous le bandeau de la date) : mémorisé par mode (app iOS / Safari) pour être juste dès l'affichage
@@ -1212,7 +1225,7 @@ async function loadPastJourneys(){
         if(!(last>tq)) break; tq=last+60000; }
       if(got.length&&selDest.type!=='STOP'&&dest!==selDest&&dest.type==='STOP'&&nearOn()){ const fw=await finalWalkFor(selDest,dest); got=withFinalWalk(got,selDest,dest,fw) }
       cursor=ws;
-      pastReserve=got.concat(pastReserve).sort((a,b)=>new Date(firstTransit(a).startTime)-new Date(firstTransit(b).startTime));
+      pastReserve=got.concat(pastReserve).sort((a,b)=>new Date((firstTransit(a)||a.legs?.[0]||a).startTime)-new Date((firstTransit(b)||b.legs?.[0]||b).startTime));
       // mêmes règles que la liste (un arrêt par ligne, seulement les plus rapides) appliquées tout de suite : on continue jusqu'à en avoir 5
       { const all=pastReserve.concat(lastJourneys), k1=new Set(nearestBoard(all)), k2=new Set(fastOnly(all.filter(x=>k1.has(x)))); pastReserve=pastReserve.filter(x=>k1.has(x)&&k2.has(x)); }
     }
@@ -1280,7 +1293,7 @@ async function loadMoreJourneys(){
     for(let k=0;k<12&&found.length<5;k++){
       const d=nextCur?await plan(dest,tq,nextCur,from,true):await plan(dest,tq,null,from,true);
       nextCur=d.nextPageCursor||null;
-      (d.itineraries||[]).forEach(it=>{ if(firstTransit(it)&&!known.has(jkey(it))&&+new Date(firstTransit(it).startTime)>=+new Date(lastF.startTime)){known.add(jkey(it));found.push(it)} });
+      (d.itineraries||[]).forEach(it=>{ if(firstTransit(it)&&!known.has(jkey(it))&&+new Date((firstTransit(it)||it.legs?.[0]||it).startTime)>=+new Date(lastF.startTime)){known.add(jkey(it));found.push(it)} });
       { const keep=new Set(nearestBoard(lastJourneys.concat(found)).map(jkey)); found=found.filter(it=>keep.has(jkey(it))) }
       { const keep=new Set(fastOnly(lastJourneys.concat(found)).map(jkey)); found=found.filter(it=>keep.has(jkey(it))) } // seulement les plus rapides : on continue jusqu'à 5
       if(!nextCur){ const lf=found.length?firstTransit(found.at(-1)):null, lt=(d.itineraries||[]).map(firstTransit).filter(Boolean).at(-1);
@@ -1288,7 +1301,7 @@ async function loadMoreJourneys(){
     }
     found=found.slice(0,5);
     const add=found
-      .sort((a,b)=>new Date(firstTransit(a).startTime)-new Date(firstTransit(b).startTime));
+      .sort((a,b)=>new Date((firstTransit(a)||a.legs?.[0]||a).startTime)-new Date((firstTransit(b)||b.legs?.[0]||b).startTime));
     if(add.length&&selDest.type!=='STOP'&&dest!==selDest&&dest.type==='STOP'&&nearOn()){ const fw=await finalWalkFor(selDest,dest); add.splice(0,add.length,...withFinalWalk(add,selDest,dest,fw)) }
     await new Promise(r=>setTimeout(r,Math.max(0,150-(Date.now()-t0b))));
     if(add.length){ await colorsBeforeRender(add); lastJourneys=lastJourneys.concat(add); shown+=5; appending=true; renderJourneyList(); appending=false; animNew() }
@@ -1573,7 +1586,7 @@ function fmtDur(s){const m=Math.round(s/60);return m<60?m+' min':Math.floor(m/60
 function legCancelled(l){ if(!l||l.mode==='WALK') return false; if(l.cancelled||l.canceled||l.tripCancelled) return true;
   const st=[l.from,...(l.intermediateStops||[]),l.to].filter(Boolean); if(st.length>1&&st.every(x=>x.cancelled||(x.pickupType==='NOT_ALLOWED'&&x.dropoffType==='NOT_ALLOWED'))) return true;
   const tr=l.tripId&&typeof tripCache!=='undefined'&&tripCache[l.tripId]; return !!(tr?.stops?.length>1&&tr.stops.every(x=>x.cancelled)) }
-function firstTransit(it){return it.legs.find(l=>l.mode!=='WALK'&&l.mode!=='BIKE'&&l.mode!=='CAR')}
+function firstTransit(it){return (it&&it.legs||[]).find(l=>l.mode!=='WALK'&&l.mode!=='BIKE'&&l.mode!=='CAR')}
 function delayOf(l){if(!l||!l.scheduledStartTime)return 0;return Math.round((new Date(l.startTime)-new Date(l.scheduledStartTime))/60000)}
  
 const trackChanged=pl=>!!(pl&&pl.track&&pl.scheduledTrack&&String(pl.track)!==String(pl.scheduledTrack));
