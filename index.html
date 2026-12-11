@@ -1,49 +1,4 @@
-<!DOCTYPE html><html lang="fr"><head>
-<script>
-// Compteur des appels au Worker et à R2 (affiché dans Paramètres → Données) : par catégorie, pour cette visite et pour aujourd'hui
-(function(){ const K='bd_calls', KM='bd_calls_m', day=(()=>{ const d=new Date(), z=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()) })(), mon=day.slice(0,7); // dates locales (pas UTC) let D,M; try{ D=JSON.parse(localStorage.getItem(K)||'null'); M=JSON.parse(localStorage.getItem(KM)||'null') }catch{} if(!D||D.day!==day) D={day,w:{},r:{}}; if(!M||M.mon!==mon) M={mon,w:{},r:{}}; const wk=(()=>{ const d=new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate()-((d.getDay()+6)%7)); const z=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()) })(); let W; try{ W=JSON.parse(localStorage.getItem('bd_calls_w')||'null') }catch{} if(!W||W.wk!==wk) W={wk,w:{},r:{}}; // semaine : du lundi au dimanche
-  const S={w:{},r:{}, t0:Date.now()}; window.bdCalls={S,D,W,M};
-  const cat=(u)=>{ let x; try{ x=new URL(u,location.href) }catch{ return null } const h=x.hostname, p=decodeURIComponent(x.pathname);
-    const r2k=(k)=>/^idx\/[^/]+\/meta\.json/.test(k)?'Index des horaires (meta.json)':/^idx\/[^/]+\/o\//.test(k)?'Moteur des horaires':/^idx\//.test(k)?'Autres fichiers d’horaires':/^geo\/index\.json/.test(k)?'Liste des pays (adresses)':/^geo\/[^/]+\/manifest/.test(k)?'Manifeste adresses & lieux':/^geo\/[^/]+\/o\/.*\.bin/.test(k)?'Moteur adresses & lieux':/^geo\//.test(k)?'Autres fichiers adresses':/^pub\//.test(k)?'Liste des sources (pub)':/^rt\//.test(k)?'Copies temps réel':/^cfg\//.test(k)?'Configuration':k.split('/')[0]||'autre';
-    if(/r2\.dev$/.test(h)||/r2\.cloudflarestorage/.test(h)) return ['r',r2k(p.replace(/^\//,''))];
-    if(/workers\.dev$/.test(h)||(typeof CF_WORKER!=='undefined'&&u.startsWith(CF_WORKER))){ if(p.startsWith('/r2/')) return ['r',r2k(p.slice(4))+' (via Worker)'];
-      const seg='/'+(p.split('/')[1]||''); const L={'/plan':'Calcul de trajet (serveur)','/rt':'Temps réel','/realtime':'Temps réel','/search':'Recherche d’arrêts','/public':'Adresse R2 publique','/pubcfg':'Configuration publique','/geo':'Adresses & lieux (état)','/feeds':'Sources','/status':'État des sources','/stoptimes':'Horaires d’un arrêt','/trip':'Course','/probe':'Test d’adresse'};
-      return ['w',(L[seg]||seg)] } return null };
-  const add=(u)=>{ const c=cat(u); if(!c) return; const [k,n]=c; S[k][n]=(S[k][n]||0)+1; D[k][n]=(D[k][n]||0)+1; W[k][n]=(W[k][n]||0)+1; M[k][n]=(M[k][n]||0)+1; clearTimeout(add._t); add._t=setTimeout(()=>{ try{ localStorage.setItem(K,JSON.stringify(D)); localStorage.setItem(KM,JSON.stringify(M)); localStorage.setItem('bd_calls_w',JSON.stringify(W)) }catch{} },1500) };
-  const of=window.fetch.bind(window); window.fetch=function(i,o){ try{ add(typeof i==='string'?i:(i&&i.url)||String(i)) }catch{} return of(i,o) };
-})();
-</script>
-
-<script>
-// Diagnostic des plantages : on note l'étape en cours ; si la page est relancée sans avoir été quittée proprement, on l'affiche
-(function(){ const K='bd_crumb'; let prev=null; try{ prev=JSON.parse(localStorage.getItem(K)||'null') }catch{}
-  // journal complet : 150 dernières étapes (heure, étape), gardé dans le téléphone pour être lu après un plantage
-  let LOG=[]; try{ LOG=JSON.parse(localStorage.getItem('bd_log')||'[]') }catch{} const PREV_LOG=LOG.slice(); LOG=[]; window.bdPrevLog=PREV_LOG;
-  let logT=null; const logSave=()=>{ try{ localStorage.setItem('bd_log',JSON.stringify(LOG)) }catch{} };
-  window.bdLog=(t)=>{ const d=new Date(); LOG.push(d.toTimeString().slice(0,8)+'.'+String(d.getMilliseconds()).padStart(3,'0')+' '+String(t).slice(0,160)); if(LOG.length>150) LOG.splice(0,LOG.length-150); clearTimeout(logT); logT=setTimeout(logSave,200) };
-  window.bdCrumb=(step)=>{ window.bdLog(step); try{ logSave(); const m=performance.memory?Math.round(performance.memory.usedJSHeapSize/1e6)+' Mo':''; localStorage.setItem(K,JSON.stringify({step,at:Date.now(),m,v:(typeof BD_BUILD!=='undefined'?BD_BUILD:''),open:1})) }catch{} };
-  addEventListener('visibilitychange',()=>window.bdLog('page '+(document.hidden?'cachée':'visible')));
-  // tout ce qui part sur le réseau, avec la durée et le résultat
-  { const of=window.fetch.bind(window); window.fetch=function(i,o){ const u=String(typeof i==='string'?i:(i&&i.url)||i).replace(/^https?:\/\/[^/]+/,'').slice(0,90), t0=performance.now(); window.bdLog('→ '+u);
-      return of(i,o).then(r=>{ window.bdLog('← '+r.status+' '+u+' '+Math.round(performance.now()-t0)+' ms'+(r.headers.get('content-length')?' '+Math.round(r.headers.get('content-length')/1024)+' Ko':'')); return r },e=>{ window.bdLog('✗ '+u+' '+(e&&e.message||e)); throw e }) } }
-  // journal affiché : bandeau du plantage (appui) ou Paramètres
-  window.bdShowLog=(which)=>{ const L=which==='prev'?PREV_LOG:LOG, w=document.createElement('div');
-    w.style.cssText='position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.92);color:#e5e7eb;font:11px ui-monospace,Menlo,monospace;padding:50px 10px 20px;overflow:auto;white-space:pre-wrap;-webkit-user-select:text;user-select:text';
-    w.textContent=(which==='prev'?'Journal de la visite précédente (avant le plantage)\n\n':'Journal de cette visite\n\n')+(L.join('\n')||'(vide)');
-    const b=document.createElement('button'); b.textContent='Fermer'; b.style.cssText='position:fixed;top:10px;right:10px;padding:8px 14px;border-radius:10px;border:0;background:#dc2626;color:#fff;font:600 14px -apple-system';
-    b.onclick=()=>{w.remove();b.remove();c.remove()};
-    const c=document.createElement('button'); c.textContent='Copier'; c.style.cssText='position:fixed;top:10px;right:100px;padding:8px 14px;border-radius:10px;border:0;background:#374151;color:#fff;font:600 14px -apple-system';
-    c.onclick=()=>{ try{ navigator.clipboard.writeText(w.textContent); c.textContent='Copié ✓' }catch{} };
-    document.body.append(w,b,c) };
-  addEventListener('pagehide',()=>{ try{ const c=JSON.parse(localStorage.getItem(K)||'null'); if(c){ c.open=0; localStorage.setItem(K,JSON.stringify(c)) } }catch{} });
-  addEventListener('error',e=>window.bdCrumb('erreur : '+(e.message||'')+' ('+(e.lineno||'')+')'));
-  addEventListener('unhandledrejection',e=>window.bdCrumb('erreur : '+String(e.reason&&e.reason.message||e.reason||'')));
-  if(prev&&prev.open&&Date.now()-prev.at<10*60e3) addEventListener('DOMContentLoaded',()=>{ const d=document.createElement('div');
-    d.style.cssText='position:fixed;left:10px;right:10px;bottom:90px;z-index:99999;background:#7f1d1d;color:#fff;padding:10px 12px;border-radius:12px;font:13px -apple-system,sans-serif';
-    d.textContent='⚠️ Plantage précédent pendant : '+prev.step+(prev.m?' · '+prev.m:'')+' · '+prev.v+' — appuie pour voir le journal complet'; d.onclick=()=>{ d.remove(); window.bdShowLog('prev') }; document.body.appendChild(d); setTimeout(()=>d.remove(),30000) });
-  window.bdCrumb('démarrage') })();
-</script>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><script>
+<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><script>
  
 (function(){try{
 var bh=document.createElement('style');bh.id='bootHide';bh.textContent='header,main,#tabs{visibility:hidden!important}';document.head.appendChild(bh);window.__bootShow=function(){var e=document.getElementById('bootHide');if(e)e.remove()};setTimeout(window.__bootShow,2500);
@@ -135,7 +90,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-reg190'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-11-near157'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -478,35 +433,21 @@ const r2json=async k=>{ const r=await r2fetch(k); if(!r.ok) return null; // fich
   return JSON.parse(new TextDecoder().decode(u)) };
 async function geoIndex(){ if(!geoMem.idx||Date.now()-geoMem.at>3600e3){ geoMem.idx=(await r2json('geo/index.json'))||{countries:{}}; geoMem.at=Date.now(); geoMem.man={} } return geoMem.idx }
 // Décodage du moteur adresses & lieux (format v1 : entiers variables, textes sans doublons, positions en différences)
-// Fichier du moteur adresses & lieux : un seul téléchargement partagé (recherche + chemins à pied), oublié après 60 s (mémoire du téléphone)
-const geoBinMem=new Map(), GEO_STATS=new Map(); // GEO_STATS : fichiers du moteur adresses & lieux chargés pendant cette visite (affichés dans Paramètres)
-function geoBin(cc,h){ const k=cc+'/'+h; let p=geoBinMem.get(k); if(p) return p;
-  p=(async()=>{ const r=await r2fetch(`geo/${cc}/o/${h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
-    if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
-    GEO_STATS.set(k,{cc,h,b:u.length,at:Date.now()}); return u })();
-  geoBinMem.set(k,p); p.catch(()=>geoBinMem.delete(k)); setTimeout(()=>geoBinMem.delete(k),60e3); return p }
 geoMem.eng={};
-function geoEngine(cc,h){ const ek=cc+'/'+h; if(geoMem.eng[ek]) return geoMem.eng[ek];
-  const p=(async()=>{ window.bdCrumb&&bdCrumb('chargement du moteur adresses'); const u=await geoBin(cc,h); if(!u) return null;
+function geoEngine(cc,h){ if(geoMem.eng[cc]?.h===h) return geoMem.eng[cc].p;
+  const p=(async()=>{ const r=await r2fetch(`geo/${cc}/o/${h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
+    if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
     let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
     if(get()!==1) return null; const dec=new TextDecoder(), nS=get(), S=new Array(nS); for(let i=0;i<nS;i++){ const l=get(); S[i]=dec.decode(u.subarray(q,q+l)); q+=l }
     const n=get(), T=new Uint8Array(n), N=new Int32Array(n), Z=new Int32Array(n), LA=new Int32Array(n), LO=new Int32Array(n), W=new Float32Array(n), H=new Array(n); let L=0,O=0;
     for(let i=0;i<n;i++){ T[i]=get(); N[i]=get(); Z[i]=get(); L+=gz(); O+=gz(); LA[i]=L; LO[i]=O;
       if(T[i]===0){ const k=get(), hs=[]; for(let j=0;j<k;j++){ const a=get(), b=get(); const num=a?(a-1)+(b?S[b-1]:''):S[b]; hs.push([num,gz(),gz()]) } H[i]=hs } else W[i]=get()/10 }
     let C=null; if(q<u.length){ try{ const l=get(); C=JSON.parse(dec.decode(u.subarray(q,q+l))) }catch{} } // couleurs des lignes
-    // texte de recherche construit seulement à la 1re recherche (avant : à chaque chargement, pour toutes les adresses → mémoire saturée)
-    let hay0=null; const E={S,T,N,Z,LA,LO,W,H,n,C}; Object.defineProperty(E,'hay',{get(){ if(!hay0){ hay0=new Array(n); for(let i=0;i<n;i++) hay0[i]=' '+snrm(S[N[i]]+' '+S[Z[i]]) } return hay0 }});
-    return E })().catch(()=>null);
-  geoMem.eng[ek]=p; { const ks=Object.keys(geoMem.eng); if(ks.length>3) delete geoMem.eng[ks[0]] } return p }
-// Moteur découpé : base du pays (villes, lieux, couleurs) + régions de 0,5° (rues, POI, tracés, chemins à pied) autour des points utiles
-const GEOZ=new Set();
-function geoNeed(la,lo){ if(!isFinite(la)||!isFinite(lo)) return; for(const a of [la-0.15,la,la+0.15]) for(const b of [lo-0.2,lo,lo+0.2]) GEOZ.add(Math.floor(a*2)+'_'+Math.floor(b*2)) }
-async function geoEngines(pts){ const ix=(await geoIndex().catch(()=>null))||{countries:{}}, out=[];
-  if(pos) geoNeed(+pos.lat,+pos.lon); for(const p of pts||[]) geoNeed(+p.lat,+p.lon);
-  await Promise.all(Object.keys(ix.countries||{}).map(async cc=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)), e=m?.engine; if(!e?.h) return;
-    const jobs=[geoEngine(cc,e.h).then(E=>E&&out.push([cc,E,'']))];
-    for(const [k,v] of Object.entries(e.reg||{})) if(GEOZ.has(k)) jobs.push(geoEngine(cc,v.h).then(E=>E&&out.push([cc,E,k])));
-    await Promise.all(jobs) }));
+    const hay=new Array(n); for(let i=0;i<n;i++) hay[i]=' '+snrm(S[N[i]]+' '+S[Z[i]]);
+    return {S,T,N,Z,LA,LO,W,H,hay,n,C} })().catch(()=>null);
+  geoMem.eng[cc]={h,p}; return p }
+async function geoEngines(){ const ix=(await geoIndex().catch(()=>null))||{countries:{}}, out=[];
+  await Promise.all(Object.keys(ix.countries||{}).map(async cc=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); if(m?.engine?.h){ const E=await geoEngine(cc,m.engine.h); if(E) out.push([cc,E]) } }));
   return out }
 function geoEngSearch(E,cc,words,num,out){ const TY=['','PLACE','PLACE','STOP'];
   for(let i=0;i<E.n&&out.length<400;i++){ const hay=E.hay[i]; if(!words.every(w=>hay.includes(' '+w))) continue;
@@ -524,13 +465,7 @@ async function geocodeGeo(text){
   const ix=await geoIndex(), out=[];
   // moteur adresses & lieux : un seul fichier par pays, déjà en mémoire → recherche instantanée, sans autre téléchargement
   const engCCs=[];
-  { let ENGS=await geoEngines(); const done=new Set();
-    for(const [cc,E,k] of ENGS){ if(!engCCs.includes(cc)) engCCs.push(cc); done.add(cc+'/'+k); geoEngSearch(E,cc,words,num,out) }
-    // ville citée dans la recherche (« rue de Bourg Lausanne ») : on charge aussi la région de cette ville
-    const qs=' '+words.join(' ')+' ', far=[];
-    for(const [cc,E,k] of ENGS) if(!k) for(let i=0;i<E.n;i++){ const nm=snrm(E.S[E.N[i]]); if(nm.length>=3&&qs.includes(' '+nm+' ')) far.push({lat:E.LA[i]/1e5,lon:E.LO[i]/1e5,w:E.W[i]}) }
-    far.sort((a,b)=>b.w-a.w);
-    if(far.length){ ENGS=await geoEngines(far.slice(0,3)); for(const [cc,E,k] of ENGS) if(!done.has(cc+'/'+k)){ done.add(cc+'/'+k); geoEngSearch(E,cc,words,num,out) } } }
+  await Promise.all(Object.keys(ix.countries||{}).map(async cc=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`)); if(m?.engine?.h){ const E=await geoEngine(cc,m.engine.h); if(E){ engCCs.push(cc); geoEngSearch(E,cc,words,num,out) } } }));
   await Promise.all(Object.keys(ix.countries||{}).filter(cc=>!engCCs.includes(cc)).flatMap(cc=>keys.map(k3=>[cc,k3])).map(async([cc,k3])=>{
     const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`)); const h=m?.shards?.[k3]; if(!h) return;
     const sk=cc+'/'+h; let list=geoMem.shard.get(sk); if(!list){ list=(await r2json(`geo/${cc}/o/${h}.json`))||[]; geoMem.shard.set(sk,list); if(geoMem.shard.size>40) geoMem.shard.delete(geoMem.shard.keys().next().value) }
@@ -560,7 +495,7 @@ const fromPlaceOf=p=>Number.isFinite(+p.lat)&&Number.isFinite(+p.lon)?`${p.lat},
 async function plan(dest, time, cursor, from, quick, par){
   if(!from&&!pos) throw new Error('nopos');
   const P=(!from&&listPos)?listPos:pos;    
-  const to = dest.type==='STOP' && dest.id ? dest.id+(Number.isFinite(+dest.lat)&&Number.isFinite(+dest.lon)&&dest.lat!==''&&dest.lat!=null?`@${dest.lat},${dest.lon}`:'') : `${dest.lat},${dest.lon}`; /* position jointe : l'arrêt reste juste même si l'index a été refait (numéros changés) */
+  const to = dest.type==='STOP' && dest.id ? dest.id : `${dest.lat},${dest.lon}`;
    
   let qs = `fromPlace=${encodeURIComponent(from?fromPlaceOf(from):P.lat+','+P.lon)}&toPlace=${encodeURIComponent(to)}&time=${encodeURIComponent((time||new Date()).toISOString())}`
     +`&numItineraries=10&maxPreTransitTime=900&preTransitModes=WALK&searchWindow=5400&detailedTransfers=true&joinInterlinedLegs=false`;
@@ -620,7 +555,7 @@ function cleanList(all){
     const k=`${f.routeShortName}|${f.from?.name}|${f.scheduledStartTime||f.startTime}`;
     if(seen.has(k)) return false; seen.add(k);
     return new Date(f.startTime)>(planTime?+planTime:Date.now())-60000;
-  }).sort((a,b)=>new Date((firstTransit(a)||a.legs?.[0]||a).startTime)-new Date((firstTransit(b)||b.legs?.[0]||b).startTime));
+  }).sort((a,b)=>new Date(firstTransit(a).startTime)-new Date(firstTransit(b).startTime));
 }
  
  
@@ -731,9 +666,8 @@ async function nextDepartures(dest,from,onMore){
   const curs={prev:d.previousPageCursor||null,next:d.nextPageCursor||null};
   // les 5 parcours affichés d'un coup : on attend tous les calculs simultanés, puis on complète si besoin, avant d'afficher la liste
   if(par){ const rs=await Promise.all(par); if(par.run===window.__parRun) for(const n of rs) if(n) all=nearestBoard(all.concat(onlyStop(n.itineraries))); }
-  { let cur=d.nextPageCursor; const tEnd=Date.now()+15e3;
-    if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all)))); // premiers parcours affichés tout de suite, le reste complète la liste
-    for(let p=0;p<8&&cur&&visCount(all)<5&&Date.now()<tEnd;p++){ try{ const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null }catch{break} } }    
+  { let cur=d.nextPageCursor; const tEnd=Date.now()+25e3;
+    for(let p=0;p<8&&cur&&cleanList(all).length<5&&Date.now()<tEnd;p++){ try{ const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null }catch{break} } }    
   if(!all.length&&nearOn()&&(dest!==origDest||origDest.type==='STOP')){ // aucun trajet jusqu'à l'arrêt le plus proche : on essaie tous les arrêts proches
     window.__nearOff=true; try{ return await nextDepartures(origDest,from,onMore) } finally{ window.__nearOff=false } }
   all=nearestBoard(all);
@@ -1024,7 +958,7 @@ async function refreshMyTrip(){ // actualisation en direct de la course suivie
 }
 let loadedFor=null, loading=false;
 let jGen=0;
-async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdCrumb('recherche des parcours');
+async function loadJourneys(force){ lastListLoad=Date.now();
   if(!selDest||(loading&&!force)) return;    
   const gen=++jGen;
   if(selDest.type==='TRIP') return refreshMyTrip();
@@ -1043,7 +977,8 @@ async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdC
     const usedPos=listPos;
      
     const ck='bd_jc_'+pairKey+(planTime?'@'+(+planTime):'');
-    /* pas de liste gardée en mémoire : chaque ouverture d'un parcours repart d'une recherche neuve (5 parcours) */
+    if(first&&!planTime){ try{const c=JSON.parse(sessionStorage.getItem(ck)||'null');
+      if(c&&Date.now()-c.t<10*60000){ const fresh=cleanList(c.d); if(fresh.length){ lastJourneys=nearestBoard(fresh); loadedFor=pairKey; renderJourneyList(); } } }catch{} }
     const reqDest=selDest, reqFrom=selFrom;
     const data=await nextDepartures(selDest,selFrom,more=>{ if(gen!==jGen||selDest!==reqDest||selFrom!==reqFrom) return;
       prefetchColors(more); lastJourneys=nearestBoard(mergeRefresh(lastJourneys,more)); renderJourneyList(); try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
@@ -1055,7 +990,7 @@ async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdC
     if(first||!listCur) listCur=data._cur||null;    
     lastJourneys=nearestBoard(mergeRefresh(lastJourneys,data)); loadedFor=pairKey; // liste gardée + nouvelle : même ligne et direction → seulement l'arrêt le plus proche
     if(!data.length){ const nd=window.__noData;
-      box.innerHTML=nd?`<div class="card glass empty">Aucun horaire installé pour le ${String(nd.date).slice(6)}.${String(nd.date).slice(4,6)}.${String(nd.date).slice(0,4)}.<div style="font-size:12.5px;opacity:.75;margin-top:8px">Les horaires installés couvrent ${nd.months.length?'de '+nd.months[0].slice(4)+'.'+nd.months[0].slice(0,4)+' à '+nd.months.at(-1).slice(4)+'.'+nd.months.at(-1).slice(0,4):'—'}. ${(()=>{const d=String(nd.date),ym=d.slice(0,6),y=+d.slice(0,4),f=nd.months[0]||'',before=f&&ym<=f;const yy=before?y:((+d.slice(4,6)===12&&+d.slice(6)>=13)?y+1:y);return before?`Cette date est avant le début de l’horaire installé (changement d’horaire mi-décembre). Installe aussi l’horaire de la période précédente dans la page des sources (ex. « Horaire suisse ${yy} »).`:`Installe l’horaire de la période suivante dans la page des sources (ex. « Horaire suisse ${yy} »).`})()}</div></div>`:'<div class="card glass empty">Aucun départ à proximité.'+(window.__dbg?'<div style="font-size:11px;opacity:.6;margin-top:8px;word-break:break-all">Diagnostic : '+esc(JSON.stringify(window.__dbg))+' · '+BD_BUILD+'</div>':'')+'</div>';return}
+      box.innerHTML=nd?`<div class="card glass empty">Aucun horaire installé pour le ${String(nd.date).slice(6)}.${String(nd.date).slice(4,6)}.${String(nd.date).slice(0,4)}.<div style="font-size:12.5px;opacity:.75;margin-top:8px">Les horaires installés couvrent ${nd.months.length?'de '+nd.months[0].slice(4)+'.'+nd.months[0].slice(0,4)+' à '+nd.months.at(-1).slice(4)+'.'+nd.months.at(-1).slice(0,4):'—'}. Installe l’horaire de la période suivante dans la page des sources (ex. « Horaire suisse ${(+String(nd.date).slice(4,6)===12&&+String(nd.date).slice(6)>=10)?+String(nd.date).slice(0,4)+1:String(nd.date).slice(0,4)} »).</div></div>`:'<div class="card glass empty">Aucun départ à proximité.'+(window.__dbg?'<div style="font-size:11px;opacity:.6;margin-top:8px;word-break:break-all">Diagnostic : '+esc(JSON.stringify(window.__dbg))+' · '+BD_BUILD+'</div>':'')+'</div>';return}
     setListTitle();
     renderJourneyList(); { const liveCandidates=lastJourneys.filter(it=>(it.legs||[]).some(l=>l.mode!=='WALK'&&l.tripId&&+new Date(l.endTime)>Date.now()-30*60000 /* toutes les étapes à venir (avant : seulement dans les 30 min) */)).slice(0,5); Promise.all(liveCandidates.map(liveRefreshIt)).then(r=>{ if(r.some(Boolean)&&gen===jGen) renderJourneyList() }) }    
   }catch(e){
@@ -1068,7 +1003,7 @@ async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdC
   finally{ if(gen===jGen){ loading=false; $('#jrHead').classList.remove('busy'); if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>' } }
 }
 let shown=5;
-const jStart=it=>+new Date((firstTransit(it)||it.legs?.[0]||it).startTime);
+const jStart=it=>+new Date(firstTransit(it).startTime);
  
 function mergeRefresh(old,data){
   if(!old.length||!data.length) return data;
@@ -1086,17 +1021,9 @@ function mergeRefresh(old,data){
 function fastOnly(L){ const dep=it=>+new Date((it.legs[0]||{}).startTime||it.startTime), arr=it=>+new Date(it.endTime||it.legs.at(-1).endTime);
   const srt=[...L].sort((a,b)=>dep(a)-dep(b)||arr(a)-arr(b)), keep=new Set(); let mn=Infinity;
   for(let i=srt.length-1;i>=0;i--){ const a=arr(srt[i]); if(a<mn){ keep.add(srt[i]); mn=a } } return L.filter(it=>keep.has(it)) }
-const jkey=it=>{const f=firstTransit(it)||it?.legs?.[0];return `${f?.routeShortName}|${f?.from?.name}|${f?.scheduledStartTime||f?.startTime||it?.startTime}`};
+const jkey=it=>{const f=firstTransit(it);return `${f?.routeShortName}|${f?.from?.name}|${f?.scheduledStartTime||f?.startTime}`};
  
-// correspondance possible (retards en direct compris) : arrivée + marche avant le départ suivant
-function connOk(it){ const L=it.legs||[], T=L.filter(l=>l.mode!=='WALK'); for(let i=1;i<T.length;i++){ const a=+new Date(T[i-1].endTime), wk=L.slice(L.indexOf(T[i-1])+1,L.indexOf(T[i])).reduce((x,l)=>x+(l.duration||0),0)*1000; if(+new Date(T[i].startTime)<a+Math.min(wk,15*60000)) return false } return true }
-// ce qui sera vraiment affiché (même filtres que la liste) : sert à compter les 5 parcours
-const visCount=L=>fastOnly(cleanList(L).filter(connOk)).length;
-let topUp={k:'',n:0};
-// une erreur sur un parcours ne doit plus figer toute la liste : on l'écarte et on réaffiche
-function renderJourneyList(){ try{ return renderJourneyList0() }catch(e){ console.error('liste',e);
-  try{ lastJourneys=lastJourneys.filter(it=>it&&Array.isArray(it.legs)&&it.legs.length&&firstTransit(it)); return renderJourneyList0() }catch(e2){ const b=$('#journeys'); if(b) b.insertAdjacentHTML('afterbegin','<div class="card glass empty" style="font-size:12.5px">Erreur d’affichage : '+String(e2.message||e2).replace(/</g,'&lt;')+'</div>') } } }
-function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
+function renderJourneyList(){
   const box=$('#journeys');
   // Positions avant mise à jour : permettent un FLIP fluide quand les horaires changent.
   const beforeRects=new Map([...box.querySelectorAll(':scope > .jr[data-k]')].map(el=>[el.dataset.k,el.getBoundingClientRect()]));
@@ -1104,21 +1031,18 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   let anc=null, ancTop=0; if(!appending&&(document.querySelector('main')?.scrollTop||0)>2){   // en haut de liste : pas d'ancre, le premier départ en direct reste visible
     const hh=(document.querySelector('header')?.getBoundingClientRect().bottom)||0;
     for(const c of box.querySelectorAll(':scope > .jr')){ const r=c.getBoundingClientRect(); if(r.bottom>hh+4){anc=c.dataset.k;ancTop=r.top;break} } }
-  if(selDest?.type!=='TRIP') lastJourneys=lastJourneys.filter(it=>{const f=firstTransit(it);if(!f) return false;return new Date(f.startTime)>Math.min(pastFloor??Infinity,(planTime?+planTime:Date.now())-60000)});
+  if(selDest?.type!=='TRIP') lastJourneys=lastJourneys.filter(it=>{const f=firstTransit(it);return new Date(f.startTime)>Math.min(pastFloor??Infinity,(planTime?+planTime:Date.now())-60000)});
   // parcours les plus rapides seulement : un parcours qui part plus tôt mais arrive en même temps ou plus tard qu'un autre est retiré → les arrivées suivent l'ordre des départs
-  // correspondance devenue impossible avec les retards en direct (ex. 11 à +20 min qui arrive après le départ du 20) : parcours retiré
-  if(selDest?.type!=='TRIP') lastJourneys=lastJourneys.filter(connOk);
   if(selDest?.type!=='TRIP') lastJourneys=fastOnly(lastJourneys);
   // départs « à courir » (pas encore partis, mais impossibles à attraper à pied) : pas affichés
   if(selDest?.type!=='TRIP'&&!planTime){ const nw=Date.now(); lastJourneys=lastJourneys.filter(it=>{ const f=firstTransit(it); if(!f) return true; const dep=+new Date(f.startTime), leave=+new Date((it.legs[0]||f).startTime); return !(dep>=nw-60000&&leave<nw-30000) }) }
   $('#moreTop').style.display=lastJourneys.length?'':'none';
    
-  window.bdCrumb&&bdCrumb('liste : filtres faits');
   const walkNow=planTime?+planTime:Date.now(), nextVeh=lastJourneys.filter(it=>jStart(it)>=walkNow-60000).sort((a,b)=>jStart(a)-jStart(b))[0];
   const walkWins=!!(walkIt&&selDest?.type!=='TRIP'&&nextVeh&&walkNow+walkIt.duration*1000<+new Date(nextVeh.endTime));
   const L0=lastJourneys.filter(it=>!(walkWins&&slowerThanWalk(it))), nowR=(planTime?+planTime:Date.now())-60000;
   const pastL=L0.filter(it=>+new Date(firstTransit(it)?.startTime||0)<nowR), futL=L0.filter(it=>+new Date(firstTransit(it)?.startTime||0)>=nowR);
-  const list=pastL.slice(-10).concat(futL.slice(0,Math.min(30,5+Math.max(0,shown-5-Math.min(10,pastL.length)))));  // au plus 10 passés + 30 à venir // parcours passés chargés + 5 prochains (5 de plus à chaque fois que tu fais défiler vers le bas)    
+  const list=pastL.concat(futL.slice(0,5+Math.max(0,shown-5-pastL.length))); // parcours passés chargés + 5 prochains (5 de plus à chaque fois que tu fais défiler vers le bas)    
   let walkNode=null; $('#walkTile')?.remove();    
   { let wt=null; const want=walkWins;
     if(want){ const tpl0=document.createElement('template'); tpl0.innerHTML=walkTileHTML(walkTimed(walkIt)).trim(); const nw=tpl0.content.firstElementChild;
@@ -1127,14 +1051,11 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   box.querySelectorAll(':scope > :not(.jr):not(.day-sep):not(.now-sep):not(.walk-sep):not(#more)').forEach(n=>n.remove());  
   const existing=new Map([...box.querySelectorAll(':scope > .jr:not(.walk-tile)')].map(el=>[el.dataset.k,el]));
   const tpl=document.createElement('template'); let prev=null;
-  window.bdCrumb&&bdCrumb('liste : voies');
   lastJourneys.forEach(learnItineraryTracks);
-  window.bdCrumb&&bdCrumb('liste : quais'); /* recherche des quais en arrière-plan désactivée dans la liste (plantages Safari) : quais déjà connus (GTFS, mémoire) affichés */ /* chemins à pied : calculés seulement à l'ouverture d'un parcours ou de la carte (avant : jusqu'à 12 calculs à chaque affichage de la liste → plantages) */
-  window.bdCrumb&&bdCrumb('liste : cartes');
+  prefetchCardTracks(list.slice(0,15)); prefetchWalkAreas(list);
   list.forEach((it,i)=>{
     if(hideStartWalkForDraggedPair) it._hideStartWalk=true;
     else if(it._hideStartWalk) delete it._hideStartWalk;
-    if(i<12) window.bdCrumb&&bdCrumb('liste : carte '+(i+1)+'/'+list.length+' ('+(firstTransit(it)?.routeShortName||'à pied')+', '+(it.legs||[]).length+' étapes)');
     const k=jkey(it); tpl.innerHTML=journeyHTML(it,i,false,hideStartWalkForDraggedPair||!!it._hideStartWalk).trim(); const fresh=tpl.content.firstElementChild; fresh.dataset.k=k;
     let el=existing.get(k);
     if(el){
@@ -1153,7 +1074,7 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   sen.style.display=(walkIt&&!list.length)?'none':'';    
    
   const want=new Set(); let lastDay=new Date().toDateString();
-  box.querySelectorAll(':scope > .jr').forEach(el=>{const it=list[+el.dataset.i]; if(!it) return; const d=new Date((firstTransit(it)||it.legs?.[0]||it).startTime);
+  box.querySelectorAll(':scope > .jr').forEach(el=>{const it=list[+el.dataset.i]; if(!it) return; const d=new Date(firstTransit(it).startTime);
     if(d.toDateString()!==lastDay){ lastDay=d.toDateString(); want.add(el.dataset.k);
       const prevEl=el.previousElementSibling; if(!(prevEl&&prevEl.classList.contains('day-sep')&&prevEl.dataset.for===el.dataset.k)){
         const sep=document.createElement('div'); sep.className='day-sep mk-new'; sep.addEventListener('animationend',()=>sep.classList.remove('mk-new'),{once:true}); sep.dataset.for=el.dataset.k;
@@ -1187,10 +1108,8 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
       if(first){ const b=first.previousElementSibling?.classList.contains('walk-sep')?first.previousElementSibling:first.previousElementSibling?.classList.contains('day-sep')?first.previousElementSibling:first; (jrs.indexOf(first)===0?box.firstChild:b).before(walkNode) }
       else box.insertBefore(walkNode,sen.parentNode===box?sen:null) } }
   // à l'ouverture : « Maintenant » placé juste sous le bandeau de la date, les parcours à venir ensuite (les passés restent au-dessus, en remontant)
-  window.bdCrumb&&bdCrumb('liste : bandes');
   if(alignNow&&box.querySelector(':scope > .now-sep')){ anc=null; alignToNow() } // reste actif pendant le chargement ; arrêté dès que tu fais défiler
   if(anc){ const el=box.querySelector(`:scope > .jr[data-k="${CSS.escape(anc)}"]`); if(el){ const dy=el.getBoundingClientRect().top-ancTop; if(Math.abs(dy)>0.5) document.querySelector('main')?.scrollBy(0,dy) } }
-  window.bdCrumb&&bdCrumb('liste : placement fait');
   curList=list;
   requestAnimationFrame(()=>{
     // Les cartes déjà présentes glissent vers leur nouvelle place sans saut visuel.
@@ -1203,11 +1122,9 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
         motion.onfinish=()=>motion.cancel();
       }
     });
-    followTimeBar(); window.bdLog&&bdLog('liste : animation faite');
+    followTimeBar();
   });
-  window.bdCrumb&&bdCrumb('liste : boutons');
   bindJourneys(box,null,false);
-  window.bdCrumb&&bdCrumb('liste affichée');
 }
 let alignNow=false;
 // espace au-dessus de la liste (sous le bandeau de la date) : mémorisé par mode (app iOS / Safari) pour être juste dès l'affichage
@@ -1223,7 +1140,7 @@ function alignToNow(){ const place=()=>{ if(!alignNow) return; let ns=document.q
     const top0=sc&&sc!==document.body?sc.scrollTop:window.scrollY;
     if(top0<=0&&dy<0) return; // tout en haut : la liste commence déjà sous la date (espace prévu en CSS)
     { const el=sc&&sc!==document.body?sc:document.scrollingElement, room=el.scrollHeight-el.clientHeight-el.scrollTop; // pas assez de liste en dessous pour remonter la bande : espace ajouté en bas
-      if(dy>room){ const bx=document.querySelector('#journeys'), cur=parseFloat(bx.style.paddingBottom)||0, need=Math.min(cur+(dy-room)+4, (innerHeight||900)*1.5); if(need>cur) bx.style.paddingBottom=need+'px' } } // plafonné : avant, l'espace grossissait à chaque réaffichage (page de plusieurs km → plantage)
+      if(dy>room){ const bx=document.querySelector('#journeys'); bx.style.paddingBottom=((parseFloat(bx.style.paddingBottom)||0)+(dy-room)+4)+'px' } }
     if(sc&&sc!==document.body) sc.scrollBy(0,dy); else window.scrollBy(0,dy) };
   // la liste reste invisible le temps du placement (animation de la page) : plus de bandes qui passent sous la date puis glissent
   const bx=document.querySelector('#journeys'), vl=document.querySelector('#v-list'), anim=vl&&vl.classList.contains('pg-in');
@@ -1281,7 +1198,7 @@ async function loadPastJourneys(){
         if(!(last>tq)) break; tq=last+60000; }
       if(got.length&&selDest.type!=='STOP'&&dest!==selDest&&dest.type==='STOP'&&nearOn()){ const fw=await finalWalkFor(selDest,dest); got=withFinalWalk(got,selDest,dest,fw) }
       cursor=ws;
-      pastReserve=got.concat(pastReserve).sort((a,b)=>new Date((firstTransit(a)||a.legs?.[0]||a).startTime)-new Date((firstTransit(b)||b.legs?.[0]||b).startTime));
+      pastReserve=got.concat(pastReserve).sort((a,b)=>new Date(firstTransit(a).startTime)-new Date(firstTransit(b).startTime));
       // mêmes règles que la liste (un arrêt par ligne, seulement les plus rapides) appliquées tout de suite : on continue jusqu'à en avoir 5
       { const all=pastReserve.concat(lastJourneys), k1=new Set(nearestBoard(all)), k2=new Set(fastOnly(all.filter(x=>k1.has(x)))); pastReserve=pastReserve.filter(x=>k1.has(x)&&k2.has(x)); }
     }
@@ -1349,7 +1266,7 @@ async function loadMoreJourneys(){
     for(let k=0;k<12&&found.length<5;k++){
       const d=nextCur?await plan(dest,tq,nextCur,from,true):await plan(dest,tq,null,from,true);
       nextCur=d.nextPageCursor||null;
-      (d.itineraries||[]).forEach(it=>{ if(firstTransit(it)&&!known.has(jkey(it))&&+new Date((firstTransit(it)||it.legs?.[0]||it).startTime)>=+new Date(lastF.startTime)){known.add(jkey(it));found.push(it)} });
+      (d.itineraries||[]).forEach(it=>{ if(firstTransit(it)&&!known.has(jkey(it))&&+new Date(firstTransit(it).startTime)>=+new Date(lastF.startTime)){known.add(jkey(it));found.push(it)} });
       { const keep=new Set(nearestBoard(lastJourneys.concat(found)).map(jkey)); found=found.filter(it=>keep.has(jkey(it))) }
       { const keep=new Set(fastOnly(lastJourneys.concat(found)).map(jkey)); found=found.filter(it=>keep.has(jkey(it))) } // seulement les plus rapides : on continue jusqu'à 5
       if(!nextCur){ const lf=found.length?firstTransit(found.at(-1)):null, lt=(d.itineraries||[]).map(firstTransit).filter(Boolean).at(-1);
@@ -1357,7 +1274,7 @@ async function loadMoreJourneys(){
     }
     found=found.slice(0,5);
     const add=found
-      .sort((a,b)=>new Date((firstTransit(a)||a.legs?.[0]||a).startTime)-new Date((firstTransit(b)||b.legs?.[0]||b).startTime));
+      .sort((a,b)=>new Date(firstTransit(a).startTime)-new Date(firstTransit(b).startTime));
     if(add.length&&selDest.type!=='STOP'&&dest!==selDest&&dest.type==='STOP'&&nearOn()){ const fw=await finalWalkFor(selDest,dest); add.splice(0,add.length,...withFinalWalk(add,selDest,dest,fw)) }
     await new Promise(r=>setTimeout(r,Math.max(0,150-(Date.now()-t0b))));
     if(add.length){ await colorsBeforeRender(add); lastJourneys=lastJourneys.concat(add); shown+=5; appending=true; renderJourneyList(); appending=false; animNew() }
@@ -1389,11 +1306,11 @@ const CACHE_KEY_RE=/^bd_(osmc|osm_stops_v\d+|stop_tracks_v\d+|walk_v\d+|planv|ca
 function cacheKeys(){ const out=[]; try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(CACHE_KEY_RE.test(k)) out.push(k) } }catch{} return out }
 const fmtMo=n=>n<1024?'vide':n<1048576?Math.round(n/1024)+' Ko':n<1073741824?(n/1048576).toFixed(1).replace('.',',')+' Mo':(n/1073741824).toFixed(2).replace('.',',')+' Go';
 let cacheInfoBusy=false;
-async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD; if(!document.getElementById('bdLogBtns')){ const x=document.createElement('div'); x.id='bdLogBtns'; x.style.cssText='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap'; x.innerHTML='<button class="btn ghost sm">📜 Journal de cette visite</button><button class="btn ghost sm">📜 Journal avant le dernier plantage</button>'; const [b1,b2]=x.querySelectorAll('button'); b1.onclick=()=>window.bdShowLog('cur'); b2.onclick=()=>window.bdShowLog('prev'); v.after(x) } } cacheInfoBusy=true;
+async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD } cacheInfoBusy=true;
   try{
     let ls=0; try{ cacheKeys().forEach(k=>{ ls+=(k.length+(localStorage.getItem(k)||'').length)*2 }) }catch{}
     // tout ce qui a été téléchargé de Cloudflare et gardé sur le téléphone (horaires, départs, courses, tracés, adresses, chemins à pied…)
-    let cf=0, nf=0, cats={horaires:0,adresses:0,autre:0}, det={}, KIND=null; const FILES=[];
+    let cf=0, nf=0, cats={horaires:0,adresses:0,autre:0}, det={}, KIND=null;
     let others=[]; try{ for(const n of await caches.keys()) if(!/^bd[-_]/i.test(n)) others.push('cache « '+n+' »') }catch{}
     try{ for(const d of (await indexedDB.databases?.())||[]) others.push('base « '+d.name+' »') }catch{}
     try{ if(self.caches){ for(const name of (await caches.keys()).filter(n=>/^bd[-_]/i.test(n))){ const c=await caches.open(name);
@@ -1403,7 +1320,7 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
         const m=/(idx\/[^?#]+\.json)/.exec(decodeURIComponent(u)), key=m&&m[1];
         let ty=/\/geo\//.test(u)?'geo':/meta\.json/.test(u)?'meta':/search\.json/.test(u)?'search':/\/rt\/|realtime|\.pb/.test(u)?'rt':/feeds\.json|\/pub\//.test(u)?'pub':'idx';
         if(ty==='idx'&&key){ try{ KIND=KIND||await (await localApi()).kindsOf(); ty=KIND.get(key)||'ancien' }catch{ ty='ancien' } }
-        (det[ty]||(det[ty]={n:0,b:0})).n++; det[ty].b+=n; if(/\/idx\//.test(u)) FILES.push({req,u,n,cache:name,at:+(r.headers.get('X-BD-At')||0),ty}) } } } }catch{}
+        (det[ty]||(det[ty]={n:0,b:0})).n++; det[ty].b+=n } } } }catch{}
     let tot=null, quota=null; try{ const e=await navigator.storage?.estimate?.(); if(e){ tot=e.usage; quota=e.quota } }catch{}
     el.innerHTML=`<b>Téléchargé de Cloudflare : ${fmtMo(cf)}</b> (${nf.toLocaleString('fr-CH')} fichiers)<br>`+
       `· Horaires (arrêts, départs, courses, calendriers) : ${fmtMo(cats.horaires)}<br>· Adresses, lieux, tracés, chemins à pied : ${fmtMo(cats.adresses)}${cats.autre?`<br>· Autres : ${fmtMo(cats.autre)}`:''}<br>`+
@@ -1416,31 +1333,9 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
       if(E&&E.length){ let h='<div style="margin-top:8px"><b>⚡ Moteur rapide</b>';
         for(const e of E){ if(!e.h){ h+=`<br>· ${esc(e.name||e.id)} : pas d’horaire pour aujourd’hui`; continue }
           const r=c?await c.match(e.key).catch(()=>null):null, at=r&&+r.headers.get('X-BD-At'), sz=r&&+(r.headers.get('content-length')||0);
-          h+=`<br>· ${esc(e.name||e.id)}<br>&nbsp;&nbsp;Fichier n° <code>${e.h}</code> · du ${dd(e.d0)} au ${dd(e.d1)}${e.zonesAll?` · ${e.zones} région${e.zones>1?'s':''} sur ${e.zonesAll}`:''}`+
+          h+=`<br>· ${esc(e.name||e.id)}<br>&nbsp;&nbsp;Fichier n° <code>${e.h}</code> · du ${dd(e.d0)} au ${dd(e.d1)}`+
             `<br>&nbsp;&nbsp;${r?'Téléchargé '+(at?'le '+new Date(at).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'(date inconnue, avant cette version)')+(sz?' · '+fmtMo(sz):''):'Pas encore téléchargé'}` }
-        el.insertAdjacentHTML('beforeend',h+'</div>');
-        { // moteur adresses & lieux : détail par pays, base et régions (taille compressée sur R2, sections décompressées), fichiers chargés pendant cette visite
-          const ix=await geoIndex().catch(()=>null), rows=[], ld=new Map([...GEO_STATS.values()].map(g=>[g.cc+'/'+g.h,g]));
-          const sec=(x,dec)=>{ const o=x.off||{}, w=o.walk?o.walk[1]:0, sh=o.sh?o.sh[1]:0, parts=[]; if(dec) parts.push('adresses, rues et lieux '+fmtMo(Math.max(0,dec-w-sh)));
-            if(sh) parts.push('tracés '+fmtMo(sh)); if(w) parts.push('chemins à pied '+fmtMo(w)); return parts.join(' · ') };
-          for(const [cc] of Object.entries(ix?.countries||{})){ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)), e=m?.engine; if(!e) continue;
-            const R=Object.entries(e.reg||{}).sort((a,b)=>(b[1].b||0)-(a[1].b||0)), bb=e.b-R.reduce((t,[,x])=>t+(x.b||0),0);
-            rows.push(`<b>${esc(cc)}</b> : ${fmtMo(e.b||0)} sur R2 (compressé, ${R.length?`base + ${R.length} régions`:'un seul fichier'})`);
-            const line=(lbl,x,b)=>{ const g=ld.get(cc+'/'+x.h); return `&nbsp;&nbsp;${g?'✅':'·'} ${lbl} : ${fmtMo(b)}${g?` → ${fmtMo(g.b)} décompressé (${sec(x,g.b)})`:(x.off&&(x.off.walk||x.off.sh)?` (${sec(x,0)})`:'')}` };
-            rows.push(line('base : villes, lieux, couleurs',e,Math.max(0,bb)));
-            for(const [k,x] of R){ const [a,c]=k.split('_').map(Number); rows.push(line(`région ${(a/2).toFixed(1)}–${((a+1)/2).toFixed(1)}° N, ${(c/2).toFixed(1)}–${((c+1)/2).toFixed(1)}° E`,x,x.b||0)) } }
-          let t=0; for(const g of ld.values()) t+=g.b;
-          if(rows.length) el.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>🏠 Moteur adresses & lieux</b><br>'+rows.join('<br>')+`<br>✅ = chargé pendant cette visite · total chargé : <b>${fmtMo(t)}</b> décompressé (gardé 60 s en mémoire, puis seulement la partie utile)</div>`) }
-        { const C=window.bdCalls; if(C){ const blk=(o)=>Object.entries(o).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`&nbsp;&nbsp;· ${esc(k)} : ${v.toLocaleString('fr-CH')}`).join('<br>')||'&nbsp;&nbsp;aucun', sum=(o)=>Object.values(o).reduce((a,b)=>a+b,0);
-          const mins=Math.max(1,Math.round((Date.now()-C.S.t0)/60000));
-          el.insertAdjacentHTML('beforeend',`<div style="margin-top:8px"><b>📡 Appels réseau</b><br><b>Cette visite</b> (${mins} min) : Worker ${sum(C.S.w)} · R2 ${sum(C.S.r)}<br>Worker :<br>${blk(C.S.w)}<br>R2 :<br>${blk(C.S.r)}<br><b>Aujourd’hui</b> (${C.D.day.split('-').reverse().join('.')}) : Worker ${sum(C.D.w)} · R2 ${sum(C.D.r)}<br>Worker :<br>${blk(C.D.w)}<br>R2 :<br>${blk(C.D.r)}<br><b>Cette semaine</b> (depuis lundi ${C.W.wk.split('-').reverse().join('.')}) : Worker ${sum(C.W.w)} · R2 ${sum(C.W.r)}<br>Worker :<br>${blk(C.W.w)}<br>R2 :<br>${blk(C.W.r)}<br><b>Ce mois</b> (${['janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre'][+C.M.mon.slice(5)-1]} ${C.M.mon.slice(0,4)}) : Worker ${sum(C.M.w)} · R2 ${sum(C.M.r)}<br>Worker :<br>${blk(C.M.w)}<br>R2 :<br>${blk(C.M.r)}<br><span style="opacity:.7">Seuls les appels qui partent vraiment sur le réseau sont comptés (pas les fichiers déjà gardés dans le téléphone). Cloudflare compte en plus les appels des autres appareils et des tâches automatiques.</span></div>`) } }
-        // détail de chaque fichier d'horaires gardé dans le téléphone : utilisé aujourd'hui ou ancien
-        const used=new Set(E.filter(e=>e.h).map(e=>e.h)), nm=id=>(E.find(e=>e.id===id)||{}).name||id, FUT={}; for(const e of E) Object.assign(FUT,e.fut||{});
-        const rows=FILES.sort((a,b)=>b.n-a.n).map(f=>{ const m=/idx\/([^/]+)\/(?:o\/)?([^/?#]+?)(?:\.json)?(?:[?#]|$)/.exec(decodeURIComponent(f.u))||[], id=m[1]||'?', h=m[2]||'?', ok=used.has(h);
-          return `· ${ok?'✅':FUT[h]?'📅':'🗑️'} ${esc(nm(id))} · <code>${esc(h.slice(0,16))}</code> · ${fmtMo(f.n)}${f.at?' · '+new Date(f.at).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):''}${ok?' · utilisé aujourd’hui':h==='meta'?' · index':FUT[h]?' · pour les prochains jours (dès le '+dd(FUT[h])+')':' · ancien, plus utilisé'}` }).map(x=>x.replace('· 🗑️','· 🗑️'));
-        const old2=FILES.filter(f=>{ const m=/\/o\/([^/?#]+?)\.json/.exec(decodeURIComponent(f.u)); return m&&!used.has(m[1])&&!FUT[m[1]] }); // les fichiers des prochains jours ne sont pas supprimés
-        if(rows.length){ el.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>🗂️ Fichiers d’horaires dans le téléphone</b><br>'+rows.join('<br>')+(old2.length?`<br><button class="btn ghost sm" id="rmOldIdx" style="margin-top:6px">Supprimer les ${old2.length} ancien${old2.length>1?'s':''} (${fmtMo(old2.reduce((a,f)=>a+f.n,0))})</button>`:'')+'</div>');
-          const b=document.getElementById('rmOldIdx'); if(b) b.onclick=async()=>{ for(const f of old2){ try{ await (await caches.open(f.cache)).delete(f.req) }catch{} } updateCacheInfo() } } } }catch{}
+        el.insertAdjacentHTML('beforeend',h+'</div>') } }catch{}
   }catch{ el.textContent='Cache : taille indisponible' } finally{ cacheInfoBusy=false } }
 function clearDataCache(){
   if(!confirm('Vider le cache ? Les couleurs des lignes, quais et voies, trajets des véhicules et toutes les données gardées 90 jours seront retéléchargés. Les trajets à pied ne sont pas gardés : ils sont recalculés à chaque ouverture de la carte. Tes destinations, parcours suivis et réglages sont conservés.'))return;
@@ -1664,7 +1559,7 @@ function fmtDur(s){const m=Math.round(s/60);return m<60?m+' min':Math.floor(m/60
 function legCancelled(l){ if(!l||l.mode==='WALK') return false; if(l.cancelled||l.canceled||l.tripCancelled) return true;
   const st=[l.from,...(l.intermediateStops||[]),l.to].filter(Boolean); if(st.length>1&&st.every(x=>x.cancelled||(x.pickupType==='NOT_ALLOWED'&&x.dropoffType==='NOT_ALLOWED'))) return true;
   const tr=l.tripId&&typeof tripCache!=='undefined'&&tripCache[l.tripId]; return !!(tr?.stops?.length>1&&tr.stops.every(x=>x.cancelled)) }
-function firstTransit(it){return (it&&it.legs||[]).find(l=>l.mode!=='WALK'&&l.mode!=='BIKE'&&l.mode!=='CAR')}
+function firstTransit(it){return it.legs.find(l=>l.mode!=='WALK'&&l.mode!=='BIKE'&&l.mode!=='CAR')}
 function delayOf(l){if(!l||!l.scheduledStartTime)return 0;return Math.round((new Date(l.startTime)-new Date(l.scheduledStartTime))/60000)}
  
 const trackChanged=pl=>!!(pl&&pl.track&&pl.scheduledTrack&&String(pl.track)!==String(pl.scheduledTrack));
@@ -1718,7 +1613,7 @@ function bindJourneys(box,list,tracked){
  
 let jpIt=null, jpKey=null, jpTracked=false, jpTimer=null;
 let jpFromSuivis=false;
-function openJourneyPage(it,tracked){ window.bdCrumb&&bdCrumb('ouverture d’un parcours');
+function openJourneyPage(it,tracked){
   jpFromSuivis=!!$('#v-suivis')?.classList.contains('active');    
   if(!it) return; if(jkey(it)!==jpKey) jpOpenLegs=new Set(); jpIt=it; jpKey=jkey(it); jpTracked=!!tracked;
   let pg=$('#jrPage');
@@ -1991,7 +1886,7 @@ const nearMem=new Map(); let nearCCs=null;
 async function nearAddr(p){ // adresse de ma position : lue dans le moteur « Adresses & lieux » (rues triées par latitude)
   if(!p||!Number.isFinite(+p.lat)) return null;
   const L0=Math.round(p.lat*1e5), kx=Math.cos(p.lat*Math.PI/180); let best=null;
-  for(const [cc,E] of await geoEngines([p])){ let a=0,b=E.n; while(a<b){ const m=(a+b)>>1; if(E.LA[m]<L0-3000) a=m+1; else b=m }
+  for(const [cc,E] of await geoEngines()){ let a=0,b=E.n; while(a<b){ const m=(a+b)>>1; if(E.LA[m]<L0-3000) a=m+1; else b=m }
     for(let i=a;i<E.n&&E.LA[i]<=L0+3000;i++){ if(E.T[i]!==0) continue; const hs=E.H[i]||[];
       if(Math.abs(E.LO[i]/1e5-p.lon)*kx>0.03) continue;
       for(const [num,da,db] of hs.length?hs:[['',0,0]]){ const la=(E.LA[i]+da)/1e5, lo=(E.LO[i]+db)/1e5, d=(la-p.lat)**2+((lo-p.lon)*kx)**2;
@@ -2498,7 +2393,7 @@ function renderWalkCardInstant(it,preciseKm){
   $('#walkInfo').innerHTML=distance+`<div class="walk-dep">${timing}</div>`;
 }
 
-async function openMap(it,walkLeg){ window.bdCrumb&&bdCrumb('ouverture de la carte');
+async function openMap(it,walkLeg){
  stopNav();mapStepSel=null;
   delayTarget=0; delayShown=null; vehShown=null; vehLegKey=''; if(nextStopMk){nextStopMk.remove();nextStopMk=null} apprMks.forEach(m=>m.remove()); apprMks.clear(); followVeh=false; $('#btnFollow')?.classList.remove('on');
   mapWalk=Number.isInteger(walkLeg)?walkLeg:null;
@@ -2787,7 +2682,7 @@ function stopTrackKey(st,leg){ if(!st||!leg||leg.mode==='WALK'||leg.mode==='BIKE
 function rememberStopTrack(st,leg,v,pos){ const k=stopTrackKey(st,leg); if(!k||!v)return; const old=stopTrackMem[k], hasPos=pos&&Number.isFinite(+pos.lat)&&Number.isFinite(+pos.lon);
   if(old?.v===v&&(!hasPos||Number.isFinite(old.lat)))return;
   stopTrackMem[k]=hasPos?{v,t:Date.now(),lat:+pos.lat,lon:+pos.lon}:{v,t:Date.now(),...(old?.v===v&&Number.isFinite(old.lat)?{lat:old.lat,lon:old.lon}:{})};
-  try{ const ks=Object.keys(stopTrackMem); if(ks.length>400) ks.sort((a,b)=>(stopTrackMem[a].t||0)-(stopTrackMem[b].t||0)).slice(0,100).forEach(x=>delete stopTrackMem[x]); clearTimeout(rememberStopTrack._t); rememberStopTrack._t=setTimeout(()=>{ try{ localStorage.setItem(STOP_TRACK_LS,JSON.stringify(stopTrackMem)) }catch{} },2000) }catch{} } // écriture groupée (avant : à chaque quai appris)
+  try{ const ks=Object.keys(stopTrackMem); if(ks.length>400) ks.sort((a,b)=>(stopTrackMem[a].t||0)-(stopTrackMem[b].t||0)).slice(0,100).forEach(x=>delete stopTrackMem[x]); localStorage.setItem(STOP_TRACK_LS,JSON.stringify(stopTrackMem)) }catch{} }
 function learnItineraryTracks(it){ (it?.legs||[]).forEach(l=>{ if(l.mode==='WALK'||l.mode==='BIKE'||l.mode==='CAR')return;
   [l.from,...(l.intermediateStops||[]),l.to].forEach(st=>{ if(!st)return; const v=platformValue({track:st.scheduledTrack})||platformValue(st); if(v)rememberStopTrack(st,l,v) }) }) }
 function platformValue(st){for(const v of [st?.track,st?.platformCode,st?.platform,st?.scheduledTrack])if((typeof v==='string'||typeof v==='number')&&String(v).trim())return String(v).replace(/^(quai|voie)\s*/i,'').trim();return '';}
@@ -3490,30 +3385,27 @@ async function osmWalkArea(me,stop,strict=false){
 // Chemins à pied : section « walk » du moteur adresses & lieux (geo/<pays>/o/<n°>.bin, déjà téléchargé pour la recherche)
 const WCLS=[{highway:'footway'},{railway:'platform'},{highway:'steps'},{highway:'steps',conveying:'yes'},{highway:'cycleway',foot:'yes'},{highway:'cycleway'},{highway:'living_street'},{highway:'residential',sidewalk:'both'},{highway:'residential'},{highway:'primary',sidewalk:'both'},{highway:'primary'}];
 const walkEngMem=new Map(); let walkCCs=null;
-function walkEngine(cc,rk){ const wk=cc+'/'+(rk||''); if(walkEngMem.has(wk)) return walkEngMem.get(wk);
-  const p=(async()=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); const e0=m?.engine, e=rk?e0?.reg?.[rk]:e0; if(!e?.off?.walk) return null;
-    window.bdCrumb&&bdCrumb('décodage des chemins à pied'); let u=await geoBin(cc,e.h); if(!u) return null;
+function walkEngine(cc){ if(walkEngMem.has(cc)) return walkEngMem.get(cc);
+  const p=(async()=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); const e=m?.engine; if(!e?.off?.walk) return null;
+    const r=await r2fetch(`geo/${cc}/o/${e.h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
+    if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
     u=u.subarray(e.off.walk[0],e.off.walk[0]+e.off.walk[1]); let q=0;
     const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
-    const n=get(), U=get(), cls=u.slice(q,q+n); q+=n; /* U : unité des coordonnées (×1e-5°) */ const S=new Int32Array(n+1); for(let i=0;i<n;i++) S[i+1]=S[i]+get()+2;
+    const n=get(), U=get(), cls=u.slice(q,q+n); q+=n; // U : unité des coordonnées (×1e-5°) const S=new Int32Array(n+1); for(let i=0;i<n;i++) S[i+1]=S[i]+get()+2;
     const C=new Int32Array(S[n]*2); let fa=0,fb=0;
     for(let i=0;i<n;i++){ let a=fa+gz(), b=fb+gz(); fa=a; fb=b; C[2*S[i]]=a*U; C[2*S[i]+1]=b*U; for(let k=S[i]+1;k<S[i+1];k++){ a+=gz(); b+=gz(); C[2*k]=a*U; C[2*k+1]=b*U } }
     const ne=get(), EV=new Int32Array(ne*2); { let a=0,b=0; for(let i=0;i<ne;i++){ a+=gz(); b+=gz(); EV[2*i]=a*U; EV[2*i+1]=b*U } }
-    const g0=new Map(); // zones de 0,02° → tronçons qui y passent (clé numérique)
-    for(let i=0;i<n;i++){ let last=-1; for(let k=S[i];k<S[i+1];k++){ const key=Math.floor(C[2*k]/2000)*100000+Math.floor(C[2*k+1]/2000); if(key===last) continue; last=key; const a=g0.get(key); if(a){ if(a[a.length-1]!==i) a.push(i) } else g0.set(key,[i]) } }
-    const grid={ get:(k)=>{ const [a,b]=String(k).split('_'); return g0.get(+a*100000+(+b)) } };
+    const grid=new Map(); // zones de 0,02° → tronçons qui y passent
+    for(let i=0;i<n;i++){ let last=''; for(let k=S[i];k<S[i+1];k++){ const key=Math.floor(C[2*k]/2000)+'_'+Math.floor(C[2*k+1]/2000); if(key===last) continue; last=key; const a=grid.get(key); if(a){ if(a[a.length-1]!==i) a.push(i) } else grid.set(key,[i]) } }
     return {cls,S,C,EV,grid} })().catch(()=>null);
-  walkEngMem.set(wk,p); if(walkEngMem.size>3) walkEngMem.delete(walkEngMem.keys().next().value); return p }
+  walkEngMem.set(cc,p); return p }
 async function walkTilesArea(b){
   try{ if(!walkCCs){ const ix=(await r2json('geo/index.json').catch(()=>null))||{countries:{}}; walkCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.walk).map(([c])=>c) }
     if(!walkCCs.length) return null;
     const keys=[]; for(let la=Math.floor(b[0]*50);la<=Math.floor(b[2]*50);la++) for(let lo=Math.floor(b[1]*50);lo<=Math.floor(b[3]*50);lo++) keys.push(la+'_'+lo);
     if(keys.length>16) return null;
     const els=[];
-    const rks=new Set(); for(const a of [b[0],b[2]]) for(const c of [b[1],b[3]]) rks.add(Math.floor(a*2)+'_'+Math.floor(c*2));
-    const WS=[]; for(const cc of walkCCs){ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); if(m?.engine?.reg){ for(const k of rks) if(m.engine.reg[k]) WS.push([cc,k]) } else WS.push([cc,'']) }
-    const seenW=new Set();
-    for(const [cc,rk] of WS){ const W=await walkEngine(cc,rk); if(!W) continue; const seen=new Set();
+    for(const cc of walkCCs){ const W=await walkEngine(cc); if(!W) continue; const seen=new Set();
       for(const k of keys) for(const i of W.grid.get(k)||[]){ if(seen.has(i)) continue; seen.add(i); const g=[];
         for(let j=W.S[i];j<W.S[i+1];j++) g.push({lat:W.C[2*j]/1e5,lon:W.C[2*j+1]/1e5}); els.push({tags:WCLS[W.cls[i]]||WCLS[0],geometry:g}) }
       for(let e=0;e<W.EV.length/2;e++){ const la=W.EV[2*e]/1e5, lo=W.EV[2*e+1]/1e5; if(la<b[0]||la>b[2]||lo<b[1]||lo>b[3]) continue; els.push({tags:{highway:'elevator'},geometry:[{lon:lo,lat:la}],point:true}) } }
@@ -3522,7 +3414,7 @@ function heapPush(h,x){ h.push(x); let i=h.length-1; while(i){ const j=(i-1)>>1;
 function heapPop(h){ const top=h[0], last=h.pop(); if(h.length){ h[0]=last; let i=0; for(;;){ const l=2*i+1, r=l+1; let m=i; if(l<h.length&&h[l][0]<h[m][0]) m=l; if(r<h.length&&h[r][0]<h[m][0]) m=r; if(m===i) break; [h[i],h[m]]=[h[m],h[i]]; i=m } } return top }
 /* Marche : uniquement des trottoirs, chemins piétons, passages piétons et escaliers.
    Une route sans trottoir n'est utilisée qu'en dernier recours, si aucun chemin piéton ne relie les deux points. */
-function osmWalkGraph(els,me,stop,strict){ window.bdCrumb&&bdCrumb('graphe piéton : '+(els?.length||0)+' tronçons');
+function osmWalkGraph(els,me,stop,strict){
   const W=t=>{ const h=t.highway, sw=/both|left|right|yes|separate/.test(t.sidewalk||t['sidewalk:both']||t['sidewalk:left']||t['sidewalk:right']||'');
     if(t.conveying&&t.conveying!=='no') return 1; // escalator / tapis roulant
     if(h==='steps') return 1.3;
@@ -3578,7 +3470,7 @@ const walkPrefetched=new Set();
 function prefetchWalkAreas(list,all){ (all?list:(list||[]).slice(0,4)).forEach(it=>(it.legs||[]).forEach((l,idx)=>{
   if(l.mode!=='WALK'||!l.from||!l.to||!Number.isFinite(+l.from.lat)||!Number.isFinite(+l.to.lat))return;
   const {fromP,toP}=walkLegEnds(it,idx), me=[+fromP.lon,+fromP.lat], k=walkKey(me,toP); if(walkPrefetched.has(k))return; walkPrefetched.add(k);
-  walkRouteOSM(me,toP).then(r=>{ if(!r) walkPrefetched.delete(k) }).catch(()=>walkPrefetched.delete(k)) })) }
+  walkRouteOSM(me,toP).catch(()=>{}) })) }
 // Ascenseurs, escaliers, escalators et rampes sur le chemin à pied (d'après les zones « Chemins à pied »)
 const walkFeatMem=new Map();
 function walkKind(t){ t=t||{}; if(t.highway==='elevator') return 'elev'; if(t.conveying&&t.conveying!=='no') return 'escal';
@@ -3604,12 +3496,7 @@ function walkFeatures(els,path){
       if(a0!=null&&a1!=null&&a0!==a1&&a1<a0) t={...t,incline:t.incline==='up'?'down':'up'} }
     out.push({p:q,kind,t}) }
   return out.slice(0,20) }
-// un seul calcul à la fois par trajet à pied (la position GPS change souvent : avant, chaque mise à jour relançait un calcul complet)
-const walkInFlight=new Map(); let walkLast=null;
-function walkRouteOSM(me,stop){ const k=walkKey(me,stop); if(walkInFlight.has(k)) return walkInFlight.get(k);
-  if(walkInFlight.size>=2) return Promise.resolve(null); // déjà 2 calculs en cours : ligne directe en attendant
-  const p=walkRouteOSM0(me,stop).catch(()=>null).finally(()=>walkInFlight.delete(k)); walkInFlight.set(k,p); walkLast=p; return p }
-async function walkRouteOSM0(me,stop){ window.bdCrumb&&bdCrumb('calcul du chemin à pied');
+async function walkRouteOSM(me,stop){
   const crow=kmDist(me,[stop.lon,stop.lat]); if(crow>2.5||crow<0.05) return null; // moins de 50 m : ligne directe (évite les crochets inutiles)
   const k=walkKey(me,stop); if(osmWalkCache.has(k)) return osmWalkCache.get(k);
   const pg=walkPersistGet(k); if(pg){ osmWalkCache.set(k,pg); return pg }

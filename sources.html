@@ -82,9 +82,9 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <option value="@closed">Utilisable dans une app non libre</option>
       <option value="CC-BY-4.0">CC BY 4.0</option>
     </select>
+    <button class="pri" id="load">Charger</button>
   </div>
-<div class="row" style="gap:8px;flex-wrap:wrap"><select class="fFmt" data-cat="1" title="Type de source"><option value="all">Toutes les sources</option><option value="gtfs">GTFS (horaires)</option><option value="gtfsrt">GTFS‑RT</option><option value="siri">SIRI</option><option value="rt">Temps réel (GTFS‑RT + SIRI)</option></select><select class="fNet" data-cat="1" title="Réseau"><option value="all">Train et bus</option><option value="train">Train uniquement</option><option value="bus">Bus uniquement</option></select><select class="fOff" data-cat="1" title="Origine"><option value="all">Toutes les origines</option><option value="off">Sources officielles</option><option value="non">Non officielles</option></select></div>
-<div class="row"><button class="pri" id="load" style="width:100%">Charger et appliquer les filtres</button></div>
+<div class="row" style="gap:8px;flex-wrap:wrap"><select class="fFmt" title="Type de source"><option value="all">Toutes les sources</option><option value="gtfs">GTFS (horaires)</option><option value="gtfsrt">GTFS‑RT</option><option value="siri">SIRI</option><option value="rt">Temps réel (GTFS‑RT + SIRI)</option></select><select class="fNet" title="Réseau"><option value="all">Train et bus</option><option value="train">Train uniquement</option><option value="bus">Bus uniquement</option></select><select class="fOff" title="Origine"><option value="all">Toutes les origines</option><option value="off">Sources officielles</option><option value="non">Non officielles</option></select></div>
   <div class="row">
     <input id="country" list="countries" placeholder="Pays (ex. Suisse, FR)" style="flex:1;min-width:120px">
     <datalist id="countries"></datalist>
@@ -782,8 +782,8 @@ function latestOnly(list){
   latestOnly.hidden=hidden; return out;
 }
 function visible(){
-  const q=nrm($('q').value), m=LS('lic')||'all', srcCat=SRC_CAT[LS('src')||'all'], cc=countryCodes(), want=[...document.querySelectorAll('#modes input:checked')].map(i=>i.value);
-  const list=feeds.filter(f=>(!srcCat||f.cat===srcCat)&&fmtOk(f)&&netOk(f)&&offOk(f)&&(!f.modes.length||f.modes.some(x=>want.includes(x)))&&(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):m.startsWith('t:')?ltype(f.license)===m.slice(2):(f.license||'?')===m))
+  const q=nrm($('q').value), m=$('lic').value, cc=countryCodes(), want=[...document.querySelectorAll('#modes input:checked')].map(i=>i.value);
+  const list=feeds.filter(f=>fmtOk(f)&&netOk(f)&&offOk(f)&&(!f.modes.length||f.modes.some(x=>want.includes(x)))&&(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):m.startsWith('t:')?ltype(f.license)===m.slice(2):(f.license||'?')===m))
     &&(!cc||cc.includes(f.country))&&(!q||nrm(f.name+' '+f.network+' '+f.city+' '+f.url).includes(q))
     &&($('showInst').checked||!isInst(f)));
   const out=$('showOld').checked?list:latestOnly(list);
@@ -858,14 +858,8 @@ function renderLic(){
 const saveSel=()=>SS('sel2',JSON.stringify([...sel]));
 const count=()=>{const ni=feeds.filter(isInst).length;$('count').textContent=sel.size+' sélectionnée(s) · '+feeds.length+' chargées';$('instCount').textContent=ni?'('+ni+' déjà installée(s)'+($('showInst').checked?')':', masquées)'):''};
 
-var SRC_CAT={curated:'Sélection vérifiée',ch:'opendata.swiss',fr:'transport.data.gouv.fr',nap:'Flux nationaux',transitous:'Transitous',mdb:'Mobility Database',transitland:'Transitland',eu:'data.europa.eu',community:'Communautaire',gtfszone:'gtfs.zone'};
 $('load').onclick=async()=>{
-  // les 5 filtres (catalogue, licence, type, réseau, origine) ne s'appliquent qu'ici
-  SS('src',$('src').value); SS('lic',$('lic').value);
-  document.querySelectorAll('select[data-cat]').forEach(el=>{ const k=el.classList.contains('fFmt')?'fFmt':el.classList.contains('fNet')?'fNet':'fOff'; SS(k,el.value); document.querySelectorAll('.'+k).forEach(x=>x.value=el.value) });
-  try{renderInst()}catch(e){}
-  const want=SRC_CAT[$('src').value]; if(want&&feeds.some(f=>f.cat===want)){ log('Filtres appliqués.'); render(); return }
-  $('log').textContent='';log('Chargement…');
+  SS('src',$('src').value);$('log').textContent='';log('Chargement…');
   try{
     const fn={eu:loadEuropa,curated:loadCurated,community:loadCommunity,all:loadAll,fr:loadFrance,nap:loadNap,ch:loadSwiss,transitous:loadTransitous,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
     const raw=await fn(), got=raw.map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url,f.id].join(' '))&&!/gbfs/i.test(f.id+f.url));
@@ -880,7 +874,7 @@ $('load').onclick=async()=>{
 };
 let tmr;['q','country'].forEach(k=>$(k).oninput=()=>{clearTimeout(tmr);tmr=setTimeout(()=>render(),200)});
 $('lic').value=LS('lic')||'all';
-
+$('lic').onchange=()=>{SS('lic',$('lic').value);render()};
 document.querySelectorAll('#modes input').forEach(i=>i.onchange=()=>render());
 
 // ---------- Téléchargement et synchronisation ----------
@@ -1048,34 +1042,22 @@ function renderGeoCC(){
   $('geoCC').querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{ if(!confirm('Retirer '+GEO_CC[b.dataset.rm]+' de la base d’adresses ?'))return; geoSel.delete(b.dataset.rm); fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}).catch(()=>{}).finally(()=>geoGo([])) });
 }
 async function saveGeoCfg(){ try{ return await fetch(LS('wurl')+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({countries:[...geoSel],types:geoTypes})}) }catch(e){ return {ok:false,status:e.message} } }
-let geoBusy=false;
 async function geoGo(only){
   const w=LS('wurl'), cc=[...geoSel];
-  // validation avant lancement
-  if(geoBusy){ log('⏳ Une demande est déjà en cours d’envoi.'); return }
-  const st=geoData?.status, alive=st&&st.running&&Date.now()-Date.parse(st.beat||0)<15*60e3;
-  if(alive){ alert('Une préparation est déjà en cours'+(st.current?' ('+(GEO_CC[st.current]||st.current)+')':'')+'.\nAttends qu’elle se termine ou arrête-la avant d’en relancer une.'); return }
-  if(geoLaunch&&Date.now()-geoLaunch<10*60e3){ alert('Une préparation vient d’être lancée il y a '+Math.round((Date.now()-geoLaunch)/60e3)+' min.\nGitHub Actions met environ une minute à démarrer : attends avant de relancer.'); return }
-  const names=(only&&only.length?only:cc).map(c=>GEO_CC[c]||c);
-  if(only&&!only.length){ if(!confirm('Retirer les pays décochés ?'))return }
-  else if(!confirm('Préparer '+(names.length>3?names.length+' pays':names.join(', '))+' ?\n\nLa préparation tourne sur GitHub Actions (jusqu’à 30–90 min pour un grand pays) et réécrit les fichiers sur R2.'))return;
-  geoBusy=true; document.querySelectorAll('#geoRun,[data-run]').forEach(b=>b.disabled=true);
   try{
     let r=await saveGeoCfg();
     if(!r.ok){ log('Erreur '+r.status+' (jeton ?)'); return }
     r=await fetch(w+'/geo/run',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify(only?{only}:{})}); const j=await r.json().catch(()=>({}));
     if(r.ok){ geoLaunch=Date.now(); }
-    if(r.status===409){ alert('⛔ '+(j.error||'préparation déjà en cours')); }
     log(r.ok?'🏠 '+(only&&only.length?'Préparation de '+only.map(c=>GEO_CC[c]).join(', '):only?'Retrait':'Préparation de tous les pays cochés')+' lancée sur GitHub Actions (démarre dans une minute environ).':'Erreur : '+(j.error||r.status));
     setTimeout(loadGeo,5000);
   }catch(e){ log('Erreur : '+e.message) }
-  finally{ geoBusy=false; document.querySelectorAll('#geoRun,[data-run]').forEach(b=>b.disabled=false) }
 }
 $('geoQ').oninput=()=>geoData&&renderGeoCC();
 $('geoFeeds').onclick=()=>{ geoSel=new Set(geoData?.feedCountries||[]); renderGeoCC() };
 $('geoNone').onclick=()=>{ geoSel=new Set(); renderGeoCC() };
 $('geoRun').onclick=()=>geoGo(null);
-$('geoStop').onclick=async()=>{ geoLaunch=0; try{ const r=await fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}); log(r.ok?'⏹ Arrêt demandé : l’importation en cours s’interrompt dans les secondes qui suivent.':'Erreur '+r.status); setTimeout(loadGeo,6000) }catch(e){ log('Erreur : '+e.message) } };
+$('geoStop').onclick=async()=>{ try{ const r=await fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}); log(r.ok?'⏹ Arrêt demandé : l’importation en cours s’interrompt dans les secondes qui suivent.':'Erreur '+r.status); setTimeout(loadGeo,6000) }catch(e){ log('Erreur : '+e.message) } };
 const fmtSize=b=>b==null?'':b>1e6?(b/1e6).toFixed(1).replace('.',',')+' Mo':Math.round(b/1e3)+' Ko';
 const fmtDate=d=>d?new Date(d).toLocaleString('fr-CH',{dateStyle:'short',timeStyle:'short'}):'jamais';
 async function loadStorage(){
@@ -1176,59 +1158,11 @@ function rtInfo(f){
 }
 let ENGB={}; // taille du moteur rapide par source (octets, compressé)
 async function loadEngSizes(){ try{ const j=await (await fetch(LS('wurl')+'/engines',{cache:'no-store'})).json(); ENGB={}; for(const e of j.engines||[]) if(e.kind==='gtfs') ENGB[e.id]=e.b||0; renderInst() }catch{} }
-const esc0=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-
-// Autre année de la même source (ex. Horaire suisse 2026 → 2027) et nouvelle version d'un fichier daté : adresses testées par le Worker
-const PROBE=new Map(); // résultat gardé pendant la visite (pas de nouveau test à chaque affichage)
-function probe(key,body){ if(PROBE.has(key)) return PROBE.get(key); const w=LS('wurl'),t=LS('wtok');
-  const p=(w&&t?fetch(w+'/probe',{method:'POST',headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify(body)}).then(r=>r.ok?r.json():null):Promise.resolve(null)).catch(()=>null);
-  PROBE.set(key,p); return p }
-async function addFeed(nf,b,label){ const w=LS('wurl'),t=LS('wtok'); if(!w||!t){alert('Configure l’URL du Worker et le jeton dans les réglages.');return}
-  b.disabled=true;const old=b.textContent;b.textContent='⏳ '+label;
-  try{ const r=await fetch(w+'/feeds',{method:'POST',headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify([nf])}); const j=await r.json().catch(()=>({}));
-    if(r.ok){b.textContent='✅ '+label;PROBE.clear();loadInst()} else {b.disabled=false;b.textContent=old;alert('Erreur '+r.status+' : '+(j.error||''))} }
-  catch(e){b.disabled=false;b.textContent=old;alert(e.message)} }
-const DATE_RX=/(20\d\d)([-_]?)(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])/;
-function yearBox(f,d){
-  const U=f.url||f.source; if(f.kind!=='static'||!U||/^r2:/.test(U))return;
-  const row=document.createElement('div');row.className='row';row.style.cssText='gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center';
-  d.querySelector('.acts').before(row);
-  const sw=(t,a,b)=>String(t||'').split(String(a)).join(String(b)), {stat,queued,size,updated,rt,...base}=f;
-  const dm=DATE_RX.exec(U);
-  if(dm){ // fichier daté : version plus récente publiée au même endroit ?
-    row.innerHTML='<span class="meta">🔎 Recherche d’une version plus récente…</span>';
-    probe('d|'+U,{dated:U}).then(j=>{ row.innerHTML='';
-      const nv=j&&j.newer&&j.newer[0];
-      if(!nv){ row.innerHTML='<span class="meta">✔︎ Fichier daté du '+dm[4]+'.'+dm[3]+'.'+dm[1]+' : aucune version plus récente trouvée.</span>'; return }
-      const ds=String(nv.date), lbl=ds.slice(6)+'.'+ds.slice(4,6)+'.'+ds.slice(0,4);
-      row.innerHTML='<span class="meta">🆕 Nouvelle version du '+lbl+' :</span>';
-      const b=document.createElement('button');b.className='sm';b.textContent='Passer à cette version';
-      b.onclick=()=>{ if(!confirm('Remplacer le fichier de « '+f.name+' » par la version du '+lbl+' ?\n'+nv.url))return;
-        const odm=DATE_RX.exec(String(f.name||'')); addFeed({...base,url:nv.url,source:nv.url,name:odm?sw(f.name,odm[0],(nv.url.match(DATE_RX)||[odm[0]])[0]):f.name},b,lbl) };
-      row.appendChild(b) });
-    return; }
-  const m=/(?<!\d)(20[2-4]\d)(?!\d)/.exec(U); if(!m){row.remove();return}
-  const y=+m[1], Y=new Date().getFullYear(), has=u=>inst.some(x=>(x.url||x.source)===u);
-  const ys=[y-1,y+1].filter(z=>z>=Y-1&&z<=Y+2&&!has(sw(U,y,z)));
-  if(!ys.length){row.remove();return}
-  row.innerHTML='<span class="meta">📅 Test des horaires '+ys.join(' et ')+'…</span>';
-  probe('y|'+U,{urls:ys.map(z=>sw(U,y,z))}).then(j=>{ row.innerHTML='<span class="meta">📅 Autre année :</span>';
-    ys.forEach((z,i)=>{ const r=j&&j.results&&j.results[i];
-      if(!r||!r.ok){ const sp=document.createElement('span');sp.className='meta';sp.textContent=' '+z+(r?' : pas encore publié'+(r.status?' ('+r.status+')':''):' : test impossible');row.appendChild(sp);return }
-      const b=document.createElement('button');b.className='sm';b.textContent='➕ Installer '+z+' ✓';b.title='Adresse testée : fichier disponible';
-      b.onclick=()=>{ const nf={...base,url:sw(U,y,z),source:sw(f.source||U,y,z),name:String(f.name).includes(String(y))?sw(f.name,y,z):f.name+' '+z,id:String(f.id).includes(String(y))?sw(f.id,y,z):safeId(f.id+'-'+z)};
-        if(confirm('Installer « '+nf.name+' » ?\n'+nf.url)) addFeed(nf,b,z+' ajoutée') };
-      row.appendChild(b) }) });
-}
 function renderInst(){
   const q=nrm($('iq').value), groups={};
   inst.filter(f=>fmtOk(f)&&netOk(f)&&offOk(f)).filter(f=>!q||nrm(f.name+' '+f.source+' '+f.id+' '+(f.network||'')+' '+(f.city||'')+' '+(f.stat?.agencies||[]).join(' ')).includes(q)).forEach(f=>(groups[f.country||'?']||=[]).push(f));
   const keys=Object.keys(groups).sort((a,b)=>cname(a).localeCompare(cname(b),'fr')), L=$('iList');
   L.innerHTML=keys.length?'':'<p class="meta">Aucune source installée. Ajoute-en depuis l’onglet Catalogues.</p>';
-  { const hid=inst.filter(f=>!(fmtOk(f)&&netOk(f)&&offOk(f))); if(hid.length){ const p=document.createElement('p'); p.className='meta'; p.style.cssText='padding:8px 10px;border-radius:10px;background:rgba(255,159,10,.15)';
-    p.innerHTML='⚠️ '+hid.length+' source(s) installée(s) masquée(s) par les filtres (type, réseau ou origine) : '+hid.map(f=>esc0(f.name)+(f.kind==='rt'?' (GTFS‑RT)':'')).join(', ')+'. <button class="sm">Afficher tout</button>';
-    p.querySelector('button').onclick=()=>{ for(const k of ['fFmt','fNet','fOff']){ SS(k,'all'); document.querySelectorAll('.'+k).forEach(el=>el.value='all'); } renderInst(); if(typeof render==='function') render(); };
-    L.appendChild(p); } }
   for(const c of keys){
     const g=groups[c], gw=g.filter(f=>f.kind==='static'&&(f.queued||!f.stat)).length, ge=g.filter(f=>/^erreur/.test(f.stat?.status||'')).length;
     const det=document.createElement('details');det.open=iOpen.has(c)||(keys.length===1);
@@ -1255,7 +1189,6 @@ function renderInst(){
       const ks=keySite(f.source), needs=f.needsKey||f.hasKey||!!ks||/erreur 40[13]/.test(f.stat?.status||'');
       if(needs)d.querySelector('.acts').before(keyBox(f,ks));
       else{const b=document.createElement('button');b.className='sm';b.textContent='Ajouter une clé API';b.onclick=()=>{b.replaceWith(keyBox(f,ks))};d.querySelector('.acts').appendChild(b)}
-      yearBox(f,d);
       box.appendChild(d)})};
     if(det.open)fill();
     det.ontoggle=()=>{det.open?(iOpen.add(c),fill()):iOpen.delete(c)};
@@ -1418,7 +1351,7 @@ if(LS('tab')==='inst')showTab(true); else if(LS('tab')==='geo')showTab('geo'); e
 </script>
 <script>
 document.querySelectorAll('.fFmt,.fNet,.fOff').forEach(el=>{ const k=el.classList.contains('fFmt')?'fFmt':el.classList.contains('fNet')?'fNet':'fOff'; el.value=LS(k)||'all';
-  el.onchange=()=>{ if(el.dataset.cat) return; SS(k,el.value); document.querySelectorAll('.'+k).forEach(x=>x.value=el.value); try{render(true)}catch(e){} try{renderInst()}catch(e){} } });
+  el.onchange=()=>{ SS(k,el.value); document.querySelectorAll('.'+k).forEach(x=>x.value=el.value); try{render(true)}catch(e){} try{renderInst()}catch(e){} } });
 </script>
 </body>
 </html>

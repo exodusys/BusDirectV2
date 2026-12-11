@@ -120,12 +120,6 @@ async function packEngine(raw) {
     return new Promise((res, rej) => zlib7.brotliCompress(raw, { params: { [Z.BROTLI_PARAM_QUALITY]: 11, [Z.BROTLI_PARAM_LGWIN]: 24, [Z.BROTLI_PARAM_SIZE_HINT]: raw.length } }, (e, b) => (e ? rej(e) : res({ b: new Uint8Array(b.buffer, b.byteOffset, b.length), enc: 'br' })))); }
   return { b: await gzip7(raw), enc: 'gzip' };
 }
-// Fichiers d'index : Brotli niveau max sous Node (GitHub) ; gzip dans le Worker (Brotli n'y est pas disponible en compression)
-async function pack7(raw) {
-  if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); const Z = zlib7.constants, u = typeof raw === 'string' ? new TextEncoder().encode(raw) : raw;
-    return new Promise((res, rej) => zlib7.brotliCompress(u, { params: { [Z.BROTLI_PARAM_QUALITY]: 11, [Z.BROTLI_PARAM_LGWIN]: 24, [Z.BROTLI_PARAM_SIZE_HINT]: u.length } }, (e, b) => (e ? rej(e) : res({ b: new Uint8Array(b.buffer, b.byteOffset, b.length), enc: 'br' })))); }
-  return { b: await gzip7(raw), enc: 'gzip' };
-}
 async function gzip7(raw) { // sous Node : compression en parallèle sur tous les cœurs (sans bloquer les envois), niveau 9 (fichiers plus petits sur R2)
   if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); return new Promise((res, rej) => zlib7.gzip(raw, { level: 9, memLevel: 9 }, (e, b) => (e ? rej(e) : res(new Uint8Array(b.buffer, b.byteOffset, b.length))))); }
   return new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
@@ -288,11 +282,11 @@ async function buildIndexInner(B, f, progress) {
     // format 7 : fichiers compressés (gzip, décompressés par le navigateur) ; départs en binaire brut
     const raw = typeof body === 'string' ? new TextEncoder().encode(body) : body;
     const d = await sha7(raw);
-    const NODE7 = typeof process !== 'undefined' && !!process.versions?.node, h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join('') + (NODE7 ? 'b' : ''), key = `idx/${f.id}/o/${h}.json`;
+    const h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`;
     HX[kind][name] = h; used.add(key);
     if (have.has(key)) { skipped++; return; }
-    const pk7 = await pack7(raw), gz = pk7.b;
-    have.add(key); wb += gz.length; written++; await slot7(); try { await B.put(key, gz, { httpMetadata: { contentType: typeof body === 'string' ? 'application/json' : 'application/octet-stream', contentEncoding: pk7.enc, cacheControl: 'public, max-age=31536000, immutable' } }); } finally { free7(); }
+    const gz = await gzip7(raw);
+    have.add(key); wb += gz.length; written++; await slot7(); try { await B.put(key, gz, { httpMetadata: { contentType: typeof body === 'string' ? 'application/json' : 'application/octet-stream', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); } finally { free7(); }
   };
   const v = Date.now().toString(36), pre = `idx/${f.id}/${v}/`;
   const R = (ri) => routes[ri], H = (hi) => heads[hi];
@@ -393,10 +387,10 @@ async function buildIndexInner(B, f, progress) {
     const lastDay = Object.keys(months).sort().map((m) => Object.keys(months[m]).sort().map((d) => +(m + d))).flat().pop() || t0d;
     const toEnd = Math.max(1, Math.round((Date.UTC(+String(lastDay).slice(0, 4), +String(lastDay).slice(4, 6) - 1, +String(lastDay).slice(6)) - Date.UTC(+String(t0d).slice(0, 4), +String(t0d).slice(4, 6) - 1, +String(t0d).slice(6))) / 864e5));
     // validité du moteur (Sources → Installées) : 1, 3, 6 mois, ou 0 = tout le calendrier du GTFS
-    const RTD = +f.rtDays === 0 ? Math.min(14, toEnd + 1) : Math.max(1, Math.min(400, Math.min(+f.rtDays || 7, toEnd + 1))); // « 0 » : 14 jours d'avance (un fichier par jour)
+    const RTD = +f.rtDays === 0 ? Math.min(400, toEnd) : Math.max(1, Math.min(400, Math.min(+f.rtDays || 7, toEnd + 1)));
     // Fichier par bloc de P jours (Réglages : fréquence de téléchargement du moteur) : chaque course n'y est qu'une fois,
     // avec pour chaque jour la liste des courses qui roulent → le téléphone ne retélécharge qu'une fois par bloc.
-    const PB = Math.max(1, Math.min(402, +f.rtBlock || 1)); // un fichier moteur par jour (téléphone)
+    const PB = +f.rtDays === 0 ? RTD + 2 : Math.max(1, Math.min(402, +f.rtBlock || 1));
     const dayList = [];
     for (let dd = -1; dd <= RTD; dd++) {
       const ymd = addD(t0d, dd), bt = bitsOf(ymd), bp = bitsOf(addD(ymd, -1)); if (!bt && !bp) continue;

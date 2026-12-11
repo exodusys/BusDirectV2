@@ -128,7 +128,7 @@ const H = {
       const out = [], feeds = (await getConfig(env)).filter((f) => f.kind === 'static');
       await Promise.all(feeds.map(async (f) => { const o = await env.BUCKET.get(`idx/${f.id}/meta.json`).catch(() => null); if (!o) return; const m = await o.json().catch(() => null); if (!m || !m.rt) return;
         const days = Object.keys(m.rt).map(Number).sort(), last = m.rtHist && m.rtHist.at(-1);
-        const hs = [...new Set(Object.values(m.rt).flatMap((v) => (typeof v === 'string' ? [v] : Object.values(v || {}))))], b = (await Promise.all(hs.map((h) => env.BUCKET.head(`idx/${f.id}/o/${h}.json`).then((x) => x?.size || 0).catch(() => 0)))).reduce((a, x) => a + x, 0);
+        const hs = [...new Set(Object.values(m.rt))], b = (await Promise.all(hs.map((h) => env.BUCKET.head(`idx/${f.id}/o/${h}.json`).then((x) => x?.size || 0).catch(() => 0)))).reduce((a, x) => a + x, 0);
         out.push({ kind: 'gtfs', id: f.id, name: f.name || f.id, at: m.rtAt || m.built, how: last?.how, d0: days[0], d1: days.at(-1), b: b || last?.b, deploys: (m.rtHist || []).length || 1, hist: m.rtHist || [], prev: Object.keys(m.rtPrev || {}).length > 0 }); }));
       const ixo = await env.BUCKET.get('geo/index.json').catch(() => null), ix = ixo ? await gunzipJson(ixo).catch(() => ({})) : {};
       await Promise.all(Object.keys(ix.countries || {}).map(async (cc) => { const o = await env.BUCKET.get(`geo/${cc}/manifest.json`).catch(() => null); if (!o) return; const m = await gunzipJson(o).catch(() => null); if (!m || !m.engine) return;
@@ -155,16 +155,8 @@ const H = {
     if (p === '/geo/run' && req.method === 'POST') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       if (!env.GH_TOKEN || !env.GH_REPO) return json({ error: 'secret GH_TOKEN ou variable GH_REPO manquant' }, 400);
-      const body = await req.json().catch(() => ({}));
-      // validation : pas de 2e lancement tant qu'une préparation tourne ou vient d'être demandée (GitHub démarre en ~1 min)
-      { const st = JSON.parse((await env.CFG.get('geo_status')) || 'null'), ln = JSON.parse((await env.CFG.get('geo_launch')) || 'null'), now = Date.now();
-        const alive = st && st.running && now - Date.parse(st.beat || 0) < 15 * 60e3;
-        const pending = ln && now - ln.at < 10 * 60e3 && !(st && Date.parse(st.beat || 0) > ln.at);
-        if ((alive || pending) && !body.force) {
-          const who = alive ? (st.current || (st.list || []).join(', ') || 'un pays') : ((ln.only || []).join(', ') || 'tous les pays cochés');
-          return json({ error: `préparation déjà ${alive ? 'en cours' : 'demandée'} (${who}) : attends qu’elle se termine ou arrête-la`, busy: true }, 409); } }
-      await env.CFG.put('geo_launch', JSON.stringify({ at: Date.now(), only: Array.isArray(body.only) ? body.only.map((x) => String(x).toUpperCase()) : null }));
       await env.CFG.put('geo_stop', 'false');
+      const body = await req.json().catch(() => ({}));
       await env.CFG.put('geo_job', JSON.stringify(Array.isArray(body.only) ? { only: body.only.map((x) => String(x).toUpperCase()) } : {}));
       const r = await fetch(`https://api.github.com/repos/${env.GH_REPO}/dispatches`, { method: 'POST',
         headers: { Authorization: 'Bearer ' + env.GH_TOKEN, Accept: 'application/vnd.github+json', 'User-Agent': 'BusDirect', 'Content-Type': 'application/json' },
@@ -173,7 +165,7 @@ const H = {
     }
     if (p === '/geo/stop' && req.method === 'POST') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
-      await env.CFG.put('geo_stop', 'true'); await env.CFG.delete('geo_launch').catch(() => {}); return json({ ok: true });
+      await env.CFG.put('geo_stop', 'true'); return json({ ok: true });
     }
     // Configuration publique des sources (sans clés API)
     if (p === '/pubcfg') {
@@ -449,33 +441,6 @@ const H = {
       await env.CFG.put('feeds', JSON.stringify(feeds));
       return json({ ok: true, count: feeds.length });
     }
-    // Test d'une adresse (autre année d'un horaire) et recherche d'une version plus récente d'un fichier daté
-    if (p === '/probe' && req.method === 'POST') {
-      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
-      const b = await req.json().catch(() => ({}));
-      const test = async (u) => { try { const r = await fetch(u, { headers: { Range: 'bytes=0-3', 'User-Agent': 'BusDirect/1.0' }, redirect: 'follow' });
-          const ok = r.ok || r.status === 206; let zip = false; if (ok) { const x = new Uint8Array(await r.arrayBuffer()).slice(0, 4); zip = x[0] === 0x50 && x[1] === 0x4b; } else r.body?.cancel?.();
-          return { url: u, ok: ok && (zip || /zip|octet/.test(r.headers.get('content-type') || '')), status: r.status, zip, finalUrl: r.url }; } catch (e) { return { url: u, ok: false, error: e.message }; } };
-      if (Array.isArray(b.urls)) return json({ results: await Promise.all(b.urls.slice(0, 6).map(test)) });
-      // b.dated : adresse avec une date (2026-12-08, 20261208, 2026_12_08) → liens plus récents trouvés dans la page du dossier/jeu de données
-      if (b.dated) {
-        const u = String(b.dated), DRX = /(20\d\d)([-_]?)(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])/;
-        const m = DRX.exec(u); if (!m) return json({ error: 'pas de date dans l’adresse' }, 400);
-        const cur = +(m[1] + m[3] + m[4]), file = u.split('?')[0].split('/').pop(), [pre, post] = [file.slice(0, file.indexOf(m[0]) >= 0 ? file.indexOf(m[0]) : 0), file.includes(m[0]) ? file.slice(file.indexOf(m[0]) + m[0].length) : ''];
-        const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const pages = [...new Set([u.slice(0, u.lastIndexOf('/') + 1), ...(b.pages || [])].filter((x) => /^https?:\/\//.test(x)))].slice(0, 4);
-        const found = new Map();
-        for (const pg of pages) { try { const r = await fetch(pg, { headers: { 'User-Agent': 'BusDirect/1.0', Accept: 'text/html,*/*' }, redirect: 'follow' }); if (!r.ok) continue;
-          const html = (await r.text()).slice(0, 3e6);
-          const rx = file.includes(m[0]) ? new RegExp(esc(pre) + '(20\\d\\d)([-_]?)(\\d\\d)\\2(\\d\\d)' + esc(post).replace(/\d/g, '\\d'), 'g') : new RegExp('[^"\'\\s<>]*(20\\d\\d)([-_]?)(\\d\\d)\\2(\\d\\d)[^"\'\\s<>]*\\.zip', 'g');
-          for (const hm of html.matchAll(/href\s*=\s*["']([^"']+)["']/gi)) { const h = hm[1].replace(/&amp;/g, '&'); rx.lastIndex = 0; const mm = rx.exec(h.split('/').pop() || h); if (!mm) continue;
-            const d = +(mm[1] + mm[3] + mm[4]); if (d <= cur) continue; let abs; try { abs = new URL(h, r.url || pg).href; } catch { continue; } if (!found.has(abs)) found.set(abs, d); } } catch {} }
-        const list = [...found].sort((a, c) => c[1] - a[1]).slice(0, 3);
-        const tested = await Promise.all(list.map(async ([url, d]) => ({ ...(await test(url)), date: d })));
-        return json({ current: cur, newer: tested.filter((x) => x.ok) });
-      }
-      return json({ error: 'urls ou dated attendu' }, 400);
-    }
     // Ajout / mise à jour de sources sans effacer les autres
     if (p === '/feeds' && req.method === 'POST') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
@@ -586,7 +551,6 @@ async function publishPub(env) {
 // geo/index.json est compressé (gzip) : décompression ici si besoin
 async function gunzipJson(o) { let u = new Uint8Array(await o.arrayBuffer());
   if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
-  else if (u[0] !== 0x7b && u[0] !== 0x5b) u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('brotli'))).arrayBuffer()); // Brotli
   return JSON.parse(new TextDecoder().decode(u)); }
 export default {
   async fetch(req, env, ctx) {
