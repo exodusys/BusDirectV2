@@ -468,7 +468,7 @@ async function buildIndexInner(B, f, progress) {
       const raw = new Uint8Array(all.buffer), d = await sha7(raw), h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`; used.add(key);
       if (!have.has(key)) { const pk = await packEngine(raw), gz = pk.b; RTB[h] = gz.length; have.add(key); wb += gz.length; written++; await B.put(key, gz, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: pk.enc, cacheControl: 'public, max-age=31536000, immutable' } }); }
             return h; };
-      if (true) { const h = await encodeSub(allPats, ''); // un seul moteur par source (pays) : plus de découpage en régions de 0,5° for (const [y] of blk) RT[y] = h; }
+      if (true) { /* un seul moteur par source (pays) : plus de découpage en régions de 0,5° */ const h = await encodeSub(allPats, ''); for (const [y] of blk) RT[y] = h; }
       else { const zm = {}; for (const [z, ps] of [...zones].sort()) zm[z] = await encodeSub(ps, z); for (const [y] of blk) RT[y] = zm; }
     }
   }
