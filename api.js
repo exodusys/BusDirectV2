@@ -818,11 +818,28 @@ function rtDecode(u) {
     if (X && X.v === 2) { // format compact : on reconstruit les lignes habituelles
       const S = X.s, G = S.g || 10, s = new Array(S.id.length);
       for (let i = 0; i < s.length; i++) { const la = S.la[i], lo = S.lo[i]; s[i] = [S.id[i], S.names[S.n[i]], la, lo, S.p[i], S.kx[i] || (Math.floor(la * G) + '_' + Math.floor(lo * G))]; }
-      const T = X.t, t = new Array(T.s.length); let prev = '';
-      for (let i = 0; i < t.length; i++) { const id = prev.slice(0, T.p[i]) + T.s[i]; t[i] = [id, T.r[i], T.h[i], T.sh[i]]; prev = id; }
-      X = { s, r: X.r, h: X.h, t, c: X.c }; } }
+      // courses gardées en colonnes (plus un petit tableau par course : des centaines de milliers d'objets en moins sur le téléphone)
+      const T = X.t, cp = []; { let prev = ''; for (let i = 0; i < T.s.length; i++) { const id = prev.slice(0, T.p[i]) + T.s[i]; if (!(i & 63)) cp.push(id); prev = id; } }
+      X = { s, r: X.r, h: X.h, t: null, tc: { p: T.p, s: T.s, r: T.r, h: T.h, sh: T.sh, cp }, c: X.c }; } }
   let chg = null; if (X && X.c) { chg = new Int32Array(nS); for (const [g, t] of Object.entries(X.c)) chg[+g] = t; } // temps de changement officiels (gares) // affichage : arrêts, lignes, directions, courses
-  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec, days, X, chg };
+  // horaires en minutes (2 octets au lieu de 4) : lus avec D.tmU = 60
+  const tm16 = new Uint16Array(tm.length); for (let i = 0; i < tm.length; i++) tm16[i] = tm[i] / 60;
+  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm: tm16, tmU: 60, srO, srR, srP, trO, trTo, trSec, days, X, chg };
+}
+// course n° gi : [id, ligne, direction, tracé] (lue dans les colonnes ; D.gmap = numéro d'origine si le fichier a été réduit au jour)
+function xT(D, gi) { const X = D.X; if (!X) return null; if (D.gmap) gi = D.gmap[gi]; if (X.t) return X.t[gi];
+  const c = X.tc; let id = c.cp[gi >> 6]; for (let i = (gi & ~63) + 1; i <= gi; i++) id = id.slice(0, c.p[i]) + c.s[i];
+  return [id, c.r[gi], c.h[gi], c.sh[gi]]; }
+// (3) téléphone : seulement les courses du jour demandé (les autres jours du fichier ne restent pas en mémoire)
+function rtCompact(D, ymd) {
+  const on = D.days && D.days.get(ymd); if (!on) return null;
+  const R = D.R, rTO = new Int32Array(R + 1), rHO = new Int32Array(R + 1);
+  for (let r = 0; r < R; r++) { let m = 0; for (let gi = D.rTO[r]; gi < D.rTO[r + 1]; gi++) if (on[gi >> 3] & (1 << (gi & 7))) m++; const n = D.rSO[r + 1] - D.rSO[r]; rTO[r + 1] = rTO[r] + m; rHO[r + 1] = rHO[r] + m * n * 2; }
+  const nTr = rTO[R], tTi = new Int32Array(nTr), tSh = new Int32Array(nTr), gmap = new Int32Array(nTr), tm = new Uint16Array(rHO[R]);
+  for (let r = 0; r < R; r++) { const n2 = (D.rSO[r + 1] - D.rSO[r]) * 2; let k = rTO[r];
+    for (let gi = D.rTO[r], j = 0; gi < D.rTO[r + 1]; gi++, j++) { if (!(on[gi >> 3] & (1 << (gi & 7)))) continue;
+      tTi[k] = D.tTi[gi]; tSh[k] = D.tSh[gi]; gmap[k] = D.gmap ? D.gmap[gi] : gi; tm.set(D.tm.subarray(D.rHO[r] + j * n2, D.rHO[r] + (j + 1) * n2), rHO[r] + (k - rTO[r]) * n2); k++; } }
+  return { ...D, nTr, rTO, rHO, tTi, tSh, tm, gmap, days: null, on: null, giOf: null };
 }
 async function rtData(env, I, ymd) {
   const D0 = await rtData0(env, I, ymd); if (!D0) return null; if (D0.X) ENG.set(I.id, D0);
@@ -847,7 +864,7 @@ function rtMerge(L) {
   const nTr = rTO[R], rStops = new Int32Array(rSO[R]), tTi = new Int32Array(nTr), tSh = new Int32Array(nTr), tm = new Int32Array(rHO[R]), xt = new Array(nTr), days = new Map();
   for (const D of L) if (D.days) for (const y of D.days.keys()) if (!days.has(y)) days.set(y, new Uint8Array((nTr + 7) >> 3));
   keep.forEach(([D, r], i) => { rStops.set(D.rStops.subarray(D.rSO[r], D.rSO[r + 1]), rSO[i]); tm.set(D.tm.subarray(D.rHO[r], D.rHO[r + 1]), rHO[i]);
-    for (let j = 0, m = D.rTO[r + 1] - D.rTO[r]; j < m; j++) { const gi = D.rTO[r] + j, ni = rTO[i] + j; tTi[ni] = D.tTi[gi]; tSh[ni] = D.tSh[gi]; xt[ni] = D.X ? D.X.t[gi] : null;
+    for (let j = 0, m = D.rTO[r + 1] - D.rTO[r]; j < m; j++) { const gi = D.rTO[r] + j, ni = rTO[i] + j; tTi[ni] = D.tTi[gi]; tSh[ni] = D.tSh[gi]; xt[ni] = D.X ? xT(D, gi) : null;
       if (D.days) for (const [y, on] of D.days) if (on[gi >> 3] & (1 << (gi & 7))) days.get(y)[ni >> 3] |= 1 << (ni & 7); } });
   const trO = new Int32Array(nS + 1), src = new Array(nS); for (let s = 0; s < nS; s++) { const D = L.find((d) => d.trO[s + 1] > d.trO[s]); src[s] = D; trO[s + 1] = trO[s] + (D ? D.trO[s + 1] - D.trO[s] : 0); }
   const trTo = new Int32Array(trO[nS]), trSec = new Int32Array(trO[nS]);
@@ -859,7 +876,7 @@ function rtMerge(L) {
   if (L[0].X) { const s = new Array(nS); for (let i = 0; i < nS; i++) { let v = null; for (const D of L) { const x = D.X.s[i]; if (x && x[0]) { v = x; break; } } s[i] = v || L[0].X.s[i]; }
     X = { s, r: Object.assign({}, ...L.map((D) => D.X.r)), h: Object.assign({}, ...L.map((D) => D.X.h)), t: xt, c: Object.assign({}, ...L.map((D) => D.X.c || {})) }; }
   for (const D of L) if (D.chg) { chg ||= new Int32Array(nS); for (let i = 0; i < nS; i++) if (D.chg[i] > chg[i]) chg[i] = D.chg[i]; }
-  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec, days: days.size ? days : null, X, chg, merged: L.length };
+  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, tmU: L[0].tmU || 1, srO, srR, srP, trO, trTo, trSec, days: days.size ? days : null, X, chg, merged: L.length };
 }
 // Moteur autonome (format 12) : arrêts, courses et lignes lus dans le fichier du moteur, sans autre fichier d'horaire
 const ENG = new Map(); // source → horaire décodé avec affichage
@@ -869,8 +886,8 @@ function engineTrip(D, ti) {
   const gi = D.giOf.get(ti); if (gi == null) return null;
   let lo = 0, hi = D.R - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (D.rTO[m] <= gi) lo = m; else hi = m - 1; }
   const r = lo, j = gi - D.rTO[r], so = D.rSO[r], n = D.rSO[r + 1] - so, ho = D.rHO[r], sh = D.tSh[gi], st = [];
-  for (let p = 0; p < n; p++) st.push([D.rStops[so + p], D.tm[ho + (j * n + p) * 2] + sh, D.tm[ho + (j * n + p) * 2 + 1] + sh, 0]);
-  const x = D.X.t[gi]; return { tr: [x[0], x[1], 0, x[2], st, x[3]], B: { s: D.X.s, r: D.X.r, h: D.X.h } };
+  for (let p = 0; p < n; p++) st.push([D.rStops[so + p], D.tmU*D.tm[ho + (j * n + p) * 2] + sh, D.tmU*D.tm[ho + (j * n + p) * 2 + 1] + sh, 0]);
+  const x = xT(D, gi); return { tr: [x[0], x[1], 0, x[2], st, x[3]], B: { s: D.X.s, r: D.X.r, h: D.X.h } };
 }
 function engineNear(D, p, radiusM) {
   const S = D.X.s; if (!D.grid) { D.grid = new Map(); S.forEach((s, g) => { const k = Math.floor(s[2] * 100) + '_' + Math.floor(s[3] * 100); (D.grid.get(k) || D.grid.set(k, []).get(k)).push(g); }); }
@@ -895,9 +912,9 @@ async function engineDeps(env, ref, t0, t1, withLast) {
       const r = D.srR[o], p = D.srP[o], so = D.rSO[r], n = D.rSO[r + 1] - so, last = p === n - 1, ho = D.rHO[r];
       if (last && !withLast) continue;
       for (let j = 0, m = D.rTO[r + 1] - D.rTO[r]; j < m; j++) { const gi = D.rTO[r] + j; if (ON && !(ON[gi >> 3] & (1 << (gi & 7)))) continue;
-        const t = D.tm[ho + (j * n + p) * 2 + (last ? 0 : 1)]; if (t < lo || t > hi) continue;
+        const t = D.tmU*D.tm[ho + (j * n + p) * 2 + (last ? 0 : 1)]; if (t < lo || t > hi) continue;
         const sh = D.tSh[gi], ti = D.tTi[gi], dy = sh ? addDays(ymd, -1) : ymd, kk = ti + '@' + dy; if (seen.has(kk)) continue; seen.add(kk);
-        const x = D.X.t[gi]; out.push({ ms: base + t * 1000, e: [t + sh, ti, p, 0, x[1], x[2], last ? 1 : 0], ymd: dy, T: { r: D.X.r, h: D.X.h, s: D.X.s } }); } }
+        const x = xT(D, gi); out.push({ ms: base + t * 1000, e: [t + sh, ti, p, 0, x[1], x[2], last ? 1 : 0], ymd: dy, T: { r: D.X.r, h: D.X.h, s: D.X.s } }); } }
   }
   return out.sort((a, b) => a.ms - b.ms);
 }
@@ -927,18 +944,18 @@ async function rtData0(env, I, ymd) {
     const hs = await Promise.all(zs.map((z) => rtPick(env, I, ymd, z))), mk = 'z:' + I.id + ':' + hs.slice().sort().join(',');
     let pm = rtMem.get(mk);
     if (!pm && typeof window !== 'undefined') for (const k of [...rtMem.keys()]) if (k.startsWith('z:')) rtMem.delete(k); // téléphone : un seul assemblage de régions gardé
-    if (!pm) { pm = Promise.all(hs.map((x) => rtFile(env, I, x))).then((L) => { L = L.filter(Boolean); const D = L.length > 1 ? rtMerge(L) : L[0] || null; if (D && D.X) ENG.set(I.id, D); return D; });
+    if (!pm) { pm = Promise.all(hs.map((x) => rtFile(env, I, x, ymd))).then((L) => { L = L.filter(Boolean); const D = L.length > 1 ? rtMerge(L) : L[0] || null; if (D && D.X) ENG.set(I.id, D); return D; });
       rtMem.set(mk, pm); pm.catch(() => rtMem.delete(mk)); }
     return pm; }
-  return rtFile(env, I, h);
+  return rtFile(env, I, h, ymd);
 }
-async function rtFile(env, I, h) {
-  const key = `idx/${I.id}/o/${h}.json`; let p = rtMem.get(key);
+async function rtFile(env, I, h, ymd) {
+  const PH = typeof window !== 'undefined' && ymd, key = `idx/${I.id}/o/${h}.json` + (PH ? '|' + ymd : ''); let p = rtMem.get(key);
   if (!p) { p = (async () => { const o = await env.BUCKET.get(key); if (!o) return null; const u = await bytesOf(o);
-      if (I.rtv === 2) { const D = rtDecode(u); if (D && D.X) ENG.set(I.id, D); return D; }
+      if (I.rtv === 2) { let D = rtDecode(u); if (D && PH && D.days) D = rtCompact(D, ymd) || D; if (D && D.X) ENG.set(I.id, D); return D; }
       const a = new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2);
       const np = a[0], sec = (i) => a.subarray(a[1 + i], i + 1 < np ? a[2 + i] : a.length);
-      const c = sec(0); return { nS: c[0], R: c[1], nTr: c[2], rSO: sec(1), rStops: sec(2), rTO: sec(3), tTi: sec(4), tSh: sec(5), rHO: sec(6), tm: sec(7), srO: sec(8), srR: sec(9), srP: sec(10), trO: sec(11), trTo: sec(12), trSec: sec(13) }; })();
+      const c = sec(0); return { nS: c[0], R: c[1], nTr: c[2], rSO: sec(1), rStops: sec(2), rTO: sec(3), tTi: sec(4), tSh: sec(5), rHO: sec(6), tm: sec(7), tmU: 1, srO: sec(8), srR: sec(9), srP: sec(10), trO: sec(11), trTo: sec(12), trSec: sec(13) }; })();
     rtMem.set(key, p); while (rtMem.size > (typeof window !== 'undefined' ? 6 : 24)) rtMem.delete(rtMem.keys().next().value); /* téléphone : peu d'horaires décodés en mémoire (plantages Safari) */ p.catch(() => rtMem.delete(key)); }
   return p;
 }
@@ -959,14 +976,14 @@ function rtRaptor(D, starts, targets, t0s, K = 7) {
       let j = -1, bp = -1, bs = -1;
       for (let p = p0; p < n; p++) {
         const s = D.rStops[so + p];
-        if (j >= 0) { const arr = D.tm[ho + (j * n + p) * 2]; if (arr < best[s] && arr < bestT) { cur[s] = arr; best[s] = arr; P.k[s] = 2; P.a[s] = r; P.b[s] = j; P.c[s] = bp; P.d[s] = bs; nm.push(s); } }
+        if (j >= 0) { const arr = D.tmU*D.tm[ho + (j * n + p) * 2]; if (arr < best[s] && arr < bestT) { cur[s] = arr; best[s] = arr; P.k[s] = 2; P.a[s] = r; P.b[s] = j; P.c[s] = bp; P.d[s] = bs; nm.push(s); } }
         const need = prev[s]; if (need >= INF) continue;
         const nd = need + (k > 1 && pr0k[s] === 2 && CHG ? Math.max(MINCH, CHG[s]) : MINCH); // descendu d'un véhicule ici : temps de changement officiel de la gare
-        if (j >= 0 && D.tm[ho + (j * n + p) * 2 + 1] < nd) continue; // la course actuelle part avant qu'on soit là : rien de mieux
+        if (j >= 0 && D.tmU*D.tm[ho + (j * n + p) * 2 + 1] < nd) continue; // la course actuelle part avant qu'on soit là : rien de mieux
         let lo = 0, hi = j >= 0 ? j : m; // plus tôt possible (courses triées par heure)
-        while (lo < hi) { const mid = (lo + hi) >> 1; if (D.tm[ho + (mid * n + p) * 2 + 1] >= nd) hi = mid; else lo = mid + 1; }
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (D.tmU*D.tm[ho + (mid * n + p) * 2 + 1] >= nd) hi = mid; else lo = mid + 1; }
         if (ON) { const lim = j >= 0 ? j : m; while (lo < lim && !(ON[(to + lo) >> 3] & (1 << ((to + lo) & 7)))) lo++; } // course qui ne roule pas ce jour-là
-        if (lo < (j >= 0 ? j : m) && D.tm[ho + (lo * n + p) * 2 + 1] >= nd) { j = lo; bp = p; bs = s; }
+        if (lo < (j >= 0 ? j : m) && D.tmU*D.tm[ho + (lo * n + p) * 2 + 1] >= nd) { j = lo; bp = p; bs = s; }
       }
     }
     // correspondances à pied
@@ -1003,7 +1020,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
       for (const c of r.chain) { if (c.walk) continue;
         const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
         if (ap < 0) { ok = false; break; }
-        const gi = D.rTO[c.r] + c.j; segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep: D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1], ms: base + D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1] * 1000 }); }
+        const gi = D.rTO[c.r] + c.j; segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep: D.tmU*D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1], ms: base + D.tmU*D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1] * 1000 }); }
       if (!ok || !segs.length) { ts += 120; k--; continue; }
       if (segs[0].dep > lim) break;
       if (!found.some((f) => f.segs[0].ti === segs[0].ti && f.segs[0].tymd === segs[0].tymd)) found.push({ r, segs }); else k--;
@@ -1018,7 +1035,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
     const ev = [], ON = D.on || null;
     for (const [r, { g, w, p }] of best) { const so = D.rSO[r], nn = D.rSO[r + 1] - so, ho = D.rHO[r];
       for (let j = 0, m = D.rTO[r + 1] - D.rTO[r]; j < m; j++) { const gi = D.rTO[r] + j; if (ON && !(ON[gi >> 3] & (1 << (gi & 7)))) continue;
-        const dep = D.tm[ho + (j * nn + p) * 2 + 1]; if (dep >= t0s && dep <= lim) ev.push({ r, j, g, w, dep, gi }); } }
+        const dep = D.tmU*D.tm[ho + (j * nn + p) * 2 + 1]; if (dep >= t0s && dep <= lim) ev.push({ r, j, g, w, dep, gi }); } }
     ev.sort((x, y) => x.dep - y.dep);
     let tries = 0;
     for (const e of ev) { if (tries > 8 || Date.now() - T0 > 3e3) break; // allégé : 8 vérifications au plus
@@ -1027,7 +1044,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
       const c0 = rr.chain.find((c) => !c.walk); if (!c0 || c0.r !== e.r || c0.j !== e.j) continue; // ce départ ne mène pas (au mieux) à la destination
       const segs = []; let ok = true;
       for (const c of rr.chain) { if (c.walk) continue; const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
-        if (ap < 0) { ok = false; break; } const gi = D.rTO[c.r] + c.j, dep = D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1];
+        if (ap < 0) { ok = false; break; } const gi = D.rTO[c.r] + c.j, dep = D.tmU*D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1];
         segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep, ms: base + dep * 1000 }); }
       if (ok && segs.length && !found.some((f) => f.segs[0].ti === segs[0].ti && f.segs[0].tymd === segs[0].tymd)) found.push({ r: rr, segs }); } }
   found.sort((x, y) => x.segs[0].ms - y.segs[0].ms);
