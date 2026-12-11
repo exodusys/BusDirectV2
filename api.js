@@ -823,7 +823,7 @@ function rtDecode(u) {
       X = { s, r: X.r, h: X.h, t: null, tc: { p: T.p, s: T.s, r: T.r, h: T.h, sh: T.sh, cp }, c: X.c }; } }
   let chg = null; if (X && X.c) { chg = new Int32Array(nS); for (const [g, t] of Object.entries(X.c)) chg[+g] = t; } // temps de changement officiels (gares) // affichage : arrêts, lignes, directions, courses
   // horaires en minutes (2 octets au lieu de 4) : lus avec D.tmU = 60
-  const tm16 = new Uint16Array(tm.length); for (let i = 0; i < tm.length; i++) tm16[i] = tm[i] / 60;
+  const tm16 = new Int16Array(tm.length); for (let i = 0; i < tm.length; i++) { const v = tm[i]; tm16[i] = Math.floor(v / 60); } // valeurs négatives possibles (courses de la veille après minuit) : Int16 signé
   return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm: tm16, tmU: 60, srO, srR, srP, trO, trTo, trSec, days, X, chg };
 }
 // course n° gi : [id, ligne, direction, tracé] (lue dans les colonnes ; D.gmap = numéro d'origine si le fichier a été réduit au jour)
@@ -835,7 +835,7 @@ function rtCompact(D, ymd) {
   const on = D.days && D.days.get(ymd); if (!on) return null;
   const R = D.R, rTO = new Int32Array(R + 1), rHO = new Int32Array(R + 1);
   for (let r = 0; r < R; r++) { let m = 0; for (let gi = D.rTO[r]; gi < D.rTO[r + 1]; gi++) if (on[gi >> 3] & (1 << (gi & 7))) m++; const n = D.rSO[r + 1] - D.rSO[r]; rTO[r + 1] = rTO[r] + m; rHO[r + 1] = rHO[r] + m * n * 2; }
-  const nTr = rTO[R], tTi = new Int32Array(nTr), tSh = new Int32Array(nTr), gmap = new Int32Array(nTr), tm = new Uint16Array(rHO[R]);
+  const nTr = rTO[R], tTi = new Int32Array(nTr), tSh = new Int32Array(nTr), gmap = new Int32Array(nTr), tm = new Int16Array(rHO[R]);
   for (let r = 0; r < R; r++) { const n2 = (D.rSO[r + 1] - D.rSO[r]) * 2; let k = rTO[r];
     for (let gi = D.rTO[r], j = 0; gi < D.rTO[r + 1]; gi++, j++) { if (!(on[gi >> 3] & (1 << (gi & 7)))) continue;
       tTi[k] = D.tTi[gi]; tSh[k] = D.tSh[gi]; gmap[k] = D.gmap ? D.gmap[gi] : gi; tm.set(D.tm.subarray(D.rHO[r] + j * n2, D.rHO[r] + (j + 1) * n2), rHO[r] + (k - rTO[r]) * n2); k++; } }
