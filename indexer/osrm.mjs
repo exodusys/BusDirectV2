@@ -56,15 +56,16 @@ const hav = (a, b) => { const r = Math.PI / 180, x = (b[0] - a[0]) * r * Math.co
 
 // Tracés de toutes les sources GTFS installées du pays → geo/<CC>/sh/<xx>.json (256 paquets, compartiment public)
 // Parcours (suites d'arrêts) lus dans le fichier du moteur rapide (index allégé : plus de fichiers de courses)
+const DIAG = [];
 async function engineShapes(B, f, meta, segs, pats, prog) {
   const { gunzipSync, brotliDecompressSync } = await import('node:zlib'); const seen = new Set();
   for (const h of new Set(Object.values(meta.rt).flatMap((v) => (typeof v === 'string' ? [v] : Object.values(v || {}))))) { // un fichier par jour, ou un par région if (seen.has(h)) continue; seen.add(h);
-    const o = await B.get(`idx/${f.id}/o/${h}.json`).catch(() => null); if (!o) continue;
+    const o = await B.get(`idx/${f.id}/o/${h}.json`).catch((e) => (DIAG.push(`${f.id}/${h} : lecture ${e.message}`), null)); if (!o) { DIAG.push(`${f.id}/${h} : absent`); continue; }
     let u = new Uint8Array(await o.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(gunzipSync(u)); /* Brotli : déjà décompressé par r2.mjs */ // moteur en Brotli
     let q = 0; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
-    if (meta.rtv !== 2) { console.warn(`tracés : ${f.id} moteur ancien format (rtv ${meta.rtv}), ignoré`); return; }
+    if (meta.rtv !== 2) { DIAG.push(`${f.id} : moteur rtv ${meta.rtv}`); return; }
     try {
-    const ver = get(); if (ver < 4 || ver > 4) continue; const nS = get(), R = get(), nTr = get(), nT2 = get();
+    const ver = get(); if (ver !== 4) { DIAG.push(`${f.id}/${h} : version ${ver} (octets ${[...u.slice(0, 4)].join(',')})`); continue; } const nS = get(), R = get(), nTr = get(), nT2 = get();
     const nst = new Int32Array(R), ntr = new Int32Array(R); let nRS = 0, nTM = 0; for (let r = 0; r < R; r++) { nst[r] = get(); ntr[r] = get(); nRS += nst[r]; nTM += nst[r] * ntr[r] * 2; }
     const rStops = new Int32Array(nRS); { let p = 0; for (let i = 0; i < nRS; i++) rStops[i] = p += gz(); }
     const firstTrip = new Int32Array(R); { let o2 = 0; for (let r = 0; r < R; r++) { firstTrip[r] = o2; o2 += ntr[r]; } }
@@ -79,25 +80,26 @@ async function engineShapes(B, f, meta, segs, pats, prog) {
       if (pp.length > 1) { const pkey = k + pp.map((q2) => q2[0].toFixed(5) + ',' + q2[1].toFixed(5)).join(';'); if (!pats.has(pkey)) pats.set(pkey, [k, pp]); }
       for (let j = 0; j + 1 < pp.length; j++) { const a = pp[j], b = pp[j + 1], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b]); } }
     prog(20, `tracés : parcours lus dans le moteur ${f.name || f.id}`);
-    } catch (e) { console.warn(`tracés : ${f.id} fichier ${h} illisible (${e.message}), ignoré`); }
+    } catch (e) { DIAG.push(`${f.id}/${h} : ${e.message}`); }
   }
 }
 export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
-  const segs = new Map(), pats = new Map(); // clé → [kind, a, b] ; suites d'arrêts (parcours) → [kind, points]
+  DIAG.length = 0; const segs = new Map(), pats = new Map(); // clé → [kind, a, b] ; suites d'arrêts (parcours) → [kind, points]
   for (const f of feeds) {
-    const mo = await B.get(`idx/${f.id}/meta.json`); if (!mo) continue;
+    const mo = await B.get(`idx/${f.id}/meta.json`); if (!mo) { DIAG.push(`${f.id} : meta.json absent`); continue; }
     let meta; try { const { gunzipSync, brotliDecompressSync } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer());
       if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); 
-      meta = JSON.parse(new TextDecoder().decode(u)); } catch (e) { console.warn(`tracés : ${f.id} meta illisible (${e.message}), ignorée`); continue; }
+      meta = JSON.parse(new TextDecoder().decode(u)); } catch (e) { console.warn(`tracés : ${f.id} meta illisible (${e.message}), ignorée`); DIAG.push(`${f.id} : meta ${e.message}`); continue; }
     const hb = meta.h?.b || {};
-    if (!Object.keys(hb).length && meta.rt) { try { await engineShapes(B, f, meta, segs, pats, prog); } catch (e) { console.warn(`tracés : ${f.id} ignorée (${e.message})`); } continue; } // index allégé : parcours lus dans le moteur
+    if (!Object.keys(hb).length && meta.rt) { try { await engineShapes(B, f, meta, segs, pats, prog); } catch (e) { DIAG.push(`${f.id} : ${e.message}`); } continue; }
+    if (!Object.keys(hb).length) { DIAG.push(`${f.id} : index sans moteur ni courses (fmt ${meta.fmt}, rt ${meta.rt ? 'oui' : 'non'})`); continue; } // index allégé : parcours lus dans le moteur
     const names = Object.keys(hb); let n = 0, ni = 0;
     // paquets de courses lus en parallèle (32 à la fois) au lieu d'un par un
     await Promise.all(Array.from({ length: 32 }, async () => { while (ni < names.length) { const name = names[ni++];
       const o = await B.get(`idx/${f.id}/o/${hb[name]}.json`).catch(() => null); if (!o) continue;
       let pk; try { const { gunzipSync, brotliDecompressSync } = await import('node:zlib'); let u = new Uint8Array(await o.arrayBuffer());
         if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); 
-        pk = JSON.parse(new TextDecoder().decode(u)); } catch { continue; }
+        pk = JSON.parse(new TextDecoder().decode(u)); } catch (e) { if (DIAG.length < 5) DIAG.push(`${f.id}/${name} : ${e.message}`); continue; }
       if (!pk || !Array.isArray(pk.t)) continue;
       for (const t of pk.t) {
         const k = kindOf((pk.r[t[1]] || [])[2]); if (!k) continue;
@@ -108,7 +110,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
           const a = [A[3], A[2]], b = [Z[3], Z[2]], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b]); } }
       if (++n % 50 === 0) prog(5 + (n / names.length) * 20, `tracés : lecture des courses ${f.name || f.id} (${n}/${names.length})`); } }));
   }
-  if (!segs.size) throw new Error(feeds.length ? 'aucune course lue : attends la fin de l’indexation de l’horaire puis relance « Mettre à jour »' : 'aucun horaire GTFS installé pour ce pays');
+  if (!segs.size) throw new Error(feeds.length ? 'aucune course lue' + (DIAG.length ? ' (' + DIAG.slice(0, 3).join(' ; ') + ')' : ' : attends la fin de l’indexation de l’horaire puis relance « Mettre à jour »') : 'aucun horaire GTFS installé pour ce pays');
   prog(25, `tracés : préparation des cartes routières et ferroviaires`);
   const srv = await routerFor(cc, pbf); if (!srv) throw new Error('OSRM indisponible');
   // test : Genève → Lausanne sur les voies (diagnostic dans le journal)
