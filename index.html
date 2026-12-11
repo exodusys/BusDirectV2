@@ -17,13 +17,30 @@
 <script>
 // Diagnostic des plantages : on note l'étape en cours ; si la page est relancée sans avoir été quittée proprement, on l'affiche
 (function(){ const K='bd_crumb'; let prev=null; try{ prev=JSON.parse(localStorage.getItem(K)||'null') }catch{}
-  window.bdCrumb=(step)=>{ try{ const m=performance.memory?Math.round(performance.memory.usedJSHeapSize/1e6)+' Mo':''; localStorage.setItem(K,JSON.stringify({step,at:Date.now(),m,v:(typeof BD_BUILD!=='undefined'?BD_BUILD:''),open:1})) }catch{} };
+  // journal complet : 150 dernières étapes (heure, étape), gardé dans le téléphone pour être lu après un plantage
+  let LOG=[]; try{ LOG=JSON.parse(localStorage.getItem('bd_log')||'[]') }catch{} const PREV_LOG=LOG.slice(); LOG=[]; window.bdPrevLog=PREV_LOG;
+  let logT=null; const logSave=()=>{ try{ localStorage.setItem('bd_log',JSON.stringify(LOG)) }catch{} };
+  window.bdLog=(t)=>{ const d=new Date(); LOG.push(d.toTimeString().slice(0,8)+'.'+String(d.getMilliseconds()).padStart(3,'0')+' '+String(t).slice(0,160)); if(LOG.length>150) LOG.splice(0,LOG.length-150); clearTimeout(logT); logT=setTimeout(logSave,200) };
+  window.bdCrumb=(step)=>{ window.bdLog(step); try{ logSave(); const m=performance.memory?Math.round(performance.memory.usedJSHeapSize/1e6)+' Mo':''; localStorage.setItem(K,JSON.stringify({step,at:Date.now(),m,v:(typeof BD_BUILD!=='undefined'?BD_BUILD:''),open:1})) }catch{} };
+  addEventListener('visibilitychange',()=>window.bdLog('page '+(document.hidden?'cachée':'visible')));
+  // tout ce qui part sur le réseau, avec la durée et le résultat
+  { const of=window.fetch.bind(window); window.fetch=function(i,o){ const u=String(typeof i==='string'?i:(i&&i.url)||i).replace(/^https?:\/\/[^/]+/,'').slice(0,90), t0=performance.now(); window.bdLog('→ '+u);
+      return of(i,o).then(r=>{ window.bdLog('← '+r.status+' '+u+' '+Math.round(performance.now()-t0)+' ms'+(r.headers.get('content-length')?' '+Math.round(r.headers.get('content-length')/1024)+' Ko':'')); return r },e=>{ window.bdLog('✗ '+u+' '+(e&&e.message||e)); throw e }) } }
+  // journal affiché : bandeau du plantage (appui) ou Paramètres
+  window.bdShowLog=(which)=>{ const L=which==='prev'?PREV_LOG:LOG, w=document.createElement('div');
+    w.style.cssText='position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.92);color:#e5e7eb;font:11px ui-monospace,Menlo,monospace;padding:50px 10px 20px;overflow:auto;white-space:pre-wrap;-webkit-user-select:text;user-select:text';
+    w.textContent=(which==='prev'?'Journal de la visite précédente (avant le plantage)\n\n':'Journal de cette visite\n\n')+(L.join('\n')||'(vide)');
+    const b=document.createElement('button'); b.textContent='Fermer'; b.style.cssText='position:fixed;top:10px;right:10px;padding:8px 14px;border-radius:10px;border:0;background:#dc2626;color:#fff;font:600 14px -apple-system';
+    b.onclick=()=>{w.remove();b.remove();c.remove()};
+    const c=document.createElement('button'); c.textContent='Copier'; c.style.cssText='position:fixed;top:10px;right:100px;padding:8px 14px;border-radius:10px;border:0;background:#374151;color:#fff;font:600 14px -apple-system';
+    c.onclick=()=>{ try{ navigator.clipboard.writeText(w.textContent); c.textContent='Copié ✓' }catch{} };
+    document.body.append(w,b,c) };
   addEventListener('pagehide',()=>{ try{ const c=JSON.parse(localStorage.getItem(K)||'null'); if(c){ c.open=0; localStorage.setItem(K,JSON.stringify(c)) } }catch{} });
   addEventListener('error',e=>window.bdCrumb('erreur : '+(e.message||'')+' ('+(e.lineno||'')+')'));
   addEventListener('unhandledrejection',e=>window.bdCrumb('erreur : '+String(e.reason&&e.reason.message||e.reason||'')));
   if(prev&&prev.open&&Date.now()-prev.at<10*60e3) addEventListener('DOMContentLoaded',()=>{ const d=document.createElement('div');
     d.style.cssText='position:fixed;left:10px;right:10px;bottom:90px;z-index:99999;background:#7f1d1d;color:#fff;padding:10px 12px;border-radius:12px;font:13px -apple-system,sans-serif';
-    d.textContent='⚠️ Plantage précédent pendant : '+prev.step+(prev.m?' · '+prev.m:'')+' · '+prev.v+' (appuie pour fermer)'; d.onclick=()=>d.remove(); document.body.appendChild(d); setTimeout(()=>d.remove(),20000) });
+    d.textContent='⚠️ Plantage précédent pendant : '+prev.step+(prev.m?' · '+prev.m:'')+' · '+prev.v+' — appuie pour voir le journal complet'; d.onclick=()=>{ d.remove(); window.bdShowLog('prev') }; document.body.appendChild(d); setTimeout(()=>d.remove(),30000) });
   window.bdCrumb('démarrage') })();
 </script>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><script>
@@ -118,7 +135,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-reg188'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-11-reg189'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -1186,7 +1203,7 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
         motion.onfinish=()=>motion.cancel();
       }
     });
-    followTimeBar();
+    followTimeBar(); window.bdLog&&bdLog('liste : animation faite');
   });
   window.bdCrumb&&bdCrumb('liste : boutons');
   bindJourneys(box,null,false);
@@ -1372,7 +1389,7 @@ const CACHE_KEY_RE=/^bd_(osmc|osm_stops_v\d+|stop_tracks_v\d+|walk_v\d+|planv|ca
 function cacheKeys(){ const out=[]; try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(CACHE_KEY_RE.test(k)) out.push(k) } }catch{} return out }
 const fmtMo=n=>n<1024?'vide':n<1048576?Math.round(n/1024)+' Ko':n<1073741824?(n/1048576).toFixed(1).replace('.',',')+' Mo':(n/1073741824).toFixed(2).replace('.',',')+' Go';
 let cacheInfoBusy=false;
-async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD } cacheInfoBusy=true;
+async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD; if(!document.getElementById('bdLogBtns')){ const x=document.createElement('div'); x.id='bdLogBtns'; x.style.cssText='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap'; x.innerHTML='<button class="btn ghost sm">📜 Journal de cette visite</button><button class="btn ghost sm">📜 Journal avant le dernier plantage</button>'; const [b1,b2]=x.querySelectorAll('button'); b1.onclick=()=>window.bdShowLog('cur'); b2.onclick=()=>window.bdShowLog('prev'); v.after(x) } } cacheInfoBusy=true;
   try{
     let ls=0; try{ cacheKeys().forEach(k=>{ ls+=(k.length+(localStorage.getItem(k)||'').length)*2 }) }catch{}
     // tout ce qui a été téléchargé de Cloudflare et gardé sur le téléphone (horaires, départs, courses, tracés, adresses, chemins à pied…)
