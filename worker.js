@@ -578,6 +578,7 @@ async function publishPub(env) {
 // geo/index.json est compressé (gzip) : décompression ici si besoin
 async function gunzipJson(o) { let u = new Uint8Array(await o.arrayBuffer());
   if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  else if (u[0] !== 0x7b && u[0] !== 0x5b) u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('brotli'))).arrayBuffer()); // Brotli
   return JSON.parse(new TextDecoder().decode(u)); }
 export default {
   async fetch(req, env, ctx) {

@@ -82,9 +82,9 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <option value="@closed">Utilisable dans une app non libre</option>
       <option value="CC-BY-4.0">CC BY 4.0</option>
     </select>
-    <button class="pri" id="load">Charger</button>
   </div>
-<div class="row" style="gap:8px;flex-wrap:wrap"><select class="fFmt" title="Type de source"><option value="all">Toutes les sources</option><option value="gtfs">GTFS (horaires)</option><option value="gtfsrt">GTFS‑RT</option><option value="siri">SIRI</option><option value="rt">Temps réel (GTFS‑RT + SIRI)</option></select><select class="fNet" title="Réseau"><option value="all">Train et bus</option><option value="train">Train uniquement</option><option value="bus">Bus uniquement</option></select><select class="fOff" title="Origine"><option value="all">Toutes les origines</option><option value="off">Sources officielles</option><option value="non">Non officielles</option></select></div>
+<div class="row" style="gap:8px;flex-wrap:wrap"><select class="fFmt" data-cat="1" title="Type de source"><option value="all">Toutes les sources</option><option value="gtfs">GTFS (horaires)</option><option value="gtfsrt">GTFS‑RT</option><option value="siri">SIRI</option><option value="rt">Temps réel (GTFS‑RT + SIRI)</option></select><select class="fNet" data-cat="1" title="Réseau"><option value="all">Train et bus</option><option value="train">Train uniquement</option><option value="bus">Bus uniquement</option></select><select class="fOff" data-cat="1" title="Origine"><option value="all">Toutes les origines</option><option value="off">Sources officielles</option><option value="non">Non officielles</option></select></div>
+<div class="row"><button class="pri" id="load" style="width:100%">Charger et appliquer les filtres</button></div>
   <div class="row">
     <input id="country" list="countries" placeholder="Pays (ex. Suisse, FR)" style="flex:1;min-width:120px">
     <datalist id="countries"></datalist>
@@ -782,8 +782,8 @@ function latestOnly(list){
   latestOnly.hidden=hidden; return out;
 }
 function visible(){
-  const q=nrm($('q').value), m=$('lic').value, cc=countryCodes(), want=[...document.querySelectorAll('#modes input:checked')].map(i=>i.value);
-  const list=feeds.filter(f=>fmtOk(f)&&netOk(f)&&offOk(f)&&(!f.modes.length||f.modes.some(x=>want.includes(x)))&&(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):m.startsWith('t:')?ltype(f.license)===m.slice(2):(f.license||'?')===m))
+  const q=nrm($('q').value), m=LS('lic')||'all', srcCat=SRC_CAT[LS('src')||'all'], cc=countryCodes(), want=[...document.querySelectorAll('#modes input:checked')].map(i=>i.value);
+  const list=feeds.filter(f=>(!srcCat||f.cat===srcCat)&&fmtOk(f)&&netOk(f)&&offOk(f)&&(!f.modes.length||f.modes.some(x=>want.includes(x)))&&(m==='all'||(m[0]==='@'?usable(licInfo(f.license),m):m.startsWith('t:')?ltype(f.license)===m.slice(2):(f.license||'?')===m))
     &&(!cc||cc.includes(f.country))&&(!q||nrm(f.name+' '+f.network+' '+f.city+' '+f.url).includes(q))
     &&($('showInst').checked||!isInst(f)));
   const out=$('showOld').checked?list:latestOnly(list);
@@ -858,8 +858,14 @@ function renderLic(){
 const saveSel=()=>SS('sel2',JSON.stringify([...sel]));
 const count=()=>{const ni=feeds.filter(isInst).length;$('count').textContent=sel.size+' sélectionnée(s) · '+feeds.length+' chargées';$('instCount').textContent=ni?'('+ni+' déjà installée(s)'+($('showInst').checked?')':', masquées)'):''};
 
+var SRC_CAT={curated:'Sélection vérifiée',ch:'opendata.swiss',fr:'transport.data.gouv.fr',nap:'Flux nationaux',transitous:'Transitous',mdb:'Mobility Database',transitland:'Transitland',eu:'data.europa.eu',community:'Communautaire',gtfszone:'gtfs.zone'};
 $('load').onclick=async()=>{
-  SS('src',$('src').value);$('log').textContent='';log('Chargement…');
+  // les 5 filtres (catalogue, licence, type, réseau, origine) ne s'appliquent qu'ici
+  SS('src',$('src').value); SS('lic',$('lic').value);
+  document.querySelectorAll('select[data-cat]').forEach(el=>{ const k=el.classList.contains('fFmt')?'fFmt':el.classList.contains('fNet')?'fNet':'fOff'; SS(k,el.value); document.querySelectorAll('.'+k).forEach(x=>x.value=el.value) });
+  try{renderInst()}catch(e){}
+  const want=SRC_CAT[$('src').value]; if(want&&feeds.some(f=>f.cat===want)){ log('Filtres appliqués.'); render(); return }
+  $('log').textContent='';log('Chargement…');
   try{
     const fn={eu:loadEuropa,curated:loadCurated,community:loadCommunity,all:loadAll,fr:loadFrance,nap:loadNap,ch:loadSwiss,transitous:loadTransitous,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
     const raw=await fn(), got=raw.map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url,f.id].join(' '))&&!/gbfs/i.test(f.id+f.url));
@@ -874,7 +880,7 @@ $('load').onclick=async()=>{
 };
 let tmr;['q','country'].forEach(k=>$(k).oninput=()=>{clearTimeout(tmr);tmr=setTimeout(()=>render(),200)});
 $('lic').value=LS('lic')||'all';
-$('lic').onchange=()=>{SS('lic',$('lic').value);render()};
+
 document.querySelectorAll('#modes input').forEach(i=>i.onchange=()=>render());
 
 // ---------- Téléchargement et synchronisation ----------
@@ -1400,7 +1406,7 @@ if(LS('tab')==='inst')showTab(true); else if(LS('tab')==='geo')showTab('geo'); e
 </script>
 <script>
 document.querySelectorAll('.fFmt,.fNet,.fOff').forEach(el=>{ const k=el.classList.contains('fFmt')?'fFmt':el.classList.contains('fNet')?'fNet':'fOff'; el.value=LS(k)||'all';
-  el.onchange=()=>{ SS(k,el.value); document.querySelectorAll('.'+k).forEach(x=>x.value=el.value); try{render(true)}catch(e){} try{renderInst()}catch(e){} } });
+  el.onchange=()=>{ if(el.dataset.cat) return; SS(k,el.value); document.querySelectorAll('.'+k).forEach(x=>x.value=el.value); try{render(true)}catch(e){} try{renderInst()}catch(e){} } });
 </script>
 </body>
 </html>
