@@ -3,7 +3,9 @@ import { rtCached, isPolled } from './rtpoll.js';
 // stockés sur Cloudflare. Index « fmt 3 » : chaque requête ne lit que quelques petits fichiers
 //   meta.json (quelques Ko) · t/<dalle>.json (arrêts + départs d'une zone) · b/<n>.json (256 courses) · c/<mois>.json (calendrier en bits)
 import { tileKey } from './gtfs.js';
-import { decodeTripUpdates, indexTripUpdates } from './rt.js';
+import * as RTX from './rt.js'; // import souple : un ancien rt.js gardé en cache par Safari ne bloque plus tout le calcul
+const decodeTripUpdates = RTX.decodeTripUpdates;
+const indexTripUpdates = RTX.indexTripUpdates || ((buf) => { const all = RTX.decodeTripUpdates(buf), ks = Object.keys(all); return { size: ks.length, has: (id) => id in all, get: (id) => all[id] }; });
 import { withAuth } from './auth.js';
 
 const mem = { geoSh: new Map(), shapes: new Map(), infos: new Map(), cfg: null, cfgAt: 0, tiles: new Map(), buckets: new Map(), months: new Map(), rt: new Map(), nb: new Map() };
