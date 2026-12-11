@@ -927,12 +927,13 @@ function engineNear(D, p, radiusM) {
   return out;
 }
 // charge le moteur du jour pour toutes les sources (arrêts, courses, départs viennent de ce fichier)
-// téléphone : un seul horaire par pays et par jour (ex. 12.12 : l'horaire 2026 roule encore, l'horaire 2027 commence → on ne charge que 2026 ; deux moteurs suisses entiers font planter Safari)
+// téléphone : un seul horaire par pays et par jour, le plus récent dès son premier jour (deux moteurs suisses entiers font planter Safari)
 function oneFeedPerDay(list, ymdOf) { if (typeof window === 'undefined') return list;
   const by = new Map(); for (const x of list) { const k = x.country || ''; (by.get(k) || by.set(k, []).get(k)).push(x); }
   const out = []; for (const L of by.values()) { if (L.length < 2) { out.push(...L); continue; }
     const first = (x) => Math.min(...Object.keys(x.rt || {}).map(Number)), y = ymdOf(L[0]);
-    const running = L.filter((x) => first(x) < y); out.push(running.length ? running.sort((a, b) => first(b) - first(a))[0] : L.sort((a, b) => first(a) - first(b))[0]); }
+    // le plus récent qui a déjà commencé ce jour-là (ex. 13.12 : 2027 remplace 2026, même si 2026 a encore quelques courses jusqu'au 18.12)
+    const started = L.filter((x) => first(x) <= y); out.push(started.length ? started.sort((a, b) => first(b) - first(a))[0] : L.sort((a, b) => first(a) - first(b))[0]); }
   return out; }
 async function engineLoad(env, t, pts) { // seulement les sources (pays/régions) qui couvrent les points donnés
   const P = (pts || []).filter((p) => p && isFinite(p.lat) && isFinite(p.lon));
@@ -1342,11 +1343,12 @@ export async function warmLight(env, lat, lon) { // préchargement à l'ouvertur
 // Fichier du moteur utilisé aujourd'hui par chaque source (affiché dans Paramètres)
 export async function engineInfo(env) {
   const I = await infos(env), now = Date.now();
-  return I.filter((x) => x.rt).map((x) => { const y = localYmd(x.tz, now), v = x.rt[y];
+  const CH = new Set(oneFeedPerDay(I.filter((x) => x.rt && x.rt[localYmd(x.tz, now)]), (x) => localYmd(x.tz, now)).map((x) => x.id)); // horaire retenu aujourd'hui (un par pays)
+  return I.filter((x) => x.rt).map((x) => ({ chosen: CH.has(x.id), ...(((x) => { const y = localYmd(x.tz, now), v = x.rt[y];
     const fut = {}; for (const [d, w] of Object.entries(x.rt)) if (+d > y) for (const hh of (typeof w === 'string' ? [w] : Object.values(w || {}))) if (!(hh in fut) || +d < fut[hh]) fut[hh] = +d; // fichiers des prochains jours : n° → 1er jour
     if (!v) return { id: x.id, name: x.name, y, h: null, fut };
     const zw = ZSET.get(x.id), zk = typeof v === 'object' ? Object.keys(v).filter((z) => !zw || zw.has(z)) : null, h = typeof v === 'object' ? (zk.length ? v[zk[0]] : Object.values(v)[0]) : v;
-    const days = Object.keys(x.rt).filter((k) => JSON.stringify(x.rt[k]) === JSON.stringify(v)).map(Number).sort(); return { id: x.id, name: x.name, y, h, fut, key: `idx/${x.id}/o/${h}.json`, d0: days[0], d1: days[days.length - 1], built: x.built, zones: zk ? zk.length : 0, zonesAll: zk ? Object.keys(v).length : 0 }; });
+    const days = Object.keys(x.rt).filter((k) => JSON.stringify(x.rt[k]) === JSON.stringify(v)).map(Number).sort(); return { id: x.id, name: x.name, y, h, fut, key: `idx/${x.id}/o/${h}.json`, d0: days[0], d1: days[days.length - 1], built: x.built, zones: zk ? zk.length : 0, zonesAll: zk ? Object.keys(v).length : 0 }; })(x)) }));
 }
 export async function warmEngine(env, reset, lat, lon) { // après « Vider » : seulement le moteur du pays où tu es
   if (reset) { rtMem.clear(); mem.infos.clear(); ENG.clear(); }
