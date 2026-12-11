@@ -42,10 +42,23 @@ const FEED = { 2: ['entity', ENTITY, true] };
 
 // Renvoie { tripId: { cancelled, delay, stu:[...] } }
 export function decodeTripUpdates(buf) {
-  const out = {};
-  for (const e of msg(buf, FEED).entity || []) {
-    const tu = e.tu; if (!tu || !tu.trip || !tu.trip.tripId) continue;
+  // décodage entité par entité (avant : tout le flux décodé d'un coup puis recopié → deux fois la mémoire sur le téléphone)
+  const out = {}, r = reader(buf);
+  while (!r.end()) {
+    const [f, w] = r.tag(); if (f !== 2 || w !== 2) { r.skip(w); continue; }
+    const e = msg(r.bytes(), ENTITY), tu = e.tu; if (!tu || !tu.trip || !tu.trip.tripId) continue;
     out[tu.trip.tripId] = { cancelled: tu.trip.rel === 3, delay: tu.delay, stu: (tu.stu || []).sort((a, b) => (a.seq || 0) - (b.seq || 0)) };
   }
   return out;
+}
+
+// Téléphone : index des courses du flux (identifiant → position dans le fichier) ; une course n'est décodée que si on la demande
+const ENTITY_ID = { 3: ['tu', { 1: ['trip', TRIP] }] };
+export function indexTripUpdates(buf) {
+  const pos = new Map(), r = reader(buf), done = new Map();
+  while (!r.end()) { const [f, w] = r.tag(); if (f !== 2 || w !== 2) { r.skip(w); continue; }
+    const b = r.bytes(), e = msg(b, ENTITY_ID), id = e.tu && e.tu.trip && e.tu.trip.tripId; if (id) pos.set(id, b); }
+  return { size: pos.size, has: (id) => pos.has(id), get(id) { if (done.has(id)) return done.get(id); const b = pos.get(id); if (!b) return undefined;
+    const tu = msg(b, ENTITY).tu, v = tu ? { cancelled: tu.trip.rel === 3, delay: tu.delay, stu: (tu.stu || []).sort((a, c) => (a.seq || 0) - (c.seq || 0)) } : undefined;
+    done.set(id, v); if (done.size > 500) done.delete(done.keys().next().value); return v; } };
 }

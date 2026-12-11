@@ -3,7 +3,7 @@ import { rtCached, isPolled } from './rtpoll.js';
 // stockés sur Cloudflare. Index « fmt 3 » : chaque requête ne lit que quelques petits fichiers
 //   meta.json (quelques Ko) · t/<dalle>.json (arrêts + départs d'une zone) · b/<n>.json (256 courses) · c/<mois>.json (calendrier en bits)
 import { tileKey } from './gtfs.js';
-import { decodeTripUpdates } from './rt.js';
+import { decodeTripUpdates, indexTripUpdates } from './rt.js';
 import { withAuth } from './auth.js';
 
 const mem = { geoSh: new Map(), shapes: new Map(), infos: new Map(), cfg: null, cfgAt: 0, tiles: new Map(), buckets: new Map(), months: new Map(), rt: new Map(), nb: new Map() };
@@ -98,7 +98,7 @@ const on = (bits, si) => !!bits && !!(bits[si >> 3] & (1 << (si & 7)));
 const rtInflight = new Map();
 async function realtime(env, cc) {
   const key = cc || '', c = mem.rt.get(key), age = c ? Date.now() - c.at : Infinity;
-  if (age < 30e3) return c.data;
+  if (age < (typeof window !== 'undefined' ? 90e3 : 30e3)) return c.data; // téléphone : flux temps réel relu toutes les 90 s (chaque lecture recrée toutes les courses en mémoire)
   let p = rtInflight.get(key);
   if (!p) { p = realtimeLoad(env, cc).finally(() => rtInflight.delete(key)); rtInflight.set(key, p); }
   if (c && age < 5 * 60e3) return c.data; // ancienne copie tout de suite, la nouvelle arrive pour la prochaine liste
@@ -106,13 +106,22 @@ async function realtime(env, cc) {
 }
 async function realtimeLoad(env, cc) {
   const feeds = (await config(env)).filter((f) => f.kind === 'rt' && (!cc || !f.country || f.country === cc) && !/gtfs-sa|alert/i.test(f.url)).slice(0, 6);
+  if (typeof window !== 'undefined') { // téléphone : seulement les retards des courses affichées (décodées à la demande, pas tout le pays)
+    const IX = [];
+    await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), c = await rtCached(env, f.id, polled ? 10 * 60e3 : undefined);
+      if (c) { if (window.bdCrumb) window.bdCrumb('temps réel : index ' + f.id); IX.push(indexTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); } } catch {} }));
+    const all = new Proxy({}, { get: (t, k) => { if (typeof k !== 'string' || k === '_byKey') return undefined; for (const x of IX) { const v = x.get(k); if (v) return v; } return undefined; },
+      has: (t, k) => IX.some((x) => x.has(k)), ownKeys: () => [], getOwnPropertyDescriptor: () => undefined });
+    mem.rt.set(cc || '', { at: Date.now(), data: all });
+    return all;
+  }
   const all = {};
   await Promise.all(feeds.map(async (f) => {
     try {
       // Copie R2 tenue à jour toutes les 30 s par le cron ; appel direct seulement en secours
       const polled = await isPolled(env, await config(env), f.id);
       const c = await rtCached(env, f.id, polled ? 10 * 60e3 : undefined);
-      if (c) { Object.assign(all, decodeTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); return; }
+      if (c) { if (typeof window !== 'undefined' && window.bdCrumb) window.bdCrumb('temps réel : ' + f.id); Object.assign(all, decodeTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); return; }
       if (polled) return; // jamais d'appel direct pour un flux suivi par le cron (quota du fournisseur)
       const [u, h] = withAuth(f);
       const r = await fetch(u, { headers: h, cf: { cacheTtl: 20, cacheEverything: true } });
