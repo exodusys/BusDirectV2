@@ -1336,6 +1336,11 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
           h+=`<br>· ${esc(e.name||e.id)}<br>&nbsp;&nbsp;Fichier n° <code>${e.h}</code> · du ${dd(e.d0)} au ${dd(e.d1)}`+
             `<br>&nbsp;&nbsp;${r?'Téléchargé '+(at?'le '+new Date(at).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'(date inconnue, avant cette version)')+(sz?' · '+fmtMo(sz):''):'Pas encore téléchargé'}` }
         el.insertAdjacentHTML('beforeend',h+'</div>') } }catch{}
+    // Réglages enregistrés dans Cloudflare (page Sources) : fréquence de mise à jour et validité du moteur
+    try{ const j=await (await fetch(CF_WORKER+'/settings',{cache:'no-store'})).json(), H=+j.updateHours||0, D=j.rtDays??7, S=+j.rtSpread||1;
+      const fq=H?({24:'chaque jour',168:'chaque semaine',720:'chaque mois',2160:'tous les 3 mois'}[H]||('toutes les '+H+' h')):'manuelle';
+      const vd=D?({30:'1 mois',90:'3 mois',180:'6 mois'}[D]||D+' jours'):'Total (tout le calendrier du GTFS)';
+      el.insertAdjacentHTML('beforeend',`<div style="margin-top:8px"><b>⚙️ Réglages des horaires</b><br>· Mise à jour des sources : ${H?'automatique · ':''}${fq}<br>· Validité du moteur : ${vd}<br>· Déploiement sur les téléphones : sur ${S} jour${S>1?'s':''}</div>`) }catch{}
   }catch{ el.textContent='Cache : taille indisponible' } finally{ cacheInfoBusy=false } }
 function clearDataCache(){
   if(!confirm('Vider le cache ? Les couleurs des lignes, quais et voies, trajets des véhicules et toutes les données gardées 90 jours seront retéléchargés. Les trajets à pied ne sont pas gardés : ils sont recalculés à chaque ouverture de la carte. Tes destinations, parcours suivis et réglages sont conservés.'))return;
