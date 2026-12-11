@@ -70,7 +70,7 @@ async function engineShapes(B, f, meta, segs, pats, prog) {
     const rStops = new Int32Array(nRS); { let p = 0; for (let i = 0; i < nRS; i++) rStops[i] = p += gz(); }
     const firstTrip = new Int32Array(R); { let o2 = 0; for (let r = 0; r < R; r++) { firstTrip[r] = o2; o2 += ntr[r]; } }
     const tTi = new Int32Array(nTr); { let p = 0; for (let i = 0; i < nTr; i++) tTi[i] = p += gz(); }
-    for (let i = 0; i < nTr; i++) get(); for (let i = 0; i < nTM; i++) get(); for (let i = 0; i < nS; i++) get(); for (let i = 0; i < nT2; i++) { get(); get(); }
+    for (let i = 0; i < nTr; i++) get(); for (let i = 0; i < nTM; i++) get(); let nTx = 0; for (let i = 0; i < nS; i++) nTx += get(); for (let i = 0; i < nTx; i++) { get(); get(); } // moteur découpé : seulement les correspondances des arrêts de la région (pas nT2)
     const nd = get(); for (let k = 0; k < nd; k++) { get(); const c = get(); for (let i = 0; i < c; i++) get(); }
     const L = get(); let X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L)));
     let S, Tr; if (X.v === 2) { S = X.s.la.map((la, i) => [la, X.s.lo[i]]); Tr = X.t.r; } else { S = X.s.map((s) => [s[2], s[3]]); Tr = X.t.map((t) => t[1]); }
