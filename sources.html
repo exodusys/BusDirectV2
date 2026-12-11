@@ -114,7 +114,6 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <div class="card" style="display:block"><b>🔄 Mise à jour des sources installées</b>
       <div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap;align-items:center"><select id="iAuto"><option value="1">Automatique · chaque jour</option><option value="7">Automatique · chaque semaine</option><option value="30">Automatique · chaque mois</option><option value="90">Automatique · chaque 3 mois</option><option value="0">Manuel</option></select><span class="meta" id="iAutoTxt"></span></div>
       <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center"><span class="meta">📅 Validité du moteur</span><select id="iVal"><option value="30">1 mois</option><option value="90">3 mois</option><option value="180">6 mois</option><option value="0">Total (tout le calendrier du GTFS)</option></select><span class="meta" id="iValTxt"></span></div>
-      <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center"><button class="pri" id="iSave">💾 Sauvegarder et mettre à jour</button><span class="meta" id="iDirty" style="color:#f59e0b"></span></div>
       <div class="meta" id="iRtdDates" style="margin-top:6px;font-size:12.5px;line-height:1.45"></div></div>
     <div id="stor" class="card" style="display:block"><b>Stockage Cloudflare R2</b><div class="meta">Calcul…</div></div>
     <div id="prog" class="card" style="display:none;flex-direction:column;align-items:stretch">
@@ -1367,31 +1366,17 @@ async function rtdDates(){ const el=$('iRtdDates'); if(!el) return;
   }catch(e){ el.textContent='' } }
 async function loadFreq(){try{const j=await (await fetch(LS('wurl')+'/settings',{cache:'no-store'})).json();
   if(j.rtSpread!=null&&$('iRts'))$('iRts').value=String(j.rtSpread);
-  const H=+j.updateHours; $('iAuto').value=String(H===0?0:[1,7,30,90].reduce((a,b)=>Math.abs(b*24-H)<Math.abs(a*24-H)?b:a)); const D=j.rtDays??7; $('iVal').value=String(D===0?0:[30,90,180].reduce((a,b)=>Math.abs(b-D)<Math.abs(a-D)?b:a)); SAVED={v:+$('iAuto').value,d:+$('iVal').value}; markDirty(); autoTxt(); depTxt() }catch(e){} rtdDates()}
+  const H=+j.updateHours; $('iAuto').value=String(H===0?0:[1,7,30,90].reduce((a,b)=>Math.abs(b*24-H)<Math.abs(a*24-H)?b:a)); const D=j.rtDays??7; $('iVal').value=String(D===0?0:[30,90,180].reduce((a,b)=>Math.abs(b-D)<Math.abs(a-D)?b:a)); autoTxt(); depTxt() }catch(e){} rtdDates()}
 function autoTxt(){ const v=+$('iAuto').value, d=+$('iVal').value;
   $('iAutoTxt').textContent=v?`Vérification ${{1:'chaque jour',7:'chaque semaine',30:'chaque mois',90:'tous les 3 mois'}[v]} : une source inchangée n’est pas retéléchargée.`:'Rien d’automatique : utilise « Tout mettre à jour » ou « Mettre à jour » sur une source.';
   $('iValTxt').textContent=d?`Le moteur contient les horaires des ${d} prochains jours (moins si le GTFS s’arrête avant). Fichier téléchargé une fois par téléphone, puis à chaque nouvelle version.`:'Le moteur contient tous les jours prévus par le calendrier du GTFS (jusqu’à sa date de fin, 400 jours max). Fichier plus gros, téléchargé une seule fois par version.' }
 function depTxt(){ const S=+($('iRts')?.value||1); if($('depTxt')) $('depTxt').textContent=`Chaque nouveau moteur est téléchargé par les téléphones sur ${S} jour${S>1?'s':''} (heure au hasard par téléphone), aussi après un horaire modifié.` }
-// Réglages enregistrés côté Worker (référence pour « Tout mettre à jour »)
-let SAVED=null;
-function isDirty(){ return SAVED&&(+$('iAuto').value!==SAVED.v||+$('iVal').value!==SAVED.d) }
-function markDirty(){ const d=isDirty(); $('iDirty').textContent=d?'⚠️ Modifications non enregistrées':''; $('iSave').disabled=false }
-async function saveSettings(v,d){ const S=+($('iRts')?.value||1);
-  const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:d,rtBlock:d?d+2:1,updateHours:v?v*24:0,rtSpread:S})});
-  const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error('Erreur '+r.status+' : '+(j.error||'jeton ?'));
-  SAVED={v,d}; markDirty(); return j }
-// Bouton : sauvegarde les nouveaux réglages puis lance la mise à jour
-$('iSave').onclick=async()=>{ const b=$('iSave'); b.disabled=true; const t=b.textContent; b.textContent='⏳ Enregistrement…';
-  try{ const j=await saveSettings(+$('iAuto').value,+$('iVal').value);
-    log((j.requeued?'🔄 '+j.requeued+' source(s) remises à indexer avec la nouvelle validité. ':'')+'✅ Réglages enregistrés.');
-    const r=await fetch(LS('wurl')+'/refresh',{method:'POST',headers:auth()});
-    log(r.ok?'Mise à jour générale lancée avec les nouveaux réglages.':'Erreur '+r.status+' (jeton ?)'); setTimeout(loadInst,8000)
-  }catch(e){ log(e.message.startsWith('Erreur')?e.message:'Erreur : '+e.message) }
-  b.textContent=t; b.disabled=false; rtdDates() };
-$('iVal').onchange=()=>{ autoTxt(); markDirty() };
-$('iAuto').onchange=()=>{ autoTxt(); markDirty() };
-// Étalement du déploiement : enregistré tout de suite, avec les réglages déjà sauvegardés
-$('iRts').onchange=async()=>{ depTxt(); if(!SAVED) return; try{ await saveSettings(SAVED.v,SAVED.d); log('✅ Réglage enregistré.') }catch(e){ log(e.message) } };
+async function saveAuto(){ const v=+$('iAuto').value, d=+$('iVal').value, S=+($('iRts')?.value||1);
+  try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:d,rtBlock:d?d+2:1,updateHours:v?v*24:0,rtSpread:S})});const j=await r.json().catch(()=>({}));
+    log(r.ok?((j.requeued?'🔄 '+j.requeued+' source(s) remises à indexer avec la nouvelle validité. ':'')+'✅ Réglage enregistré.'):'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)} rtdDates() }
+$('iVal').onchange=()=>{ autoTxt(); saveAuto() };
+$('iAuto').onchange=()=>{ autoTxt(); saveAuto() };
+$('iRts').onchange=()=>{ autoTxt(); depTxt(); saveAuto() };
 // Page Déploiement : moteurs publiés (horaires + adresses & lieux)
 async function loadDep(){ loadFreq(); const box=$('depList'); box.innerHTML='<p class="meta">Chargement…</p>';
   try{ const j=await (await fetch(LS('wurl')+'/engines',{cache:'no-store'})).json(), E=j.engines||[];
@@ -1419,8 +1404,6 @@ $('iPubTest').onclick=async()=>{
 };
 $('iRefresh').onclick=loadInst;$('iq').oninput=renderInst;
 $('iAll').onclick=async()=>{
-  // Reprend les réglages sauvegardés : les modifications non enregistrées sont annulées
-  if(isDirty()){ $('iAuto').value=String(SAVED.v); $('iVal').value=String(SAVED.d); autoTxt(); markDirty(); log('ℹ️ Modifications non enregistrées ignorées : mise à jour avec les réglages sauvegardés.') }
   try{const r=await fetch(LS('wurl')+'/refresh',{method:'POST',headers:auth()});log(r.ok?'Mise à jour générale lancée.':'Erreur '+r.status+' (jeton ?)');setTimeout(loadInst,8000)}catch(e){log('Erreur : '+e.message)}
 };
 
