@@ -103,7 +103,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-reg169'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-11-reg170'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -700,7 +700,7 @@ async function nextDepartures(dest,from,onMore){
   if(par){ const rs=await Promise.all(par); if(par.run===window.__parRun) for(const n of rs) if(n) all=nearestBoard(all.concat(onlyStop(n.itineraries))); }
   { let cur=d.nextPageCursor; const tEnd=Date.now()+15e3;
     if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all)))); // premiers parcours affichés tout de suite, le reste complète la liste
-    for(let p=0;p<8&&cur&&visCount(all)<5&&Date.now()<tEnd;p++){ try{ const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null; if(onMore&&visCount(all)<5) onMore(await fin(cleanList(all))) }catch{break} } }    
+    for(let p=0;p<8&&cur&&visCount(all)<5&&Date.now()<tEnd;p++){ try{ const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null }catch{break} } }    
   if(!all.length&&nearOn()&&(dest!==origDest||origDest.type==='STOP')){ // aucun trajet jusqu'à l'arrêt le plus proche : on essaie tous les arrêts proches
     window.__nearOff=true; try{ return await nextDepartures(origDest,from,onMore) } finally{ window.__nearOff=false } }
   all=nearestBoard(all);
@@ -1094,7 +1094,7 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   const existing=new Map([...box.querySelectorAll(':scope > .jr:not(.walk-tile)')].map(el=>[el.dataset.k,el]));
   const tpl=document.createElement('template'); let prev=null;
   lastJourneys.forEach(learnItineraryTracks);
-  prefetchCardTracks(list.slice(0,15)); prefetchWalkAreas(list);
+  prefetchCardTracks(list.slice(0,15)); /* chemins à pied : calculés seulement à l'ouverture d'un parcours ou de la carte (avant : jusqu'à 12 calculs à chaque affichage de la liste → plantages) */
   list.forEach((it,i)=>{
     if(hideStartWalkForDraggedPair) it._hideStartWalk=true;
     else if(it._hideStartWalk) delete it._hideStartWalk;
@@ -1167,10 +1167,7 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
     followTimeBar();
   });
   bindJourneys(box,null,false);
-  // moins de 5 parcours visibles (parcours passés, correspondances impossibles, filtrés) : on complète automatiquement (2 essais par liste)
-  if(selDest&&selDest.type!=='TRIP'&&!loading&&!moreBusy&&lastJourneys.length&&visCount(lastJourneys)<5){
-    const k=(selFrom?.uid||'me')+'>'+selDest.uid+(planTime?'@'+(+planTime):''); if(topUp.k!==k) topUp={k,n:0};
-    if(topUp.n<2){ topUp.n++; setTimeout(()=>{ if(!loading&&!moreBusy) loadMoreJourneys() },300) } }
+
 }
 let alignNow=false;
 // espace au-dessus de la liste (sous le bandeau de la date) : mémorisé par mode (app iOS / Safari) pour être juste dès l'affichage
@@ -3519,7 +3516,7 @@ const walkPrefetched=new Set();
 function prefetchWalkAreas(list,all){ (all?list:(list||[]).slice(0,4)).forEach(it=>(it.legs||[]).forEach((l,idx)=>{
   if(l.mode!=='WALK'||!l.from||!l.to||!Number.isFinite(+l.from.lat)||!Number.isFinite(+l.to.lat))return;
   const {fromP,toP}=walkLegEnds(it,idx), me=[+fromP.lon,+fromP.lat], k=walkKey(me,toP); if(walkPrefetched.has(k))return; walkPrefetched.add(k);
-  walkRouteOSM(me,toP).catch(()=>{}) })) }
+  walkRouteOSM(me,toP).then(r=>{ if(!r) walkPrefetched.delete(k) }).catch(()=>walkPrefetched.delete(k)) })) }
 // Ascenseurs, escaliers, escalators et rampes sur le chemin à pied (d'après les zones « Chemins à pied »)
 const walkFeatMem=new Map();
 function walkKind(t){ t=t||{}; if(t.highway==='elevator') return 'elev'; if(t.conveying&&t.conveying!=='no') return 'escal';
