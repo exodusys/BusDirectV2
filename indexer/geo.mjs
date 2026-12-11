@@ -82,7 +82,7 @@ const lines = (cmd, args) => { const p = spawn(cmd, args, { stdio: ['ignore', 'p
 // ---------- Collecte ----------
 export const GEO_TYPES = ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'walk', 'near'], GEO_DEFAULT = ['places', 'addr', 'poi', 'colors'];
 let TYPES = new Set(GEO_DEFAULT); // données choisies pour le pays en cours
-let colorsB = 0, colorRows = null, shapeSec = null, walkSec = null; // sections du moteur // taille du fichier des couleurs (affichée dans la page)
+let colorsB = 0, colorRows = null, shapeSec = null, walkSec = null, shapeRows = null, walkData = null; // sections du moteur // taille du fichier des couleurs (affichée dans la page)
 const streets = new Map(); // « rue|localité » → { n, z, c, h: [[numéro, lat, lon]] }
 const places = new Map();  // « nom|lat≈|lon≈ » → [nom, détail, lat, lon, poids]
 function addAddr(cc, street, num, loc, la, lo, canton = '') {
@@ -227,15 +227,14 @@ async function writeCountry(B, cc) {
   }));
   // ---------- Moteur adresses & lieux : UN fichier binaire hyper compressé par pays (tout ce qui est sélectionné) ----------
   // Format v1 : entiers variables, textes sans doublons, positions en entiers (1e-5°) en différences, numéros de maison en écarts au centre de la rue
-  let geoEng = null;
-  { let vb = new Uint8Array(1 << 22), vn = 0; const grow = (n) => { if (vn + n > vb.length) { const nb = new Uint8Array(Math.max(vb.length * 2, vn + n)); nb.set(vb.subarray(0, vn)); vb = nb; } };
+  const encEng = (SL, PL, colors, shS, wkS) => { let vb = new Uint8Array(1 << 22), vn = 0; const grow = (n) => { if (vn + n > vb.length) { const nb = new Uint8Array(Math.max(vb.length * 2, vn + n)); nb.set(vb.subarray(0, vn)); vb = nb; } };
     const put = (x) => { grow(5); x >>>= 0; while (x > 127) { vb[vn++] = (x & 127) | 128; x >>>= 7; } vb[vn++] = x; }, zz = (x) => put((x << 1) ^ (x >> 31));
     const S = [], SI = new Map(), si = (t) => { t = String(t ?? ''); let i = SI.get(t); if (i == null) { i = S.length; S.push(t); SI.set(t, i); } return i; };
     const E = [];
-    for (const s of streets.values()) { let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } la /= s.h.length; lo /= s.h.length;
+    for (const s of SL) { let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } la /= s.h.length; lo /= s.h.length;
       E.push({ t: 0, n: si(s.n), z: si(s.z), L: Math.round(la * 1e5), O: Math.round(lo * 1e5), h: s.h }); }
     const TC = { p: 1, o: 2, s: 3 };
-    for (const p of places.values()) E.push({ t: TC[p[6]] || 1, n: si(p[0]), z: si(p[1]), L: Math.round(p[2] * 1e5), O: Math.round(p[3] * 1e5), w: Math.round((p[4] || 0) * 10) });
+    for (const p of PL) E.push({ t: TC[p[6]] || 1, n: si(p[0]), z: si(p[1]), L: Math.round(p[2] * 1e5), O: Math.round(p[3] * 1e5), w: Math.round((p[4] || 0) * 10) });
     E.sort((a, b) => a.L - b.L || a.O - b.O);
     const enc = new TextEncoder(); put(1); put(S.length); for (const t of S) { const b = enc.encode(t); put(b.length); grow(b.length); vb.set(b, vn); vn += b.length; }
     put(E.length); let pL = 0, pO = 0;
@@ -244,8 +243,8 @@ async function writeCountry(B, cc) {
         for (const h of hs) { const m = /^(\d+)(.*)$/.exec(h[0]); if (m) { put(+m[1] + 1); put(m[2] ? si(m[2]) + 1 : 0); } else { put(0); put(si(h[0])); }
           zz(Math.round(h[1] * 1e5) - e.L); zz(Math.round(h[2] * 1e5) - e.O); } }
       else put(e.w); }
-    { const cb = new TextEncoder().encode(JSON.stringify(colorRows || [])); put(cb.length); grow(cb.length); vb.set(cb, vn); vn += cb.length; } // couleurs des lignes (OSM) dans le moteur
-    const secOff = {}; for (const [nm, sec] of [['sh', shapeSec], ['walk', walkSec]]) { const b = sec || new Uint8Array(0); put(b.length); grow(b.length); secOff[nm] = [vn, b.length]; vb.set(b, vn); vn += b.length; } // tracés des lignes, puis chemins à pied
+    { const cb = new TextEncoder().encode(JSON.stringify(colors || [])); put(cb.length); grow(cb.length); vb.set(cb, vn); vn += cb.length; } // couleurs des lignes (OSM) dans le moteur
+    const secOff = {}; for (const [nm, sec] of [['sh', shS], ['walk', wkS]]) { const b = sec || new Uint8Array(0); put(b.length); grow(b.length); secOff[nm] = [vn, b.length]; vb.set(b, vn); vn += b.length; } // tracés des lignes, puis chemins à pied
     // les suffixes de numéros (« a », « bis »…) ajoutés après l'écriture de la table : on la réécrit en tête
     const body = vb.slice(0, vn), head = (() => { let hb = [], x; const p2 = (v) => { v >>>= 0; while (v > 127) { hb.push((v & 127) | 128); v >>>= 7; } hb.push(v); };
       p2(1); p2(S.length); for (const t of S) { const b = enc.encode(t); p2(b.length); for (const x of b) hb.push(x); } return Uint8Array.from(hb); })();
@@ -253,13 +252,35 @@ async function writeCountry(B, cc) {
     let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = body[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; };
     get(); const n0 = get(); for (let i = 0; i < n0; i++) { const l = get(); q += l; }
     const all = new Uint8Array(head.length + body.length - q); all.set(head, 0); all.set(body.subarray(q), head.length);
-    const { brotliCompress, constants: ZC } = await import('node:zlib'), gzE = await new Promise((ok, ko) => brotliCompress(all, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: all.length } }, (e, b) => (e ? ko(e) : ok(b)))), hE = createHash('sha1').update(all).digest('hex').slice(0, 16), kE = `${pre}${hE}.bin`;
-    used.add(kE); if (!have.has(kE)) await B.put(kE, gzE, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'br', cacheControl: 'public, max-age=31536000, immutable' } });
-    let hist = [], oldAt = null; try { const mo = await B.get(`geo/${cc}/manifest.json`); if (mo) { const { gunzipSync } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); const om = JSON.parse(new TextDecoder().decode(u)); hist = om.engine?.hist || []; if (om.engine?.h === hE) oldAt = om.engine.at; } } catch {}
-    const how = process.env.GITHUB_EVENT_NAME === 'schedule' ? 'auto' : 'manuel';
-    if (!oldAt) hist = [...hist, { at: Date.now(), how, h: hE, b: gzE.length }].slice(-30); // nouvelle version publiée
     const off = {}; for (const k in secOff) if (secOff[k][1]) off[k] = [secOff[k][0] - q + head.length, secOff[k][1]]; // position des sections dans le fichier décompressé
-    geoEng = { off, h: hE, b: gzE.length, n: E.length, at: oldAt || Date.now(), how: oldAt ? (hist.at(-1)?.how || how) : how, hist }; console.log(`${cc} : moteur adresses & lieux — ${E.length} entrées, ${(gzE.length / 1e6).toFixed(1)} Mo compressé`); }
+    return { all, off, n: E.length }; };
+  // ---------- Moteur adresses & lieux découpé par région ----------
+  // • fichier de base du pays : villes, quartiers, lieux + couleurs des lignes (petit, téléchargé par tous)
+  // • un fichier par région (cases de 0,5° ≈ 50 km) : rues et numéros, POI, arrêts, tracés des lignes, chemins à pied
+  const { encShapes } = await import('./osrm.mjs'), { encWalk } = await import('./walk.mjs');
+  const { brotliCompress, constants: ZC } = await import('node:zlib');
+  const putEng = async (all) => { const gz = await new Promise((ok, ko) => brotliCompress(all, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: all.length } }, (e, b) => (e ? ko(e) : ok(b))));
+    const h = createHash('sha1').update(all).digest('hex').slice(0, 16), k = `${pre}${h}.bin`; used.add(k);
+    if (!have.has(k)) await B.put(k, gz, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'br', cacheControl: 'public, max-age=31536000, immutable' } });
+    return { h, b: gz.length }; };
+  const RG = 2, rkOf = (la, lo) => Math.floor(la * RG) + '_' + Math.floor(lo * RG);
+  const PL = [...places.values()], base = encEng([], PL.filter((p) => (p[6] || 'p') === 'p'), colorRows, null, null), bp = await putEng(base.all);
+  const RGN = new Map(), rg = (k) => RGN.get(k) || RGN.set(k, { s: [], p: [], sh: [], w: [], e: [] }).get(k);
+  for (const s of streets.values()) { let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } rg(rkOf(la / s.h.length, lo / s.h.length)).s.push(s); }
+  for (const p of PL) if ((p[6] || 'p') !== 'p') rg(rkOf(p[2], p[3])).p.push(p);
+  for (const r of shapeRows || []) rg(rkOf(r[1][1], r[1][0])).sh.push(r);
+  if (walkData) { for (const w of walkData.ways) { const ks = new Set(); for (const [a, b] of w[1]) ks.add(rkOf(a / 5e4, b / 5e4)); for (const k of ks) rg(k).w.push(w); } // tronçon à cheval : dans les deux régions
+    for (const e of walkData.elev || []) rg(rkOf(e[0] / 5e4, e[1] / 5e4)).e.push(e); }
+  const reg = {}; let total = bp.b, nAll = base.n, ri = 0;
+  for (const [k, x] of [...RGN].sort()) { PROG(92 + (ri++ / RGN.size) * 6, `moteur : région ${ri} / ${RGN.size}`);
+    const e = encEng(x.s, x.p, [], x.sh.length ? encShapes(x.sh) : null, x.w.length ? encWalk(x.w, x.e) : null), r = await putEng(e.all);
+    reg[k] = { h: r.h, b: r.b, off: e.off }; total += r.b; nAll += e.n; }
+  const hE = createHash('sha1').update(bp.h + '|' + Object.entries(reg).map(([k, v]) => k + ':' + v.h).join(',')).digest('hex').slice(0, 16);
+  let hist = [], oldAt = null; try { const mo = await B.get(`geo/${cc}/manifest.json`); if (mo) { const { gunzipSync } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); const om = JSON.parse(new TextDecoder().decode(u)); hist = om.engine?.hist || []; if (om.engine?.hv === hE) oldAt = om.engine.at; } } catch {}
+  const how = process.env.GITHUB_EVENT_NAME === 'schedule' ? 'auto' : 'manuel';
+  if (!oldAt) hist = [...hist, { at: Date.now(), how, h: hE, b: total }].slice(-30); // nouvelle version publiée
+  const geoEng = { h: bp.h, off: base.off, hv: hE, rg: RG, reg, b: total, n: nAll, at: oldAt || Date.now(), how: oldAt ? (hist.at(-1)?.how || how) : how, hist };
+  console.log(`${cc} : moteur adresses & lieux — base ${(bp.b / 1e6).toFixed(2)} Mo + ${RGN.size} régions, ${(total / 1e6).toFixed(1)} Mo en tout (plus grosse région ${(Math.max(0, ...Object.values(reg).map((v) => v.b)) / 1e6).toFixed(2)} Mo)`);
   await B.put(`geo/${cc}/manifest.json`, await gzipA(JSON.stringify({ at: new Date().toISOString(), shards: man, engine: geoEng })), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
   const gone = [...have].filter((k) => !used.has(k));
   for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000));
@@ -331,7 +352,7 @@ export async function main(B) {
     try {
       if (cc === 'CH' || cc === 'LI') { if (TYPES.has('addr')) await swisstopo(cc, cc === 'CH' ? SWISSTOPO_CSV : SWISSTOPO_LI); await osm(cc, false); }
       else await osm(cc, true);
-      let colors = 0; colorsB = 0; colorRows = null; shapeSec = null; walkSec = null;
+      let colors = 0; colorsB = 0; colorRows = null; shapeSec = null; walkSec = null; shapeRows = null; walkData = null;
       if (TYPES.has('colors')) colors = await osmColors(cc);
       // tracés des lignes (OSRM) et chemins à pied (osmium) calculés EN MÊME TEMPS (indépendants, tous les cœurs utilisés)
       let shapes = null, walk = null;
@@ -339,13 +360,13 @@ export async function main(B) {
         await status(`${cc} : tracés des lignes et chemins à pied`, cc);
         const { buildShapes } = await import('./osrm.mjs');
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
-        try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); shapeSec = shapes?.sec || null; }
+        try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); shapeSec = shapes?.sec || null; shapeRows = shapes?.rows || null; }
         catch (e) { console.error(`${cc} tracés : ${e.message}`); st.errors[cc] = 'tracés : ' + e.message; }
       } else { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); } })();
       const walkP = (async () => { const W = await import('./walk.mjs');
         if (TYPES.has('walk')) {
           const stopsP = shapesP.then(() => { const s = []; for (const p of places.values()) if (p[6] === 's') s.push([p[3], p[2]]); if (shapes?.stops) for (const x of shapes.stops) s.push(x); return s; });
-          try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopsP); walkSec = walk?.sec || null; }
+          try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopsP); walkSec = walk?.sec || null; walkData = walk ? { ways: walk.ways, elev: walk.elev } : null; }
           catch (e) { console.error(`${cc} chemins à pied : ${e.message}`); st.errors[cc] = 'chemins à pied : ' + e.message; } }
         else await W.removeWalk(B, cc).catch(() => {}); })();
       await Promise.all([shapesP, walkP]);

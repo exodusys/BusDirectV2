@@ -50,10 +50,11 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
   }
   await new Promise((r) => ch.on('close', r));
   rmSync(f, { force: true });
-  // zones utiles : cases de 0,01° (≈ 1 km) autour de chaque arrêt → on ne garde que les chemins à moins d'environ 1 à 2 km d'un arrêt
+  // zones utiles : seulement les chemins à moins d'environ 500 m d'un arrêt
   { const stops = (await stopsP) || [], near = new Set();
-    for (const [lo, la] of stops) { const a = Math.floor(la * 100), b = Math.floor(lo * 100); for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) near.add((a + i) * 100000 + (b + j)); }
-    if (near.size) { let k = 0; for (const w of ways) if (w[1].some(([a, b]) => near.has(Math.floor(a / 500) * 100000 + Math.floor(b / 500)))) ways[k++] = w; ways.length = k; } }
+    // cases de 0,0025° (≈ 280 m × 190 m) : arrêt ± 2 cases → chemins à environ 500 m d'un arrêt au plus
+    for (const [lo, la] of stops) { const a = Math.floor(la * 400), b = Math.floor(lo * 400); for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) near.add((a + i) * 1000000 + (b + j)); }
+    if (near.size) { let k = 0; for (const w of ways) if (w[1].some(([a, b]) => near.has(Math.floor(a / 125) * 1000000 + Math.floor(b / 125)))) ways[k++] = w; ways.length = k; } }
   for (const [, pts] of ways) for (const [a, b] of pts) { const k = K(a, b); use.set(k, (use.get(k) || 0) + 1); }
   prog(60, 'chemins à pied : simplification');
   // simplification entre carrefours (les points partagés par plusieurs tronçons sont toujours gardés : le réseau reste relié)
@@ -70,6 +71,19 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
   // ordre géographique (zones de 0,02°) : points voisins → petits écarts → meilleure compression
   const tk = (w) => Math.floor(w[1][0][0] / 1000) * 100000 + Math.floor(w[1][0][1] / 1000);
   ways.sort((x, y) => tk(x) - tk(y) || x[1][0][0] - y[1][0][0]);
+  const sec = encWalk(ways, elev);
+  await removeWalk(B, cc).catch(() => {}); // anciennes zones séparées
+  console.log(`${cc} : chemins à pied — ${ways.length} tronçons, ${before} → ${after} points, ${elev.length} ascenseurs, section ${(sec.length / 1e6).toFixed(1)} Mo avant compression`);
+  return { tiles: ways.length, written: 0, bytes: 0, sec, ways, elev };
+}
+export async function removeWalk(B, cc) {
+  const pre = `geo/${cc}/walk/`; const keys = []; let cur;
+  do { const l = await B.list({ prefix: pre, cursor: cur, limit: 1000 }); l.objects.forEach((o) => keys.push(o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
+  for (let j = 0; j < keys.length; j += 1000) await B.delete(keys.slice(j, j + 1000)).catch(() => {});
+}
+
+// Section « chemins à pied » du moteur (tronçons [classe, points en unités de 2e-5°], ascenseurs)
+export function encWalk(ways, elev) {
   const Wr = () => { let b = new Uint8Array(1 << 20), m = 0; const g = (k) => { if (m + k > b.length) { const nb = new Uint8Array(Math.max(b.length * 2, m + k)); nb.set(b.subarray(0, m)); b = nb; } };
     return { byte(x) { g(1); b[m++] = x; }, put(x) { g(5); x >>>= 0; while (x > 127) { b[m++] = (x & 127) | 128; x >>>= 7; } b[m++] = x; }, zz(x) { this.put((x << 1) ^ (x >> 31)); }, out: () => b.subarray(0, m) }; };
   const Hd = Wr(), Cl = Wr(), Np = Wr(), Co = Wr(), Ev = Wr();
@@ -79,12 +93,5 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
   elev.sort((x, y) => x[0] - y[0]); Ev.put(elev.length); { let a = 0, b = 0; for (const [x, y] of elev) { Ev.zz(x - a); Ev.zz(y - b); a = x; b = y; } }
   const parts = [Hd.out(), Cl.out(), Np.out(), Co.out(), Ev.out()], sec = new Uint8Array(parts.reduce((s, x) => s + x.length, 0));
   { let q = 0; for (const x of parts) { sec.set(x, q); q += x.length; } }
-  await removeWalk(B, cc).catch(() => {}); // anciennes zones séparées
-  console.log(`${cc} : chemins à pied — ${ways.length} tronçons, ${before} → ${after} points, ${elev.length} ascenseurs, section ${(sec.length / 1e6).toFixed(1)} Mo avant compression`);
-  return { tiles: ways.length, written: 0, bytes: 0, sec };
-}
-export async function removeWalk(B, cc) {
-  const pre = `geo/${cc}/walk/`; const keys = []; let cur;
-  do { const l = await B.list({ prefix: pre, cursor: cur, limit: 1000 }); l.objects.forEach((o) => keys.push(o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
-  for (let j = 0; j < keys.length; j += 1000) await B.delete(keys.slice(j, j + 1000)).catch(() => {});
+  return sec;
 }
