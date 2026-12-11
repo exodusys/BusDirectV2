@@ -109,7 +109,7 @@ async function realtimeLoad(env, cc) {
   if (typeof window !== 'undefined') { // téléphone : seulement les retards des courses affichées (décodées à la demande, pas tout le pays)
     const IX = [];
     await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), c = await rtCached(env, f.id, polled ? 10 * 60e3 : undefined);
-      if (c) { if (window.bdCrumb) window.bdCrumb('temps réel : index ' + f.id); IX.push(indexTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); } } catch {} }));
+      if (c) { if (window.bdCrumb) window.bdCrumb('temps réel : index ' + f.id); IX.push(indexTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } } catch (e) { if (window.bdLog) window.bdLog('temps réel : erreur ' + e.message); } }));
     const all = new Proxy({}, { get: (t, k) => { if (typeof k !== 'string' || k === '_byKey') return undefined; for (const x of IX) { const v = x.get(k); if (v) return v; } return undefined; },
       has: (t, k) => IX.some((x) => x.has(k)), ownKeys: () => [], getOwnPropertyDescriptor: () => undefined });
     mem.rt.set(cc || '', { at: Date.now(), data: all });
@@ -807,14 +807,20 @@ function rtDecode(u) {
   const nS = get(), R = get(), nTr = get(), nT2 = get();
   const rSO = new Int32Array(R + 1), rTO = new Int32Array(R + 1), rHO = new Int32Array(R + 1);
   for (let r = 0; r < R; r++) { const n = get(), m = get(); rSO[r + 1] = rSO[r] + n; rTO[r + 1] = rTO[r] + m; rHO[r + 1] = rHO[r] + n * m * 2; }
-  const nRS = rSO[R], rStops = new Int32Array(nRS), tTi = new Int32Array(nTr), tSh = new Int32Array(nTr), tm = new Int32Array(rHO[R]);
+  const nRS = rSO[R], rStops = new Int32Array(nRS), tTi = new Int32Array(nTr), tSh = new Int32Array(nTr), tm = new Int16Array(rHO[R]); // minutes directement (plus de grand tableau temporaire en secondes)
+  const CR = typeof window !== 'undefined' && window.bdCrumb ? window.bdCrumb : () => {}; CR('moteur : décodage (' + nTr + ' courses, ' + rHO[R] + ' horaires)');
   { let p = 0; for (let i = 0; i < nRS; i++) rStops[i] = p += gz(); }
   { let p = 0; for (let i = 0; i < nTr; i++) tTi[i] = p += gz(); }
   for (let i = 0; i < nTr; i++) tSh[i] = get() ? 86400 : 0;
-  for (let r = 0; r < R; r++) { const n2 = (rSO[r + 1] - rSO[r]) * 2, m = rTO[r + 1] - rTO[r], ho = rHO[r];
-    for (let j = 0; j < m; j++) { const o = ho + j * n2;
-      if (j === 0) for (let i = 0; i < n2; i++) tm[o + i] = gz() + (i ? tm[o + i - 1] : 0);
-      else for (let i = 0; i < n2; i++) tm[o + i] = tm[o + i - n2] + gz() + (i ? tm[o + i - 1] - tm[o + i - 1 - n2] : 0); } }
+  { let cur = new Int32Array(64), prv = new Int32Array(64); // secondes exactes : seulement la ligne en cours et la précédente
+    for (let r = 0; r < R; r++) { const n2 = (rSO[r + 1] - rSO[r]) * 2, m = rTO[r + 1] - rTO[r], ho = rHO[r];
+      if (cur.length < n2) { cur = new Int32Array(n2); prv = new Int32Array(n2); }
+      for (let j = 0; j < m; j++) { const o = ho + j * n2;
+        if (j === 0) for (let i = 0; i < n2; i++) cur[i] = gz() + (i ? cur[i - 1] : 0);
+        else for (let i = 0; i < n2; i++) cur[i] = prv[i] + gz() + (i ? cur[i - 1] - prv[i - 1] : 0);
+        for (let i = 0; i < n2; i++) tm[o + i] = Math.floor(cur[i] / 60);
+        const t = prv; prv = cur; cur = t; } } }
+  CR('moteur : horaires décodés');
   const trO = new Int32Array(nS + 1); for (let i = 0; i < nS; i++) trO[i + 1] = trO[i] + get();
   const trTo = new Int32Array(nT2), trSec = new Int32Array(nT2);
   for (let i = 0; i < nS; i++) for (let o = trO[i]; o < trO[i + 1]; o++) { trTo[o] = i + gz(); trSec[o] = get(); }
@@ -824,7 +830,7 @@ function rtDecode(u) {
   let days = null, X = null;
   if (ver >= 3) { days = new Map(); const nd = get();
     for (let k = 0; k < nd; k++) { const y = get(), c = get(), on = new Uint8Array((nTr + 7) >> 3); let p = 0; for (let i = 0; i < c; i++) { p += get(); on[p >> 3] |= 1 << (p & 7); } days.set(y, on); } }
-  if (ver >= 4) { const L = get(); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L;
+  if (ver >= 4) { const L = get(); CR('moteur : arrêts et lignes (' + Math.round(L / 1024) + ' Ko)'); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L;
     if (X && X.v === 2) { // format compact : on reconstruit les lignes habituelles
       const S = X.s, G = S.g || 10, s = new Array(S.id.length);
       for (let i = 0; i < s.length; i++) { const la = S.la[i], lo = S.lo[i]; s[i] = [S.id[i], S.names[S.n[i]], la, lo, S.p[i], S.kx[i] || (Math.floor(la * G) + '_' + Math.floor(lo * G))]; }
@@ -833,8 +839,8 @@ function rtDecode(u) {
       X = { s, r: X.r, h: X.h, t: null, tc: { p: T.p, s: T.s, r: T.r, h: T.h, sh: T.sh, cp }, c: X.c }; } }
   let chg = null; if (X && X.c) { chg = new Int32Array(nS); for (const [g, t] of Object.entries(X.c)) chg[+g] = t; } // temps de changement officiels (gares) // affichage : arrêts, lignes, directions, courses
   // horaires en minutes (2 octets au lieu de 4) : lus avec D.tmU = 60
-  const tm16 = new Int16Array(tm.length); for (let i = 0; i < tm.length; i++) { const v = tm[i]; tm16[i] = Math.floor(v / 60); } // valeurs négatives possibles (courses de la veille après minuit) : Int16 signé
-  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm: tm16, tmU: 60, srO, srR, srP, trO, trTo, trSec, days, X, chg };
+  CR('moteur : décodé');
+  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, tmU: 60, srO, srR, srP, trO, trTo, trSec, days, X, chg };
 }
 // course n° gi : [id, ligne, direction, tracé] (lue dans les colonnes ; D.gmap = numéro d'origine si le fichier a été réduit au jour)
 function xT(D, gi) { const X = D.X; if (!X) return null; if (D.gmap) gi = D.gmap[gi]; if (X.t) return X.t[gi];
@@ -961,8 +967,8 @@ async function rtData0(env, I, ymd) {
 }
 async function rtFile(env, I, h, ymd) {
   const PH = typeof window !== 'undefined' && ymd, key = `idx/${I.id}/o/${h}.json` + (PH ? '|' + ymd : ''); let p = rtMem.get(key);
-  if (!p) { p = (async () => { const o = await env.BUCKET.get(key.split('|')[0]); if (!o) { ENGERR = I.id + ' : fichier moteur absent (' + h + ')'; return null; } const u = await bytesOf(o);
-      if (I.rtv === 2) { let D; try { D = rtDecode(u); } catch (e) { ENGERR = I.id + ' décodage (' + u.length + ' o) : ' + e.message; throw e; } if (D && PH && D.days) { try { D = rtCompact(D, ymd) || D; } catch (e) { ENGERR = I.id + ' réduction : ' + e.message; } }
+  if (!p) { p = (async () => { if (typeof window !== 'undefined' && window.bdCrumb) window.bdCrumb('moteur : lecture ' + h); const o = await env.BUCKET.get(key.split('|')[0]); if (!o) { ENGERR = I.id + ' : fichier moteur absent (' + h + ')'; return null; } const u = await bytesOf(o);
+      if (I.rtv === 2) { let D; try { D = rtDecode(u); } catch (e) { ENGERR = I.id + ' décodage (' + u.length + ' o) : ' + e.message; throw e; } if (D && PH && D.days) { try { if (window.bdCrumb) window.bdCrumb('moteur : réduction au jour'); D = rtCompact(D, ymd) || D; } catch (e) { ENGERR = I.id + ' réduction : ' + e.message; } }
       if (D && PH) { const L = ENGDAYS.get(I.id) || []; L.push(D); while (L.length > 3) L.shift(); ENGDAYS.set(I.id, L); } if (D && D.X) ENG.set(I.id, D); return D; }
       const a = new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2);
       const np = a[0], sec = (i) => a.subarray(a[1 + i], i + 1 < np ? a[2 + i] : a.length);
