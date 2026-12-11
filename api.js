@@ -1195,6 +1195,16 @@ export async function kindsOf(env) {
     for (const h of [...Object.values(I.rt || {}), ...Object.values(I.rtPrev || {})]) K.set(`idx/${I.id}/o/${h}.json`, 'moteur'); }
   return K;
 }
+// Détail de chaque fichier du moteur (Paramètres) : source, période couverte, utilisé aujourd'hui ou non
+export async function engineFiles(env) {
+  const F = new Map(), now = Date.now();
+  for (const x of await infos(env)) { const today = x.rt ? x.rt[localYmd(x.tz, now)] : null;
+    for (const [rt, prev] of [[x.rt, false], [x.rtPrev, true]]) { if (!rt) continue; const by = {};
+      for (const [d, h] of Object.entries(rt)) (by[h] || (by[h] = [])).push(+d);
+      for (const [h, ds] of Object.entries(by)) { const k = `idx/${x.id}/o/${h}.json`; if (F.has(k)) continue; ds.sort();
+        F.set(k, { name: x.name || x.id, h, d0: ds[0], d1: ds[ds.length - 1], today: h === today, prev }); } } }
+  return F;
+}
 export async function usedIndex(env) {
   const ids = (await config(env)).filter((f) => f.kind === 'static').map((f) => f.id), used = new Set(), ok = new Set();
   for (const id of ids) { const I = await info(env, id).catch(() => null); if (!I || !I.h) continue; ok.add(id);

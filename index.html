@@ -607,7 +607,7 @@ function localApi(){
         customMetadata:{ at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } };
     const env={ BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } }, has:async k=>{ if(MEM.has(k)) return true; try{ const c=await r2Cache(); return !!(c&&await c.match(k)) }catch{ return false } }, // fichier déjà dans le téléphone ?
       CFG:{ get:async k=>{ if(k!=='feeds') return null; /* liste des sources : compartiment public (le Worker seulement si le fichier n'existe pas encore) */ const p=await r2fetchNet('pub/feeds.json').catch(()=>null); if(p&&p.ok) return p.text(); const r=await f0(CF_WORKER+'/pubcfg'); return r.ok?r.text():'[]' }, put:async()=>{} } };
-    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r)=>m.warmEngine?m.warmEngine(env,r,pos?.lat,pos?.lon):null; run.engineInfo=()=>m.engineInfo?m.engineInfo(env):[]; run.kindsOf=()=>m.kindsOf?m.kindsOf(env):new Map(); run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b)=>m.warmLight?m.warmLight(env,a,b):null; return run;
+    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r)=>m.warmEngine?m.warmEngine(env,r,pos?.lat,pos?.lon):null; run.engineInfo=()=>m.engineInfo?m.engineInfo(env):[]; run.kindsOf=()=>m.kindsOf?m.kindsOf(env):new Map(); run.engineFiles=()=>m.engineFiles?m.engineFiles(env):new Map(); run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b)=>m.warmLight?m.warmLight(env,a,b):null; return run;
   }).catch(e=>{ localApiP=null; throw e });
 }
 // Préchauffage : liste des sources, index et temps réel chargés dès l'ouverture, puis toutes les 30 s seulement quand une liste ou la carte est ouverte (le flux suisse pèse plusieurs Mo)
@@ -1320,13 +1320,17 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
         const m=/(idx\/[^?#]+\.json)/.exec(decodeURIComponent(u)), key=m&&m[1];
         let ty=/\/geo\//.test(u)?'geo':/meta\.json/.test(u)?'meta':/search\.json/.test(u)?'search':/\/rt\/|realtime|\.pb/.test(u)?'rt':/feeds\.json|\/pub\//.test(u)?'pub':'idx';
         if(ty==='idx'&&key){ try{ KIND=KIND||await (await localApi()).kindsOf(); ty=KIND.get(key)||'ancien' }catch{ ty='ancien' } }
-        (det[ty]||(det[ty]={n:0,b:0})).n++; det[ty].b+=n } } } }catch{}
+        (det[ty]||(det[ty]={n:0,b:0,f:[]})).n++; det[ty].b+=n; if(key) det[ty].f.push({key,b:n,at:+r.headers.get('X-BD-At')||0}) } } } }catch{}
     let tot=null, quota=null; try{ const e=await navigator.storage?.estimate?.(); if(e){ tot=e.usage; quota=e.quota } }catch{}
     el.innerHTML=`<b>Téléchargé de Cloudflare : ${fmtMo(cf)}</b> (${nf.toLocaleString('fr-CH')} fichiers)<br>`+
       `· Horaires (arrêts, départs, courses, calendriers) : ${fmtMo(cats.horaires)}<br>· Adresses, lieux, tracés, chemins à pied : ${fmtMo(cats.adresses)}${cats.autre?`<br>· Autres : ${fmtMo(cats.autre)}`:''}<br>`+
       `· Données gardées 90 jours (couleurs, quais…) : ${fmtMo(ls)}`+(tot!=null?`<br>Total utilisé par le site exodusys.github.io sur le téléphone : <b>${fmtMo(tot)}</b>${quota?' sur '+fmtMo(quota)+' disponibles':''}<br><span style="opacity:.75">Ce total est calculé par iOS pour tout le site (toutes tes apps sur exodusys.github.io, ex. Météo Pro) et inclut le cache web de Safari et des marges d’iOS : il ne baisse pas forcément tout de suite après « Vider ».${others.length?' Autres données présentes : '+esc(others.slice(0,6).join(', '))+'.':''}</span>`:'');
     { const L={moteur:'⚡ Moteur rapide (horaires, arrêts, lignes, courses)',meta:'Index des sources (meta.json)',pub:'Liste des sources',search:'Recherche d’arrêts par nom',rt:'Temps réel (retards)',geo:'Tracés, adresses, chemins à pied',b:'Anciens fichiers de courses (secours)',t:'Anciens fichiers d’arrêts par zone (secours)',D:'Anciens fichiers de départs par zone (secours)',c:'Calendriers (secours)',ancien:'Restes d’anciens index (inutilisés)'};
-      const rows=Object.entries(det).sort((a,b)=>b[1].b-a[1].b).map(([k,v])=>`· ${L[k]||k} : ${fmtMo(v.b)} (${v.n} fichier${v.n>1?'s':''})`);
+      let EF=new Map(); try{ EF=await (await localApi()).engineFiles() }catch{}
+      const dd=y=>{ y=String(y||''); return y?y.slice(6)+'.'+y.slice(4,6)+'.'+y.slice(0,4):'' };
+      const sub=f=>{ const e=EF.get(f.key), st=!e?'ancien, plus utilisé':e.today?'✅ utilisé aujourd’hui':e.prev?'version précédente (déploiement en cours)':'pour d’autres jours';
+        return `<br>&nbsp;&nbsp;&nbsp;– ${esc(e?e.name:f.key.split('/')[1]||f.key)} : <b>${fmtMo(f.b)}</b>${e?` · du ${dd(e.d0)} au ${dd(e.d1)}`:''} · ${st}` };
+      const rows=Object.entries(det).sort((a,b)=>b[1].b-a[1].b).map(([k,v])=>`· ${L[k]||k} : ${fmtMo(v.b)} (${v.n} fichier${v.n>1?'s':''})`+(k==='moteur'||k==='ancien'?v.f.sort((a,b)=>b.b-a.b).map(sub).join(''):''));
       if(rows.length) el.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>📂 Détail des fichiers</b><br>'+rows.join('<br>')+'</div>') }
     // Moteur rapide : fichier utilisé aujourd'hui, période couverte et date de téléchargement dans le téléphone
     try{ const run=await localApi(), E=await (run.engineInfo?run.engineInfo():[]), c=await r2Cache(), dd=y=>{ y=String(y); return y.slice(6)+'.'+y.slice(4,6)+'.'+y.slice(0,4) };
