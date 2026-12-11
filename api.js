@@ -240,9 +240,9 @@ function trimSeg(c, a, b) {
   return out.length > 1 ? out : c;
 }
 // Tracés des lignes : section « sh » du moteur adresses & lieux (geo/<pays>/manifest.json → engine.off.sh)
-function shEngine(env, cc) { let p = mem.geoSh.get('eng:' + cc); if (p !== undefined) return p;
+function shEngine(env, cc, rk) { const mk = 'eng:' + cc + '/' + (rk || ''); let p = mem.geoSh.get(mk); if (p !== undefined) return p;
   p = (async () => { const mo = await env.BUCKET.get(`geo/${cc}/manifest.json`).catch(() => null); if (!mo) return null;
-    const m = JSON.parse(new TextDecoder().decode(await bytesOf(mo))), e = m && m.engine; if (!e || !e.off || !e.off.sh) return null;
+    const m = JSON.parse(new TextDecoder().decode(await bytesOf(mo))), e0 = m && m.engine, e = e0 && e0.reg ? rk && e0.reg[rk] : e0; if (!e || !e.off || !e.off.sh) return null; // moteur découpé : région du tronçon
     const o = await env.BUCKET.get(`geo/${cc}/o/${e.h}.bin`).catch(() => null); if (!o) return null;
     const u = (await bytesOf(o)).subarray(e.off.sh[0], e.off.sh[0] + e.off.sh[1]); let q = 0;
     const get = () => { let x = 0, sh = 0, b; do { b = u[q++]; x |= (b & 127) << sh; sh += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
@@ -251,7 +251,7 @@ function shEngine(env, cc) { let p = mem.geoSh.get('eng:' + cc); if (p !== undef
     for (let i = 0; i < n; i++) { N[i] = get(); S[i + 1] = S[i] + N[i]; }
     const C = new Int32Array(S[n] * 2); for (let i = 0; i < C.length; i++) C[i] = gz();
     return { H, S, C, n }; })().catch(() => null);
-  mem.geoSh.set('eng:' + cc, p); return p; }
+  mem.geoSh.set(mk, p); return p; }
 function shLookup(P, h, a) { let lo = 0, hi = P.n - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (P.H[m] < h) lo = m + 1; else if (P.H[m] > h) hi = m - 1; else {
     const out = []; let la = Math.round(a[1] * 1e5), ln = Math.round(a[0] * 1e5); for (let k = P.S[m]; k < P.S[m + 1]; k++) { la += P.C[2 * k]; ln += P.C[2 * k + 1]; out.push([ln / 1e5, la / 1e5]); } return out; } }
   return null; }
@@ -260,7 +260,7 @@ async function geoShape(env, I, rtype, pts) {
   let out = []; let any = false;
   for (let j = 0; j + 1 < pts.length; j++) {
     const a = pts[j], b = pts[j + 1], h = fnv(k + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5));
-    const pack = await shEngine(env, cc); if (!pack && j === 0) return null; // pas de tracés pour ce pays
+    const pack = await shEngine(env, cc, Math.floor(a[1] * 2) + '_' + Math.floor(a[0] * 2)); // région de l'arrêt de départ du tronçon
     const enc = pack && shLookup(pack, h, a);
     if (enc) { out.push(...trimSeg(enc, a, b)); any = true; mem.shHit = (mem.shHit || 0) + 1; } else { out.push(a, b); mem.shMiss = (mem.shMiss || 0) + 1; } // tracé posé sur la route (sinon ligne droite entre arrêts)
   }
@@ -806,6 +806,37 @@ async function rtData(env, I, ymd) {
   if (!D0.days) return D0;
   const on = D0.days.get(ymd); return on ? { ...D0, on } : null; // fichier par bloc : courses qui roulent ce jour-là
 }
+// ---- Moteur découpé par régions (cases de 0,5° ≈ 50 km) ----
+const ZSET = new Map(); // source → régions voulues (départ, arrivée, entre les deux, arrêts consultés)
+function zonesFor(P) { const z = new Set(), add = (la, lo) => { for (const a of [la - 0.15, la, la + 0.15]) for (const b of [lo - 0.2, lo, lo + 0.2]) z.add(Math.floor(a * 2) + '_' + Math.floor(b * 2)); };
+  for (const p of P) add(p.lat, p.lon);
+  for (let i = 1; i < P.length; i++) { const a = P[i - 1], b = P[i], n = Math.ceil(Math.max(Math.abs(a.lat - b.lat), Math.abs(a.lon - b.lon)) / 0.1); for (let k = 1; k < n; k++) add(a.lat + (b.lat - a.lat) * k / n, a.lon + (b.lon - a.lon) * k / n); }
+  return z; }
+function zoneAdd(I, la, lo) { const s = ZSET.get(I.id); if (!s) return; for (const z of zonesFor([{ lat: la, lon: lo }])) s.add(z); }
+function rtHashes(I) { const out = []; for (const v of [...Object.values(I.rt || {}), ...Object.values(I.rtPrev || {})]) { if (typeof v === 'string') out.push(v); else if (v) out.push(...Object.values(v)); } return [...new Set(out)]; }
+// Assemble plusieurs régions en un seul horaire (mêmes numéros d'arrêts et de courses dans toutes les régions ; lignes en double gardées une fois)
+function rtMerge(L) {
+  const nS = L[0].nS, keep = [], seen = new Set();
+  for (const D of L) for (let r = 0; r < D.R; r++) { const k = D.rStops.subarray(D.rSO[r], D.rSO[r + 1]).join(','); if (seen.has(k)) continue; seen.add(k); keep.push([D, r]); }
+  const R = keep.length, rSO = new Int32Array(R + 1), rTO = new Int32Array(R + 1), rHO = new Int32Array(R + 1);
+  keep.forEach(([D, r], i) => { rSO[i + 1] = rSO[i] + D.rSO[r + 1] - D.rSO[r]; rTO[i + 1] = rTO[i] + D.rTO[r + 1] - D.rTO[r]; rHO[i + 1] = rHO[i] + D.rHO[r + 1] - D.rHO[r]; });
+  const nTr = rTO[R], rStops = new Int32Array(rSO[R]), tTi = new Int32Array(nTr), tSh = new Int32Array(nTr), tm = new Int32Array(rHO[R]), xt = new Array(nTr), days = new Map();
+  for (const D of L) if (D.days) for (const y of D.days.keys()) if (!days.has(y)) days.set(y, new Uint8Array((nTr + 7) >> 3));
+  keep.forEach(([D, r], i) => { rStops.set(D.rStops.subarray(D.rSO[r], D.rSO[r + 1]), rSO[i]); tm.set(D.tm.subarray(D.rHO[r], D.rHO[r + 1]), rHO[i]);
+    for (let j = 0, m = D.rTO[r + 1] - D.rTO[r]; j < m; j++) { const gi = D.rTO[r] + j, ni = rTO[i] + j; tTi[ni] = D.tTi[gi]; tSh[ni] = D.tSh[gi]; xt[ni] = D.X ? D.X.t[gi] : null;
+      if (D.days) for (const [y, on] of D.days) if (on[gi >> 3] & (1 << (gi & 7))) days.get(y)[ni >> 3] |= 1 << (ni & 7); } });
+  const trO = new Int32Array(nS + 1), src = new Array(nS); for (let s = 0; s < nS; s++) { const D = L.find((d) => d.trO[s + 1] > d.trO[s]); src[s] = D; trO[s + 1] = trO[s] + (D ? D.trO[s + 1] - D.trO[s] : 0); }
+  const trTo = new Int32Array(trO[nS]), trSec = new Int32Array(trO[nS]);
+  for (let s = 0; s < nS; s++) { const D = src[s]; if (!D) continue; trTo.set(D.trTo.subarray(D.trO[s], D.trO[s + 1]), trO[s]); trSec.set(D.trSec.subarray(D.trO[s], D.trO[s + 1]), trO[s]); }
+  const srO = new Int32Array(nS + 1); for (let i = 0; i < rSO[R]; i++) srO[rStops[i] + 1]++; for (let i = 0; i < nS; i++) srO[i + 1] += srO[i];
+  const srR = new Int32Array(rSO[R]), srP = new Int32Array(rSO[R]), fill = srO.slice(0, nS);
+  for (let r = 0; r < R; r++) for (let i = rSO[r]; i < rSO[r + 1]; i++) { const o = fill[rStops[i]]++; srR[o] = r; srP[o] = i - rSO[r]; }
+  let X = null, chg = null;
+  if (L[0].X) { const s = new Array(nS); for (let i = 0; i < nS; i++) { let v = null; for (const D of L) { const x = D.X.s[i]; if (x && x[0]) { v = x; break; } } s[i] = v || L[0].X.s[i]; }
+    X = { s, r: Object.assign({}, ...L.map((D) => D.X.r)), h: Object.assign({}, ...L.map((D) => D.X.h)), t: xt, c: Object.assign({}, ...L.map((D) => D.X.c || {})) }; }
+  for (const D of L) if (D.chg) { chg ||= new Int32Array(nS); for (let i = 0; i < nS; i++) if (D.chg[i] > chg[i]) chg[i] = D.chg[i]; }
+  return { nS, R, nTr, rSO, rStops, rTO, tTi, tSh, rHO, tm, srO, srR, srP, trO, trTo, trSec, days: days.size ? days : null, X, chg, merged: L.length };
+}
 // Moteur autonome (format 12) : arrêts, courses et lignes lus dans le fichier du moteur, sans autre fichier d'horaire
 const ENG = new Map(); // source → horaire décodé avec affichage
 function engineTrip(D, ti) {
@@ -826,9 +857,11 @@ function engineNear(D, p, radiusM) {
 // charge le moteur du jour pour toutes les sources (arrêts, courses, départs viennent de ce fichier)
 async function engineLoad(env, t, pts) { // seulement les sources (pays/régions) qui couvrent les points donnés
   const P = (pts || []).filter((p) => p && isFinite(p.lat) && isFinite(p.lon));
+  if (P.length) { const Z = zonesFor(P); for (const x of await infos(env)) { const s = ZSET.get(x.id) || new Set(); for (const z of Z) s.add(z); if (s.size > 40) { s.clear(); for (const z of Z) s.add(z); } ZSET.set(x.id, s); } }
   await Promise.all((await infos(env)).filter((x) => x.rt && x.rt[localYmd(x.tz, t)] && (!P.length || P.some((p) => inBox(x, p, 0.05)))).map((x) => rtData(env, x, localYmd(x.tz, t)).catch(() => null))); }
 // Départs d'un arrêt calculés depuis le moteur (lignes qui passent à l'arrêt + courses qui roulent ce jour-là)
 async function engineDeps(env, ref, t0, t1, withLast) {
+  if (ref.s && isFinite(+ref.s[2])) zoneAdd(ref.I, +ref.s[2], +ref.s[3]); // région de l'arrêt (moteur découpé)
   const { I, g } = ref, y = localYmd(I.tz, t0), out = [], seen = new Set();
   const days = [y, ...(t1 > dayBase(I.tz, addDays(y, 1)) ? [addDays(y, 1)] : [])];
   for (const ymd of days) {
@@ -851,8 +884,10 @@ function rtSlot(I, h) { // heure de passage de ce téléphone pour ce fichier
   let x = 2166136261; for (const c of dev + h) x = Math.imul(x ^ c.charCodeAt(0), 16777619) >>> 0;
   return (I.rtAt || 0) + (x / 4294967296) * (I.rts || 1) * 864e5;
 }
-async function rtPick(env, I, ymd) {
-  const nh = I.rt && I.rt[ymd], ph = I.rtPrev && I.rtPrev[ymd]; if (!ph || ph === nh || !env.has) return nh;
+async function rtPick(env, I, ymd, z) { // z : région (moteur découpé), sinon fichier unique
+  const nv = I.rt && I.rt[ymd], pv = I.rtPrev && I.rtPrev[ymd];
+  if (nv && typeof nv === 'object' && z == null) return nv; // découpé : choix des régions plus loin
+  const nh = z != null ? nv && nv[z] : nv, ph = z != null ? pv && typeof pv === 'object' && pv[z] : pv; if (!ph || ph === nh || !env.has) return nh;
   const kN = `idx/${I.id}/o/${nh}.json`, kP = `idx/${I.id}/o/${ph}.json`;
   if (await env.has(kN)) return nh;            // nouveau déjà téléchargé
   if (!(await env.has(kP))) return nh;         // pas d'ancien fichier (nouvel utilisateur, cache vidé) : le nouveau directement
@@ -863,13 +898,23 @@ async function rtPick(env, I, ymd) {
 }
 async function rtData0(env, I, ymd) {
   const h = await rtPick(env, I, ymd); if (!h) return null;
+  if (typeof h === 'object') { // moteur découpé par régions : seulement celles du trajet, assemblées en un seul horaire
+    const want = ZSET.get(I.id); let zs = Object.keys(h).filter((z) => !want || want.has(z)); if (!zs.length) return null;
+    const hs = await Promise.all(zs.map((z) => rtPick(env, I, ymd, z))), mk = 'z:' + I.id + ':' + hs.slice().sort().join(',');
+    let pm = rtMem.get(mk);
+    if (!pm) { pm = Promise.all(hs.map((x) => rtFile(env, I, x))).then((L) => { L = L.filter(Boolean); const D = L.length > 1 ? rtMerge(L) : L[0] || null; if (D && D.X) ENG.set(I.id, D); return D; });
+      rtMem.set(mk, pm); pm.catch(() => rtMem.delete(mk)); }
+    return pm; }
+  return rtFile(env, I, h);
+}
+async function rtFile(env, I, h) {
   const key = `idx/${I.id}/o/${h}.json`; let p = rtMem.get(key);
   if (!p) { p = (async () => { const o = await env.BUCKET.get(key); if (!o) return null; const u = await bytesOf(o);
       if (I.rtv === 2) { const D = rtDecode(u); if (D && D.X) ENG.set(I.id, D); return D; }
       const a = new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2);
       const np = a[0], sec = (i) => a.subarray(a[1 + i], i + 1 < np ? a[2 + i] : a.length);
       const c = sec(0); return { nS: c[0], R: c[1], nTr: c[2], rSO: sec(1), rStops: sec(2), rTO: sec(3), tTi: sec(4), tSh: sec(5), rHO: sec(6), tm: sec(7), srO: sec(8), srR: sec(9), srP: sec(10), trO: sec(11), trTo: sec(12), trSec: sec(13) }; })();
-    rtMem.set(key, p); while (rtMem.size > 3) rtMem.delete(rtMem.keys().next().value); p.catch(() => rtMem.delete(key)); }
+    rtMem.set(key, p); while (rtMem.size > 24) rtMem.delete(rtMem.keys().next().value); p.catch(() => rtMem.delete(key)); }
   return p;
 }
 function rtRaptor(D, starts, targets, t0s, K = 7) {
@@ -1192,14 +1237,14 @@ async function reverse(env, q) {
 export async function kindsOf(env) {
   const K = new Map();
   for (const I of await infos(env)) { if (I.h) for (const [k, m] of Object.entries(I.h)) for (const h of Object.values(m || {})) K.set(`idx/${I.id}/o/${h}.json`, k);
-    for (const h of [...Object.values(I.rt || {}), ...Object.values(I.rtPrev || {})]) K.set(`idx/${I.id}/o/${h}.json`, 'moteur'); }
+    for (const h of rtHashes(I)) K.set(`idx/${I.id}/o/${h}.json`, 'moteur'); }
   return K;
 }
 export async function usedIndex(env) {
   const ids = (await config(env)).filter((f) => f.kind === 'static').map((f) => f.id), used = new Set(), ok = new Set();
   for (const id of ids) { const I = await info(env, id).catch(() => null); if (!I || !I.h) continue; ok.add(id);
     for (const m of Object.values(I.h)) for (const h of Object.values(m || {})) used.add(`idx/${id}/o/${h}.json`);
-    for (const h of [...Object.values(I.rt || {}), ...Object.values(I.rtPrev || {})]) used.add(`idx/${id}/o/${h}.json`); // fichiers du moteur (nouveau et ancien pendant le déploiement)
+    for (const h of rtHashes(I)) used.add(`idx/${id}/o/${h}.json`); // fichiers du moteur (nouveau et ancien pendant le déploiement)
     }
   return { ids: new Set(ids), ok, used };
 }
@@ -1214,8 +1259,9 @@ export async function warmLight(env, lat, lon) { // préchargement à l'ouvertur
 // Fichier du moteur utilisé aujourd'hui par chaque source (affiché dans Paramètres)
 export async function engineInfo(env) {
   const I = await infos(env), now = Date.now();
-  return I.filter((x) => x.rt).map((x) => { const y = localYmd(x.tz, now), h = x.rt[y]; if (!h) return { id: x.id, name: x.name, y, h: null };
-    const days = Object.keys(x.rt).filter((k) => x.rt[k] === h).map(Number).sort(); return { id: x.id, name: x.name, y, h, key: `idx/${x.id}/o/${h}.json`, d0: days[0], d1: days[days.length - 1], built: x.built }; });
+  return I.filter((x) => x.rt).map((x) => { const y = localYmd(x.tz, now), v = x.rt[y]; if (!v) return { id: x.id, name: x.name, y, h: null };
+    const zw = ZSET.get(x.id), zk = typeof v === 'object' ? Object.keys(v).filter((z) => !zw || zw.has(z)) : null, h = typeof v === 'object' ? (zk.length ? v[zk[0]] : Object.values(v)[0]) : v;
+    const days = Object.keys(x.rt).filter((k) => JSON.stringify(x.rt[k]) === JSON.stringify(v)).map(Number).sort(); return { id: x.id, name: x.name, y, h, key: `idx/${x.id}/o/${h}.json`, d0: days[0], d1: days[days.length - 1], built: x.built, zones: zk ? zk.length : 0, zonesAll: zk ? Object.keys(v).length : 0 }; });
 }
 export async function warmEngine(env, reset, lat, lon) { // après « Vider » : seulement le moteur du pays où tu es
   if (reset) { rtMem.clear(); mem.infos.clear(); ENG.clear(); }

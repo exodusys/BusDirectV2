@@ -90,7 +90,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-near157'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-11-reg158'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -434,7 +434,7 @@ const r2json=async k=>{ const r=await r2fetch(k); if(!r.ok) return null; // fich
 async function geoIndex(){ if(!geoMem.idx||Date.now()-geoMem.at>3600e3){ geoMem.idx=(await r2json('geo/index.json'))||{countries:{}}; geoMem.at=Date.now(); geoMem.man={} } return geoMem.idx }
 // Décodage du moteur adresses & lieux (format v1 : entiers variables, textes sans doublons, positions en différences)
 geoMem.eng={};
-function geoEngine(cc,h){ if(geoMem.eng[cc]?.h===h) return geoMem.eng[cc].p;
+function geoEngine(cc,h){ const ek=cc+'/'+h; if(geoMem.eng[ek]) return geoMem.eng[ek];
   const p=(async()=>{ const r=await r2fetch(`geo/${cc}/o/${h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
     if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
     let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
@@ -445,9 +445,16 @@ function geoEngine(cc,h){ if(geoMem.eng[cc]?.h===h) return geoMem.eng[cc].p;
     let C=null; if(q<u.length){ try{ const l=get(); C=JSON.parse(dec.decode(u.subarray(q,q+l))) }catch{} } // couleurs des lignes
     const hay=new Array(n); for(let i=0;i<n;i++) hay[i]=' '+snrm(S[N[i]]+' '+S[Z[i]]);
     return {S,T,N,Z,LA,LO,W,H,hay,n,C} })().catch(()=>null);
-  geoMem.eng[cc]={h,p}; return p }
-async function geoEngines(){ const ix=(await geoIndex().catch(()=>null))||{countries:{}}, out=[];
-  await Promise.all(Object.keys(ix.countries||{}).map(async cc=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); if(m?.engine?.h){ const E=await geoEngine(cc,m.engine.h); if(E) out.push([cc,E]) } }));
+  geoMem.eng[ek]=p; { const ks=Object.keys(geoMem.eng); if(ks.length>24) delete geoMem.eng[ks[0]] } return p }
+// Moteur découpé : base du pays (villes, lieux, couleurs) + régions de 0,5° (rues, POI, tracés, chemins à pied) autour des points utiles
+const GEOZ=new Set();
+function geoNeed(la,lo){ if(!isFinite(la)||!isFinite(lo)) return; for(const a of [la-0.15,la,la+0.15]) for(const b of [lo-0.2,lo,lo+0.2]) GEOZ.add(Math.floor(a*2)+'_'+Math.floor(b*2)) }
+async function geoEngines(pts){ const ix=(await geoIndex().catch(()=>null))||{countries:{}}, out=[];
+  if(pos) geoNeed(+pos.lat,+pos.lon); for(const p of pts||[]) geoNeed(+p.lat,+p.lon);
+  await Promise.all(Object.keys(ix.countries||{}).map(async cc=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)), e=m?.engine; if(!e?.h) return;
+    const jobs=[geoEngine(cc,e.h).then(E=>E&&out.push([cc,E,'']))];
+    for(const [k,v] of Object.entries(e.reg||{})) if(GEOZ.has(k)) jobs.push(geoEngine(cc,v.h).then(E=>E&&out.push([cc,E,k])));
+    await Promise.all(jobs) }));
   return out }
 function geoEngSearch(E,cc,words,num,out){ const TY=['','PLACE','PLACE','STOP'];
   for(let i=0;i<E.n&&out.length<400;i++){ const hay=E.hay[i]; if(!words.every(w=>hay.includes(' '+w))) continue;
@@ -465,7 +472,13 @@ async function geocodeGeo(text){
   const ix=await geoIndex(), out=[];
   // moteur adresses & lieux : un seul fichier par pays, déjà en mémoire → recherche instantanée, sans autre téléchargement
   const engCCs=[];
-  await Promise.all(Object.keys(ix.countries||{}).map(async cc=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`)); if(m?.engine?.h){ const E=await geoEngine(cc,m.engine.h); if(E){ engCCs.push(cc); geoEngSearch(E,cc,words,num,out) } } }));
+  { let ENGS=await geoEngines(); const done=new Set();
+    for(const [cc,E,k] of ENGS){ if(!engCCs.includes(cc)) engCCs.push(cc); done.add(cc+'/'+k); geoEngSearch(E,cc,words,num,out) }
+    // ville citée dans la recherche (« rue de Bourg Lausanne ») : on charge aussi la région de cette ville
+    const qs=' '+words.join(' ')+' ', far=[];
+    for(const [cc,E,k] of ENGS) if(!k) for(let i=0;i<E.n;i++){ const nm=snrm(E.S[E.N[i]]); if(nm.length>=3&&qs.includes(' '+nm+' ')) far.push({lat:E.LA[i]/1e5,lon:E.LO[i]/1e5,w:E.W[i]}) }
+    far.sort((a,b)=>b.w-a.w);
+    if(far.length){ ENGS=await geoEngines(far.slice(0,3)); for(const [cc,E,k] of ENGS) if(!done.has(cc+'/'+k)){ done.add(cc+'/'+k); geoEngSearch(E,cc,words,num,out) } } }
   await Promise.all(Object.keys(ix.countries||{}).filter(cc=>!engCCs.includes(cc)).flatMap(cc=>keys.map(k3=>[cc,k3])).map(async([cc,k3])=>{
     const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`)); const h=m?.shards?.[k3]; if(!h) return;
     const sk=cc+'/'+h; let list=geoMem.shard.get(sk); if(!list){ list=(await r2json(`geo/${cc}/o/${h}.json`))||[]; geoMem.shard.set(sk,list); if(geoMem.shard.size>40) geoMem.shard.delete(geoMem.shard.keys().next().value) }
@@ -1333,7 +1346,7 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
       if(E&&E.length){ let h='<div style="margin-top:8px"><b>⚡ Moteur rapide</b>';
         for(const e of E){ if(!e.h){ h+=`<br>· ${esc(e.name||e.id)} : pas d’horaire pour aujourd’hui`; continue }
           const r=c?await c.match(e.key).catch(()=>null):null, at=r&&+r.headers.get('X-BD-At'), sz=r&&+(r.headers.get('content-length')||0);
-          h+=`<br>· ${esc(e.name||e.id)}<br>&nbsp;&nbsp;Fichier n° <code>${e.h}</code> · du ${dd(e.d0)} au ${dd(e.d1)}`+
+          h+=`<br>· ${esc(e.name||e.id)}<br>&nbsp;&nbsp;Fichier n° <code>${e.h}</code> · du ${dd(e.d0)} au ${dd(e.d1)}${e.zonesAll?` · ${e.zones} région${e.zones>1?'s':''} sur ${e.zonesAll}`:''}`+
             `<br>&nbsp;&nbsp;${r?'Téléchargé '+(at?'le '+new Date(at).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'(date inconnue, avant cette version)')+(sz?' · '+fmtMo(sz):''):'Pas encore téléchargé'}` }
         el.insertAdjacentHTML('beforeend',h+'</div>') } }catch{}
   }catch{ el.textContent='Cache : taille indisponible' } finally{ cacheInfoBusy=false } }
@@ -1886,7 +1899,7 @@ const nearMem=new Map(); let nearCCs=null;
 async function nearAddr(p){ // adresse de ma position : lue dans le moteur « Adresses & lieux » (rues triées par latitude)
   if(!p||!Number.isFinite(+p.lat)) return null;
   const L0=Math.round(p.lat*1e5), kx=Math.cos(p.lat*Math.PI/180); let best=null;
-  for(const [cc,E] of await geoEngines()){ let a=0,b=E.n; while(a<b){ const m=(a+b)>>1; if(E.LA[m]<L0-3000) a=m+1; else b=m }
+  for(const [cc,E] of await geoEngines([p])){ let a=0,b=E.n; while(a<b){ const m=(a+b)>>1; if(E.LA[m]<L0-3000) a=m+1; else b=m }
     for(let i=a;i<E.n&&E.LA[i]<=L0+3000;i++){ if(E.T[i]!==0) continue; const hs=E.H[i]||[];
       if(Math.abs(E.LO[i]/1e5-p.lon)*kx>0.03) continue;
       for(const [num,da,db] of hs.length?hs:[['',0,0]]){ const la=(E.LA[i]+da)/1e5, lo=(E.LO[i]+db)/1e5, d=(la-p.lat)**2+((lo-p.lon)*kx)**2;
@@ -3385,8 +3398,8 @@ async function osmWalkArea(me,stop,strict=false){
 // Chemins à pied : section « walk » du moteur adresses & lieux (geo/<pays>/o/<n°>.bin, déjà téléchargé pour la recherche)
 const WCLS=[{highway:'footway'},{railway:'platform'},{highway:'steps'},{highway:'steps',conveying:'yes'},{highway:'cycleway',foot:'yes'},{highway:'cycleway'},{highway:'living_street'},{highway:'residential',sidewalk:'both'},{highway:'residential'},{highway:'primary',sidewalk:'both'},{highway:'primary'}];
 const walkEngMem=new Map(); let walkCCs=null;
-function walkEngine(cc){ if(walkEngMem.has(cc)) return walkEngMem.get(cc);
-  const p=(async()=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); const e=m?.engine; if(!e?.off?.walk) return null;
+function walkEngine(cc,rk){ const wk=cc+'/'+(rk||''); if(walkEngMem.has(wk)) return walkEngMem.get(wk);
+  const p=(async()=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); const e0=m?.engine, e=rk?e0?.reg?.[rk]:e0; if(!e?.off?.walk) return null;
     const r=await r2fetch(`geo/${cc}/o/${e.h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
     if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
     u=u.subarray(e.off.walk[0],e.off.walk[0]+e.off.walk[1]); let q=0;
@@ -3398,14 +3411,17 @@ function walkEngine(cc){ if(walkEngMem.has(cc)) return walkEngMem.get(cc);
     const grid=new Map(); // zones de 0,02° → tronçons qui y passent
     for(let i=0;i<n;i++){ let last=''; for(let k=S[i];k<S[i+1];k++){ const key=Math.floor(C[2*k]/2000)+'_'+Math.floor(C[2*k+1]/2000); if(key===last) continue; last=key; const a=grid.get(key); if(a){ if(a[a.length-1]!==i) a.push(i) } else grid.set(key,[i]) } }
     return {cls,S,C,EV,grid} })().catch(()=>null);
-  walkEngMem.set(cc,p); return p }
+  walkEngMem.set(wk,p); if(walkEngMem.size>16) walkEngMem.delete(walkEngMem.keys().next().value); return p }
 async function walkTilesArea(b){
   try{ if(!walkCCs){ const ix=(await r2json('geo/index.json').catch(()=>null))||{countries:{}}; walkCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.walk).map(([c])=>c) }
     if(!walkCCs.length) return null;
     const keys=[]; for(let la=Math.floor(b[0]*50);la<=Math.floor(b[2]*50);la++) for(let lo=Math.floor(b[1]*50);lo<=Math.floor(b[3]*50);lo++) keys.push(la+'_'+lo);
     if(keys.length>16) return null;
     const els=[];
-    for(const cc of walkCCs){ const W=await walkEngine(cc); if(!W) continue; const seen=new Set();
+    const rks=new Set(); for(const a of [b[0],b[2]]) for(const c of [b[1],b[3]]) rks.add(Math.floor(a*2)+'_'+Math.floor(c*2));
+    const WS=[]; for(const cc of walkCCs){ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); if(m?.engine?.reg){ for(const k of rks) if(m.engine.reg[k]) WS.push([cc,k]) } else WS.push([cc,'']) }
+    const seenW=new Set();
+    for(const [cc,rk] of WS){ const W=await walkEngine(cc,rk); if(!W) continue; const seen=new Set();
       for(const k of keys) for(const i of W.grid.get(k)||[]){ if(seen.has(i)) continue; seen.add(i); const g=[];
         for(let j=W.S[i];j<W.S[i+1];j++) g.push({lat:W.C[2*j]/1e5,lon:W.C[2*j+1]/1e5}); els.push({tags:WCLS[W.cls[i]]||WCLS[0],geometry:g}) }
       for(let e=0;e<W.EV.length/2;e++){ const la=W.EV[2*e]/1e5, lo=W.EV[2*e+1]/1e5; if(la<b[0]||la>b[2]||lo<b[1]||lo>b[3]) continue; els.push({tags:{highway:'elevator'},geometry:[{lon:lo,lat:la}],point:true}) } }

@@ -128,7 +128,7 @@ const H = {
       const out = [], feeds = (await getConfig(env)).filter((f) => f.kind === 'static');
       await Promise.all(feeds.map(async (f) => { const o = await env.BUCKET.get(`idx/${f.id}/meta.json`).catch(() => null); if (!o) return; const m = await o.json().catch(() => null); if (!m || !m.rt) return;
         const days = Object.keys(m.rt).map(Number).sort(), last = m.rtHist && m.rtHist.at(-1);
-        const hs = [...new Set(Object.values(m.rt))], b = (await Promise.all(hs.map((h) => env.BUCKET.head(`idx/${f.id}/o/${h}.json`).then((x) => x?.size || 0).catch(() => 0)))).reduce((a, x) => a + x, 0);
+        const hs = [...new Set(Object.values(m.rt).flatMap((v) => (typeof v === 'string' ? [v] : Object.values(v || {}))))], b = (await Promise.all(hs.map((h) => env.BUCKET.head(`idx/${f.id}/o/${h}.json`).then((x) => x?.size || 0).catch(() => 0)))).reduce((a, x) => a + x, 0);
         out.push({ kind: 'gtfs', id: f.id, name: f.name || f.id, at: m.rtAt || m.built, how: last?.how, d0: days[0], d1: days.at(-1), b: b || last?.b, deploys: (m.rtHist || []).length || 1, hist: m.rtHist || [], prev: Object.keys(m.rtPrev || {}).length > 0 }); }));
       const ixo = await env.BUCKET.get('geo/index.json').catch(() => null), ix = ixo ? await gunzipJson(ixo).catch(() => ({})) : {};
       await Promise.all(Object.keys(ix.countries || {}).map(async (cc) => { const o = await env.BUCKET.get(`geo/${cc}/manifest.json`).catch(() => null); if (!o) return; const m = await gunzipJson(o).catch(() => null); if (!m || !m.engine) return;
