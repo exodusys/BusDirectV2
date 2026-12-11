@@ -1,4 +1,17 @@
-<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><script>
+<!DOCTYPE html><html lang="fr"><head>
+<script>
+// Diagnostic des plantages : on note l'étape en cours ; si la page est relancée sans avoir été quittée proprement, on l'affiche
+(function(){ const K='bd_crumb'; let prev=null; try{ prev=JSON.parse(localStorage.getItem(K)||'null') }catch{}
+  window.bdCrumb=(step)=>{ try{ const m=performance.memory?Math.round(performance.memory.usedJSHeapSize/1e6)+' Mo':''; localStorage.setItem(K,JSON.stringify({step,at:Date.now(),m,v:window.BD_BUILD||'',open:1})) }catch{} };
+  addEventListener('pagehide',()=>{ try{ const c=JSON.parse(localStorage.getItem(K)||'null'); if(c){ c.open=0; localStorage.setItem(K,JSON.stringify(c)) } }catch{} });
+  addEventListener('error',e=>window.bdCrumb('erreur : '+(e.message||'')+' ('+(e.lineno||'')+')'));
+  addEventListener('unhandledrejection',e=>window.bdCrumb('erreur : '+String(e.reason&&e.reason.message||e.reason||'')));
+  if(prev&&prev.open&&Date.now()-prev.at<10*60e3) addEventListener('DOMContentLoaded',()=>{ const d=document.createElement('div');
+    d.style.cssText='position:fixed;left:10px;right:10px;bottom:90px;z-index:99999;background:#7f1d1d;color:#fff;padding:10px 12px;border-radius:12px;font:13px -apple-system,sans-serif';
+    d.textContent='⚠️ Plantage précédent pendant : '+prev.step+(prev.m?' · '+prev.m:'')+' · '+prev.v+' (appuie pour fermer)'; d.onclick=()=>d.remove(); document.body.appendChild(d); setTimeout(()=>d.remove(),20000) });
+  window.bdCrumb('démarrage') })();
+</script>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><script>
  
 (function(){try{
 var bh=document.createElement('style');bh.id='bootHide';bh.textContent='header,main,#tabs{visibility:hidden!important}';document.head.appendChild(bh);window.__bootShow=function(){var e=document.getElementById('bootHide');if(e)e.remove()};setTimeout(window.__bootShow,2500);
@@ -90,7 +103,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-reg167'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-11-reg168'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -441,7 +454,7 @@ function geoBin(cc,h){ const k=cc+'/'+h; let p=geoBinMem.get(k); if(p) return p;
   geoBinMem.set(k,p); p.catch(()=>geoBinMem.delete(k)); setTimeout(()=>geoBinMem.delete(k),60e3); return p }
 geoMem.eng={};
 function geoEngine(cc,h){ const ek=cc+'/'+h; if(geoMem.eng[ek]) return geoMem.eng[ek];
-  const p=(async()=>{ const u=await geoBin(cc,h); if(!u) return null;
+  const p=(async()=>{ window.bdCrumb&&bdCrumb('chargement du moteur adresses'); const u=await geoBin(cc,h); if(!u) return null;
     let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
     if(get()!==1) return null; const dec=new TextDecoder(), nS=get(), S=new Array(nS); for(let i=0;i<nS;i++){ const l=get(); S[i]=dec.decode(u.subarray(q,q+l)); q+=l }
     const n=get(), T=new Uint8Array(n), N=new Int32Array(n), Z=new Int32Array(n), LA=new Int32Array(n), LO=new Int32Array(n), W=new Float32Array(n), H=new Array(n); let L=0,O=0;
@@ -450,7 +463,7 @@ function geoEngine(cc,h){ const ek=cc+'/'+h; if(geoMem.eng[ek]) return geoMem.en
     let C=null; if(q<u.length){ try{ const l=get(); C=JSON.parse(dec.decode(u.subarray(q,q+l))) }catch{} } // couleurs des lignes
     const hay=new Array(n); for(let i=0;i<n;i++) hay[i]=' '+snrm(S[N[i]]+' '+S[Z[i]]);
     return {S,T,N,Z,LA,LO,W,H,hay,n,C} })().catch(()=>null);
-  geoMem.eng[ek]=p; { const ks=Object.keys(geoMem.eng); if(ks.length>24) delete geoMem.eng[ks[0]] } return p }
+  geoMem.eng[ek]=p; { const ks=Object.keys(geoMem.eng); if(ks.length>3) delete geoMem.eng[ks[0]] } return p }
 // Moteur découpé : base du pays (villes, lieux, couleurs) + régions de 0,5° (rues, POI, tracés, chemins à pied) autour des points utiles
 const GEOZ=new Set();
 function geoNeed(la,lo){ if(!isFinite(la)||!isFinite(lo)) return; for(const a of [la-0.15,la,la+0.15]) for(const b of [lo-0.2,lo,lo+0.2]) GEOZ.add(Math.floor(a*2)+'_'+Math.floor(b*2)) }
@@ -977,7 +990,7 @@ async function refreshMyTrip(){ // actualisation en direct de la course suivie
 }
 let loadedFor=null, loading=false;
 let jGen=0;
-async function loadJourneys(force){ lastListLoad=Date.now();
+async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdCrumb('recherche des parcours');
   if(!selDest||(loading&&!force)) return;    
   const gen=++jGen;
   if(selDest.type==='TRIP') return refreshMyTrip();
@@ -1049,7 +1062,7 @@ let topUp={k:'',n:0};
 // une erreur sur un parcours ne doit plus figer toute la liste : on l'écarte et on réaffiche
 function renderJourneyList(){ try{ return renderJourneyList0() }catch(e){ console.error('liste',e);
   try{ lastJourneys=lastJourneys.filter(it=>it&&Array.isArray(it.legs)&&it.legs.length&&firstTransit(it)); return renderJourneyList0() }catch(e2){ const b=$('#journeys'); if(b) b.insertAdjacentHTML('afterbegin','<div class="card glass empty" style="font-size:12.5px">Erreur d’affichage : '+String(e2.message||e2).replace(/</g,'&lt;')+'</div>') } } }
-function renderJourneyList0(){
+function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   const box=$('#journeys');
   // Positions avant mise à jour : permettent un FLIP fluide quand les horaires changent.
   const beforeRects=new Map([...box.querySelectorAll(':scope > .jr[data-k]')].map(el=>[el.dataset.k,el.getBoundingClientRect()]));
@@ -1645,7 +1658,7 @@ function bindJourneys(box,list,tracked){
  
 let jpIt=null, jpKey=null, jpTracked=false, jpTimer=null;
 let jpFromSuivis=false;
-function openJourneyPage(it,tracked){
+function openJourneyPage(it,tracked){ window.bdCrumb&&bdCrumb('ouverture d’un parcours');
   jpFromSuivis=!!$('#v-suivis')?.classList.contains('active');    
   if(!it) return; if(jkey(it)!==jpKey) jpOpenLegs=new Set(); jpIt=it; jpKey=jkey(it); jpTracked=!!tracked;
   let pg=$('#jrPage');
@@ -2425,7 +2438,7 @@ function renderWalkCardInstant(it,preciseKm){
   $('#walkInfo').innerHTML=distance+`<div class="walk-dep">${timing}</div>`;
 }
 
-async function openMap(it,walkLeg){
+async function openMap(it,walkLeg){ window.bdCrumb&&bdCrumb('ouverture de la carte');
  stopNav();mapStepSel=null;
   delayTarget=0; delayShown=null; vehShown=null; vehLegKey=''; if(nextStopMk){nextStopMk.remove();nextStopMk=null} apprMks.forEach(m=>m.remove()); apprMks.clear(); followVeh=false; $('#btnFollow')?.classList.remove('on');
   mapWalk=Number.isInteger(walkLeg)?walkLeg:null;
@@ -3419,7 +3432,7 @@ const WCLS=[{highway:'footway'},{railway:'platform'},{highway:'steps'},{highway:
 const walkEngMem=new Map(); let walkCCs=null;
 function walkEngine(cc,rk){ const wk=cc+'/'+(rk||''); if(walkEngMem.has(wk)) return walkEngMem.get(wk);
   const p=(async()=>{ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)); const e0=m?.engine, e=rk?e0?.reg?.[rk]:e0; if(!e?.off?.walk) return null;
-    let u=await geoBin(cc,e.h); if(!u) return null;
+    window.bdCrumb&&bdCrumb('décodage des chemins à pied'); let u=await geoBin(cc,e.h); if(!u) return null;
     u=u.subarray(e.off.walk[0],e.off.walk[0]+e.off.walk[1]); let q=0;
     const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
     const n=get(), U=get(), cls=u.slice(q,q+n); q+=n; /* U : unité des coordonnées (×1e-5°) */ const S=new Int32Array(n+1); for(let i=0;i<n;i++) S[i+1]=S[i]+get()+2;
@@ -3449,7 +3462,7 @@ function heapPush(h,x){ h.push(x); let i=h.length-1; while(i){ const j=(i-1)>>1;
 function heapPop(h){ const top=h[0], last=h.pop(); if(h.length){ h[0]=last; let i=0; for(;;){ const l=2*i+1, r=l+1; let m=i; if(l<h.length&&h[l][0]<h[m][0]) m=l; if(r<h.length&&h[r][0]<h[m][0]) m=r; if(m===i) break; [h[i],h[m]]=[h[m],h[i]]; i=m } } return top }
 /* Marche : uniquement des trottoirs, chemins piétons, passages piétons et escaliers.
    Une route sans trottoir n'est utilisée qu'en dernier recours, si aucun chemin piéton ne relie les deux points. */
-function osmWalkGraph(els,me,stop,strict){
+function osmWalkGraph(els,me,stop,strict){ window.bdCrumb&&bdCrumb('graphe piéton : '+(els?.length||0)+' tronçons');
   const W=t=>{ const h=t.highway, sw=/both|left|right|yes|separate/.test(t.sidewalk||t['sidewalk:both']||t['sidewalk:left']||t['sidewalk:right']||'');
     if(t.conveying&&t.conveying!=='no') return 1; // escalator / tapis roulant
     if(h==='steps') return 1.3;
@@ -3536,7 +3549,7 @@ const walkInFlight=new Map(); let walkLast=null;
 function walkRouteOSM(me,stop){ const k=walkKey(me,stop); if(walkInFlight.has(k)) return walkInFlight.get(k);
   if(walkInFlight.size>=2) return Promise.resolve(null); // déjà 2 calculs en cours : ligne directe en attendant
   const p=walkRouteOSM0(me,stop).catch(()=>null).finally(()=>walkInFlight.delete(k)); walkInFlight.set(k,p); walkLast=p; return p }
-async function walkRouteOSM0(me,stop){
+async function walkRouteOSM0(me,stop){ window.bdCrumb&&bdCrumb('calcul du chemin à pied');
   const crow=kmDist(me,[stop.lon,stop.lat]); if(crow>2.5||crow<0.05) return null; // moins de 50 m : ligne directe (évite les crochets inutiles)
   const k=walkKey(me,stop); if(osmWalkCache.has(k)) return osmWalkCache.get(k);
   const pg=walkPersistGet(k); if(pg){ osmWalkCache.set(k,pg); return pg }
