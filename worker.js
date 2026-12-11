@@ -441,6 +441,33 @@ const H = {
       await env.CFG.put('feeds', JSON.stringify(feeds));
       return json({ ok: true, count: feeds.length });
     }
+    // Test d'une adresse (autre année d'un horaire) et recherche d'une version plus récente d'un fichier daté
+    if (p === '/probe' && req.method === 'POST') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      const b = await req.json().catch(() => ({}));
+      const test = async (u) => { try { const r = await fetch(u, { headers: { Range: 'bytes=0-3', 'User-Agent': 'BusDirect/1.0' }, redirect: 'follow' });
+          const ok = r.ok || r.status === 206; let zip = false; if (ok) { const x = new Uint8Array(await r.arrayBuffer()).slice(0, 4); zip = x[0] === 0x50 && x[1] === 0x4b; } else r.body?.cancel?.();
+          return { url: u, ok: ok && (zip || /zip|octet/.test(r.headers.get('content-type') || '')), status: r.status, zip, finalUrl: r.url }; } catch (e) { return { url: u, ok: false, error: e.message }; } };
+      if (Array.isArray(b.urls)) return json({ results: await Promise.all(b.urls.slice(0, 6).map(test)) });
+      // b.dated : adresse avec une date (2026-12-08, 20261208, 2026_12_08) → liens plus récents trouvés dans la page du dossier/jeu de données
+      if (b.dated) {
+        const u = String(b.dated), DRX = /(20\d\d)([-_]?)(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])/;
+        const m = DRX.exec(u); if (!m) return json({ error: 'pas de date dans l’adresse' }, 400);
+        const cur = +(m[1] + m[3] + m[4]), file = u.split('?')[0].split('/').pop(), [pre, post] = [file.slice(0, file.indexOf(m[0]) >= 0 ? file.indexOf(m[0]) : 0), file.includes(m[0]) ? file.slice(file.indexOf(m[0]) + m[0].length) : ''];
+        const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const pages = [...new Set([u.slice(0, u.lastIndexOf('/') + 1), ...(b.pages || [])].filter((x) => /^https?:\/\//.test(x)))].slice(0, 4);
+        const found = new Map();
+        for (const pg of pages) { try { const r = await fetch(pg, { headers: { 'User-Agent': 'BusDirect/1.0', Accept: 'text/html,*/*' }, redirect: 'follow' }); if (!r.ok) continue;
+          const html = (await r.text()).slice(0, 3e6);
+          const rx = file.includes(m[0]) ? new RegExp(esc(pre) + '(20\\d\\d)([-_]?)(\\d\\d)\\2(\\d\\d)' + esc(post).replace(/\d/g, '\\d'), 'g') : new RegExp('[^"\'\\s<>]*(20\\d\\d)([-_]?)(\\d\\d)\\2(\\d\\d)[^"\'\\s<>]*\\.zip', 'g');
+          for (const hm of html.matchAll(/href\s*=\s*["']([^"']+)["']/gi)) { const h = hm[1].replace(/&amp;/g, '&'); rx.lastIndex = 0; const mm = rx.exec(h.split('/').pop() || h); if (!mm) continue;
+            const d = +(mm[1] + mm[3] + mm[4]); if (d <= cur) continue; let abs; try { abs = new URL(h, r.url || pg).href; } catch { continue; } if (!found.has(abs)) found.set(abs, d); } } catch {} }
+        const list = [...found].sort((a, c) => c[1] - a[1]).slice(0, 3);
+        const tested = await Promise.all(list.map(async ([url, d]) => ({ ...(await test(url)), date: d })));
+        return json({ current: cur, newer: tested.filter((x) => x.ok) });
+      }
+      return json({ error: 'urls ou dated attendu' }, 400);
+    }
     // Ajout / mise à jour de sources sans effacer les autres
     if (p === '/feeds' && req.method === 'POST') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);

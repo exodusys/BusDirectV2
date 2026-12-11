@@ -1159,6 +1159,49 @@ function rtInfo(f){
 let ENGB={}; // taille du moteur rapide par source (octets, compressé)
 async function loadEngSizes(){ try{ const j=await (await fetch(LS('wurl')+'/engines',{cache:'no-store'})).json(); ENGB={}; for(const e of j.engines||[]) if(e.kind==='gtfs') ENGB[e.id]=e.b||0; renderInst() }catch{} }
 const esc0=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+// Autre année de la même source (ex. Horaire suisse 2026 → 2027) et nouvelle version d'un fichier daté : adresses testées par le Worker
+const PROBE=new Map(); // résultat gardé pendant la visite (pas de nouveau test à chaque affichage)
+function probe(key,body){ if(PROBE.has(key)) return PROBE.get(key); const w=LS('wurl'),t=LS('wtok');
+  const p=(w&&t?fetch(w+'/probe',{method:'POST',headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify(body)}).then(r=>r.ok?r.json():null):Promise.resolve(null)).catch(()=>null);
+  PROBE.set(key,p); return p }
+async function addFeed(nf,b,label){ const w=LS('wurl'),t=LS('wtok'); if(!w||!t){alert('Configure l’URL du Worker et le jeton dans les réglages.');return}
+  b.disabled=true;const old=b.textContent;b.textContent='⏳ '+label;
+  try{ const r=await fetch(w+'/feeds',{method:'POST',headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify([nf])}); const j=await r.json().catch(()=>({}));
+    if(r.ok){b.textContent='✅ '+label;PROBE.clear();loadInst()} else {b.disabled=false;b.textContent=old;alert('Erreur '+r.status+' : '+(j.error||''))} }
+  catch(e){b.disabled=false;b.textContent=old;alert(e.message)} }
+const DATE_RX=/(20\d\d)([-_]?)(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])/;
+function yearBox(f,d){
+  const U=f.url||f.source; if(f.kind!=='static'||!U||/^r2:/.test(U))return;
+  const row=document.createElement('div');row.className='row';row.style.cssText='gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center';
+  d.querySelector('.acts').before(row);
+  const sw=(t,a,b)=>String(t||'').split(String(a)).join(String(b)), {stat,queued,size,updated,rt,...base}=f;
+  const dm=DATE_RX.exec(U);
+  if(dm){ // fichier daté : version plus récente publiée au même endroit ?
+    row.innerHTML='<span class="meta">🔎 Recherche d’une version plus récente…</span>';
+    probe('d|'+U,{dated:U}).then(j=>{ row.innerHTML='';
+      const nv=j&&j.newer&&j.newer[0];
+      if(!nv){ row.innerHTML='<span class="meta">✔︎ Fichier daté du '+dm[4]+'.'+dm[3]+'.'+dm[1]+' : aucune version plus récente trouvée.</span>'; return }
+      const ds=String(nv.date), lbl=ds.slice(6)+'.'+ds.slice(4,6)+'.'+ds.slice(0,4);
+      row.innerHTML='<span class="meta">🆕 Nouvelle version du '+lbl+' :</span>';
+      const b=document.createElement('button');b.className='sm';b.textContent='Passer à cette version';
+      b.onclick=()=>{ if(!confirm('Remplacer le fichier de « '+f.name+' » par la version du '+lbl+' ?\n'+nv.url))return;
+        const odm=DATE_RX.exec(String(f.name||'')); addFeed({...base,url:nv.url,source:nv.url,name:odm?sw(f.name,odm[0],(nv.url.match(DATE_RX)||[odm[0]])[0]):f.name},b,lbl) };
+      row.appendChild(b) });
+    return; }
+  const m=/(?<!\d)(20[2-4]\d)(?!\d)/.exec(U); if(!m){row.remove();return}
+  const y=+m[1], Y=new Date().getFullYear(), has=u=>inst.some(x=>(x.url||x.source)===u);
+  const ys=[y-1,y+1].filter(z=>z>=Y-1&&z<=Y+2&&!has(sw(U,y,z)));
+  if(!ys.length){row.remove();return}
+  row.innerHTML='<span class="meta">📅 Test des horaires '+ys.join(' et ')+'…</span>';
+  probe('y|'+U,{urls:ys.map(z=>sw(U,y,z))}).then(j=>{ row.innerHTML='<span class="meta">📅 Autre année :</span>';
+    ys.forEach((z,i)=>{ const r=j&&j.results&&j.results[i];
+      if(!r||!r.ok){ const sp=document.createElement('span');sp.className='meta';sp.textContent=' '+z+(r?' : pas encore publié'+(r.status?' ('+r.status+')':''):' : test impossible');row.appendChild(sp);return }
+      const b=document.createElement('button');b.className='sm';b.textContent='➕ Installer '+z+' ✓';b.title='Adresse testée : fichier disponible';
+      b.onclick=()=>{ const nf={...base,url:sw(U,y,z),source:sw(f.source||U,y,z),name:String(f.name).includes(String(y))?sw(f.name,y,z):f.name+' '+z,id:String(f.id).includes(String(y))?sw(f.id,y,z):safeId(f.id+'-'+z)};
+        if(confirm('Installer « '+nf.name+' » ?\n'+nf.url)) addFeed(nf,b,z+' ajoutée') };
+      row.appendChild(b) }) });
+}
 function renderInst(){
   const q=nrm($('iq').value), groups={};
   inst.filter(f=>fmtOk(f)&&netOk(f)&&offOk(f)).filter(f=>!q||nrm(f.name+' '+f.source+' '+f.id+' '+(f.network||'')+' '+(f.city||'')+' '+(f.stat?.agencies||[]).join(' ')).includes(q)).forEach(f=>(groups[f.country||'?']||=[]).push(f));
@@ -1194,6 +1237,7 @@ function renderInst(){
       const ks=keySite(f.source), needs=f.needsKey||f.hasKey||!!ks||/erreur 40[13]/.test(f.stat?.status||'');
       if(needs)d.querySelector('.acts').before(keyBox(f,ks));
       else{const b=document.createElement('button');b.className='sm';b.textContent='Ajouter une clé API';b.onclick=()=>{b.replaceWith(keyBox(f,ks))};d.querySelector('.acts').appendChild(b)}
+      yearBox(f,d);
       box.appendChild(d)})};
     if(det.open)fill();
     det.ontoggle=()=>{det.open?(iOpen.add(c),fill()):iOpen.delete(c)};
