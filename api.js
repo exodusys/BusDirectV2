@@ -410,7 +410,13 @@ async function parsePlace(env, s) {
   const [id, g, k] = String(s || '').split('|');
   if (k == null) return P;
   const I = await info(env, id); if (!I) return P;
-  const E = ENG.get(I.id), st = (E && E.X && E.X.s[+g]) || (await tile(env, I, k))?.s[g]; if (!st) return P;
+  const okS = (x) => x && x[0] && isFinite(+x[2]) && +x[2] !== 0; // moteur découpé : arrêt hors des régions chargées = ligne vide (position 0,0)
+  let E = ENG.get(I.id), st = (E && E.X && E.X.s[+g]) || (await tile(env, I, k))?.s[g];
+  if (!okS(st)) { // charge la région de l'arrêt (dalle « lat_lon » du numéro) puis relit
+    const kk = /^(-?\d+)_(-?\d+)$/.exec(k || ''), G = I.grid || 20, c = P || (kk ? { lat: (+kk[1] + 0.5) / G, lon: (+kk[2] + 0.5) / G } : null);
+    if (c) { await engineLoad(env, Date.now(), [c]); const ymd = localYmd(I.tz, Date.now()); if (I.rt && I.rt[ymd]) await rtData(env, I, ymd).catch(() => null); E = ENG.get(I.id); st = E && E.X && E.X.s[+g]; }
+    if (!okS(st)) return P || (c && { lat: c.lat, lon: c.lon });
+  }
   if (P && km(P, { lat: st[2], lon: st[3] }) > 0.3) return P; // numéro périmé : on cherche les arrêts autour de la position
   return { lat: st[2], lon: st[3], name: st[1], stopId: s, ref: { I, g: +g, k, s: st, d: 0 } };
 }
