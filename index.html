@@ -103,7 +103,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-reg177'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-11-reg181'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -447,10 +447,11 @@ const r2json=async k=>{ const r=await r2fetch(k); if(!r.ok) return null; // fich
 async function geoIndex(){ if(!geoMem.idx||Date.now()-geoMem.at>3600e3){ geoMem.idx=(await r2json('geo/index.json'))||{countries:{}}; geoMem.at=Date.now(); geoMem.man={} } return geoMem.idx }
 // Décodage du moteur adresses & lieux (format v1 : entiers variables, textes sans doublons, positions en différences)
 // Fichier du moteur adresses & lieux : un seul téléchargement partagé (recherche + chemins à pied), oublié après 60 s (mémoire du téléphone)
-const geoBinMem=new Map();
+const geoBinMem=new Map(), GEO_STATS=new Map(); // GEO_STATS : fichiers du moteur adresses & lieux chargés pendant cette visite (affichés dans Paramètres)
 function geoBin(cc,h){ const k=cc+'/'+h; let p=geoBinMem.get(k); if(p) return p;
   p=(async()=>{ const r=await r2fetch(`geo/${cc}/o/${h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
-    if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); return u })();
+    if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    GEO_STATS.set(k,{cc,h,b:u.length,at:Date.now()}); return u })();
   geoBinMem.set(k,p); p.catch(()=>geoBinMem.delete(k)); setTimeout(()=>geoBinMem.delete(k),60e3); return p }
 geoMem.eng={};
 function geoEngine(cc,h){ const ek=cc+'/'+h; if(geoMem.eng[ek]) return geoMem.eng[ek];
@@ -1096,7 +1097,7 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   const tpl=document.createElement('template'); let prev=null;
   window.bdCrumb&&bdCrumb('liste : voies');
   lastJourneys.forEach(learnItineraryTracks);
-  window.bdCrumb&&bdCrumb('liste : quais'); clearTimeout(window.__pct); { const L5=list.slice(0,5); window.__pct=setTimeout(()=>{ window.bdCrumb&&bdCrumb('recherche des quais'); prefetchCardTracks(L5) },1500) } /* quais : 5 cartes, après l'affichage */ /* chemins à pied : calculés seulement à l'ouverture d'un parcours ou de la carte (avant : jusqu'à 12 calculs à chaque affichage de la liste → plantages) */
+  window.bdCrumb&&bdCrumb('liste : quais'); /* recherche des quais en arrière-plan désactivée dans la liste (plantages Safari) : quais déjà connus (GTFS, mémoire) affichés */ /* chemins à pied : calculés seulement à l'ouverture d'un parcours ou de la carte (avant : jusqu'à 12 calculs à chaque affichage de la liste → plantages) */
   window.bdCrumb&&bdCrumb('liste : cartes');
   list.forEach((it,i)=>{
     if(hideStartWalkForDraggedPair) it._hideStartWalk=true;
@@ -1360,7 +1361,7 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
   try{
     let ls=0; try{ cacheKeys().forEach(k=>{ ls+=(k.length+(localStorage.getItem(k)||'').length)*2 }) }catch{}
     // tout ce qui a été téléchargé de Cloudflare et gardé sur le téléphone (horaires, départs, courses, tracés, adresses, chemins à pied…)
-    let cf=0, nf=0, cats={horaires:0,adresses:0,autre:0}, det={}, KIND=null;
+    let cf=0, nf=0, cats={horaires:0,adresses:0,autre:0}, det={}, KIND=null; const FILES=[];
     let others=[]; try{ for(const n of await caches.keys()) if(!/^bd[-_]/i.test(n)) others.push('cache « '+n+' »') }catch{}
     try{ for(const d of (await indexedDB.databases?.())||[]) others.push('base « '+d.name+' »') }catch{}
     try{ if(self.caches){ for(const name of (await caches.keys()).filter(n=>/^bd[-_]/i.test(n))){ const c=await caches.open(name);
@@ -1370,7 +1371,7 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
         const m=/(idx\/[^?#]+\.json)/.exec(decodeURIComponent(u)), key=m&&m[1];
         let ty=/\/geo\//.test(u)?'geo':/meta\.json/.test(u)?'meta':/search\.json/.test(u)?'search':/\/rt\/|realtime|\.pb/.test(u)?'rt':/feeds\.json|\/pub\//.test(u)?'pub':'idx';
         if(ty==='idx'&&key){ try{ KIND=KIND||await (await localApi()).kindsOf(); ty=KIND.get(key)||'ancien' }catch{ ty='ancien' } }
-        (det[ty]||(det[ty]={n:0,b:0})).n++; det[ty].b+=n } } } }catch{}
+        (det[ty]||(det[ty]={n:0,b:0})).n++; det[ty].b+=n; if(/\/idx\//.test(u)) FILES.push({req,u,n,cache:name,at:+(r.headers.get('X-BD-At')||0),ty}) } } } }catch{}
     let tot=null, quota=null; try{ const e=await navigator.storage?.estimate?.(); if(e){ tot=e.usage; quota=e.quota } }catch{}
     el.innerHTML=`<b>Téléchargé de Cloudflare : ${fmtMo(cf)}</b> (${nf.toLocaleString('fr-CH')} fichiers)<br>`+
       `· Horaires (arrêts, départs, courses, calendriers) : ${fmtMo(cats.horaires)}<br>· Adresses, lieux, tracés, chemins à pied : ${fmtMo(cats.adresses)}${cats.autre?`<br>· Autres : ${fmtMo(cats.autre)}`:''}<br>`+
@@ -1385,7 +1386,26 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
           const r=c?await c.match(e.key).catch(()=>null):null, at=r&&+r.headers.get('X-BD-At'), sz=r&&+(r.headers.get('content-length')||0);
           h+=`<br>· ${esc(e.name||e.id)}<br>&nbsp;&nbsp;Fichier n° <code>${e.h}</code> · du ${dd(e.d0)} au ${dd(e.d1)}${e.zonesAll?` · ${e.zones} région${e.zones>1?'s':''} sur ${e.zonesAll}`:''}`+
             `<br>&nbsp;&nbsp;${r?'Téléchargé '+(at?'le '+new Date(at).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'(date inconnue, avant cette version)')+(sz?' · '+fmtMo(sz):''):'Pas encore téléchargé'}` }
-        el.insertAdjacentHTML('beforeend',h+'</div>') } }catch{}
+        el.insertAdjacentHTML('beforeend',h+'</div>');
+        { // moteur adresses & lieux : détail par pays, base et régions (taille compressée sur R2, sections décompressées), fichiers chargés pendant cette visite
+          const ix=await geoIndex().catch(()=>null), rows=[], ld=new Map([...GEO_STATS.values()].map(g=>[g.cc+'/'+g.h,g]));
+          const sec=(x,dec)=>{ const o=x.off||{}, w=o.walk?o.walk[1]:0, sh=o.sh?o.sh[1]:0, parts=[]; if(dec) parts.push('adresses, rues et lieux '+fmtMo(Math.max(0,dec-w-sh)));
+            if(sh) parts.push('tracés '+fmtMo(sh)); if(w) parts.push('chemins à pied '+fmtMo(w)); return parts.join(' · ') };
+          for(const [cc] of Object.entries(ix?.countries||{})){ const m=geoMem.man[cc]||(geoMem.man[cc]=await r2json(`geo/${cc}/manifest.json`).catch(()=>null)), e=m?.engine; if(!e) continue;
+            const R=Object.entries(e.reg||{}).sort((a,b)=>(b[1].b||0)-(a[1].b||0)), bb=e.b-R.reduce((t,[,x])=>t+(x.b||0),0);
+            rows.push(`<b>${esc(cc)}</b> : ${fmtMo(e.b||0)} sur R2 (compressé, ${R.length?`base + ${R.length} régions`:'un seul fichier'})`);
+            const line=(lbl,x,b)=>{ const g=ld.get(cc+'/'+x.h); return `&nbsp;&nbsp;${g?'✅':'·'} ${lbl} : ${fmtMo(b)}${g?` → ${fmtMo(g.b)} décompressé (${sec(x,g.b)})`:(x.off&&(x.off.walk||x.off.sh)?` (${sec(x,0)})`:'')}` };
+            rows.push(line('base : villes, lieux, couleurs',e,Math.max(0,bb)));
+            for(const [k,x] of R){ const [a,c]=k.split('_').map(Number); rows.push(line(`région ${(a/2).toFixed(1)}–${((a+1)/2).toFixed(1)}° N, ${(c/2).toFixed(1)}–${((c+1)/2).toFixed(1)}° E`,x,x.b||0)) } }
+          let t=0; for(const g of ld.values()) t+=g.b;
+          if(rows.length) el.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>🏠 Moteur adresses & lieux</b><br>'+rows.join('<br>')+`<br>✅ = chargé pendant cette visite · total chargé : <b>${fmtMo(t)}</b> décompressé (gardé 60 s en mémoire, puis seulement la partie utile)</div>`) }
+        // détail de chaque fichier d'horaires gardé dans le téléphone : utilisé aujourd'hui ou ancien
+        const used=new Set(E.filter(e=>e.h).map(e=>e.h)), nm=id=>(E.find(e=>e.id===id)||{}).name||id;
+        const rows=FILES.sort((a,b)=>b.n-a.n).map(f=>{ const m=/idx\/([^/]+)\/(?:o\/)?([^/?#]+?)(?:\.json)?(?:[?#]|$)/.exec(decodeURIComponent(f.u))||[], id=m[1]||'?', h=m[2]||'?', ok=used.has(h);
+          return `· ${ok?'✅':'🗑️'} ${esc(nm(id))} · <code>${esc(h.slice(0,16))}</code> · ${fmtMo(f.n)}${f.at?' · '+new Date(f.at).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):''}${ok?' · utilisé aujourd’hui':h==='meta'?' · index':' · ancien, plus utilisé'}` });
+        const old2=FILES.filter(f=>{ const m=/\/o\/([^/?#]+?)\.json/.exec(decodeURIComponent(f.u)); return m&&!used.has(m[1]) });
+        if(rows.length){ el.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>🗂️ Fichiers d’horaires dans le téléphone</b><br>'+rows.join('<br>')+(old2.length?`<br><button class="btn ghost sm" id="rmOldIdx" style="margin-top:6px">Supprimer les ${old2.length} ancien${old2.length>1?'s':''} (${fmtMo(old2.reduce((a,f)=>a+f.n,0))})</button>`:'')+'</div>');
+          const b=document.getElementById('rmOldIdx'); if(b) b.onclick=async()=>{ for(const f of old2){ try{ await (await caches.open(f.cache)).delete(f.req) }catch{} } updateCacheInfo() } } } }catch{}
   }catch{ el.textContent='Cache : taille indisponible' } finally{ cacheInfoBusy=false } }
 function clearDataCache(){
   if(!confirm('Vider le cache ? Les couleurs des lignes, quais et voies, trajets des véhicules et toutes les données gardées 90 jours seront retéléchargés. Les trajets à pied ne sont pas gardés : ils sont recalculés à chaque ouverture de la carte. Tes destinations, parcours suivis et réglages sont conservés.'))return;
