@@ -60,9 +60,11 @@ async function engineShapes(B, f, meta, segs, pats, prog) {
   const { gunzipSync, brotliDecompressSync } = await import('node:zlib'); const seen = new Set();
   for (const h of new Set(Object.values(meta.rt).flatMap((v) => (typeof v === 'string' ? [v] : Object.values(v || {}))))) { // un fichier par jour, ou un par région if (seen.has(h)) continue; seen.add(h);
     const o = await B.get(`idx/${f.id}/o/${h}.json`).catch(() => null); if (!o) continue;
-    let u = new Uint8Array(await o.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(gunzipSync(u)); else { try { u = new Uint8Array(brotliDecompressSync(u)); } catch {} } // moteur en Brotli
+    let u = new Uint8Array(await o.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(gunzipSync(u)); /* Brotli : déjà décompressé par r2.mjs */ // moteur en Brotli
     let q = 0; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
-    const ver = get(); if (ver < 4) continue; const nS = get(), R = get(), nTr = get(), nT2 = get();
+    if (meta.rtv !== 2) { console.warn(`tracés : ${f.id} moteur ancien format (rtv ${meta.rtv}), ignoré`); return; }
+    try {
+    const ver = get(); if (ver < 4 || ver > 4) continue; const nS = get(), R = get(), nTr = get(), nT2 = get();
     const nst = new Int32Array(R), ntr = new Int32Array(R); let nRS = 0, nTM = 0; for (let r = 0; r < R; r++) { nst[r] = get(); ntr[r] = get(); nRS += nst[r]; nTM += nst[r] * ntr[r] * 2; }
     const rStops = new Int32Array(nRS); { let p = 0; for (let i = 0; i < nRS; i++) rStops[i] = p += gz(); }
     const firstTrip = new Int32Array(R); { let o2 = 0; for (let r = 0; r < R; r++) { firstTrip[r] = o2; o2 += ntr[r]; } }
@@ -77,19 +79,26 @@ async function engineShapes(B, f, meta, segs, pats, prog) {
       if (pp.length > 1) { const pkey = k + pp.map((q2) => q2[0].toFixed(5) + ',' + q2[1].toFixed(5)).join(';'); if (!pats.has(pkey)) pats.set(pkey, [k, pp]); }
       for (let j = 0; j + 1 < pp.length; j++) { const a = pp[j], b = pp[j + 1], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b]); } }
     prog(20, `tracés : parcours lus dans le moteur ${f.name || f.id}`);
+    } catch (e) { console.warn(`tracés : ${f.id} fichier ${h} illisible (${e.message}), ignoré`); }
   }
 }
 export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   const segs = new Map(), pats = new Map(); // clé → [kind, a, b] ; suites d'arrêts (parcours) → [kind, points]
   for (const f of feeds) {
     const mo = await B.get(`idx/${f.id}/meta.json`); if (!mo) continue;
-    const meta = await mo.json(), hb = meta.h?.b || {};
-    if (!Object.keys(hb).length && meta.rt) { await engineShapes(B, f, meta, segs, pats, prog); continue; } // index allégé : parcours lus dans le moteur
+    let meta; try { const { gunzipSync, brotliDecompressSync } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer());
+      if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); 
+      meta = JSON.parse(new TextDecoder().decode(u)); } catch (e) { console.warn(`tracés : ${f.id} meta illisible (${e.message}), ignorée`); continue; }
+    const hb = meta.h?.b || {};
+    if (!Object.keys(hb).length && meta.rt) { try { await engineShapes(B, f, meta, segs, pats, prog); } catch (e) { console.warn(`tracés : ${f.id} ignorée (${e.message})`); } continue; } // index allégé : parcours lus dans le moteur
     const names = Object.keys(hb); let n = 0, ni = 0;
     // paquets de courses lus en parallèle (32 à la fois) au lieu d'un par un
     await Promise.all(Array.from({ length: 32 }, async () => { while (ni < names.length) { const name = names[ni++];
       const o = await B.get(`idx/${f.id}/o/${hb[name]}.json`).catch(() => null); if (!o) continue;
-      const pk = await o.json();
+      let pk; try { const { gunzipSync, brotliDecompressSync } = await import('node:zlib'); let u = new Uint8Array(await o.arrayBuffer());
+        if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); 
+        pk = JSON.parse(new TextDecoder().decode(u)); } catch { continue; }
+      if (!pk || !Array.isArray(pk.t)) continue;
       for (const t of pk.t) {
         const k = kindOf((pk.r[t[1]] || [])[2]); if (!k) continue;
         // toutes les courses (bus et trains) sont tracées : les tracés des sources relient souvent les arrêts en ligne droite

@@ -9,7 +9,8 @@ import { gzip } from 'node:zlib';
 import { existsSync, rmSync } from 'node:fs';
 
 export const WALK_STEP = 50; // 1 / 0,02°
-const gz = (b) => new Promise((res, rej) => gzip(b, { level: 9, memLevel: 9 }, (e, x) => (e ? rej(e) : res(x))));
+import { brotliCompress as brC7 } from 'node:zlib';
+const gz = (b) => new Promise((res, rej) => brC7(typeof b === 'string' ? Buffer.from(b) : b, (e, x) => (e ? rej(e) : res(x))));
 const KEEP = ['highway', 'sidewalk', 'sidewalk:both', 'sidewalk:left', 'sidewalk:right', 'footway', 'railway', 'public_transport', 'indoor', 'conveying', 'foot', 'access', 'level', 'ramp', 'ramp:wheelchair', 'incline', 'wheelchair'];
 const HW = 'footway,pedestrian,path,steps,corridor,living_street,elevator,cycleway,residential,service,track,unclassified,tertiary,tertiary_link,secondary,secondary_link,primary,primary_link,platform,road';
 function enc5(coords) { let out = '', pl = 0, pn = 0;

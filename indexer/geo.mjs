@@ -40,7 +40,9 @@ function lv95(E, N) {
 
 // Progression du pays en cours (0-100), envoyée à sources.html toutes les 5 s au plus
 let PROG = () => {};
-const gzipA = (b) => new Promise((res, rej) => gzip(b, { level: 9, memLevel: 9 }, (e, x) => (e ? rej(e) : res(x))));
+import { brotliCompress as brC7, constants as ZC7 } from 'node:zlib';
+// tout en Brotli (niveau max) : JSON des adresses, lieux, couleurs, manifestes et index
+const gzipA = (b) => new Promise((res, rej) => { const u = typeof b === 'string' ? Buffer.from(b) : b; brC7(u, { params: { [ZC7.BROTLI_PARAM_QUALITY]: 11, [ZC7.BROTLI_PARAM_LGWIN]: 24, [ZC7.BROTLI_PARAM_SIZE_HINT]: u.length } }, (e, x) => (e ? rej(e) : res(x))); });
 // Téléchargement rapide : 8 connexions en parallèle sur des morceaux de 32 Mo (si le serveur l'accepte)
 export async function download(url, file) {
   const UA = { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' };
@@ -191,7 +193,7 @@ async function writeTiles(B, pre, tiles) {
     const body = JSON.stringify(v), h = createHash('sha1').update(body).digest('hex').slice(0, 12), o = String(old[k] || '').split(':');
     if (o[0] === h && +o[1]) { man[k] = old[k]; bytes += +o[1]; continue; }
     const z = await gzipA(body); man[k] = h + ':' + z.length; bytes += z.length;
-    await B.put(pre + k + '.json', z, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=86400' } }); } }));
+    await B.put(pre + k + '.json', z, { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'public, max-age=86400' } }); } }));
   const gone = Object.keys(old).filter((k) => !man[k]).map((k) => pre + k + '.json');
   for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000)).catch(() => {});
   await B.put(pre + 'manifest.json', JSON.stringify(man), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
@@ -217,11 +219,11 @@ async function writeCountry(B, cc) {
   const man = {}, used = new Set(), jobs = []; let written = 0, bytes = 0, i = 0, gzTot = 0, rawTot = 0; // moteur seul : plus de petits fichiers par lettres (les anciens sont supprimés de R2)
   await Promise.all([...Array(64)].map(async () => {
     while (i < jobs.length) {
-      const [k, list] = jobs[i++], body = JSON.stringify(list), h = createHash('sha1').update('gz|').update(body).digest('hex').slice(0, 16), key = pre + h + '.json';
+      const [k, list] = jobs[i++], body = JSON.stringify(list), h = createHash('sha1').update('br|').update(body).digest('hex').slice(0, 16), key = pre + h + '.json';
       man[k] = h; bytes += body.length;
       if (used.has(key)) continue; used.add(key);
       const gz = await gzipA(body); gzTot += gz.length; rawTot += body.length;
-      if (!have.has(key)) { await B.put(key, gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=31536000, immutable' } }); written++; }
+      if (!have.has(key)) { await B.put(key, gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'public, max-age=31536000, immutable' } }); written++; }
       if (i % 200 === 0) PROG(90 + (i / jobs.length) * 9, `écriture ${i} / ${jobs.length} fichiers`);
     }
   }));
@@ -281,7 +283,7 @@ async function writeCountry(B, cc) {
   if (!oldAt) hist = [...hist, { at: Date.now(), how, h: hE, b: total }].slice(-30); // nouvelle version publiée
   const geoEng = { h: bp.h, off: base.off, hv: hE, rg: RG, reg, b: total, n: nAll, at: oldAt || Date.now(), how: oldAt ? (hist.at(-1)?.how || how) : how, hist };
   console.log(`${cc} : moteur adresses & lieux — base ${(bp.b / 1e6).toFixed(2)} Mo + ${RGN.size} régions, ${(total / 1e6).toFixed(1)} Mo en tout (plus grosse région ${(Math.max(0, ...Object.values(reg).map((v) => v.b)) / 1e6).toFixed(2)} Mo)`);
-  await B.put(`geo/${cc}/manifest.json`, await gzipA(JSON.stringify({ at: new Date().toISOString(), shards: man, engine: geoEng })), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
+  await B.put(`geo/${cc}/manifest.json`, await gzipA(JSON.stringify({ at: new Date().toISOString(), shards: man, engine: geoEng })), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
   const gone = [...have].filter((k) => !used.has(k));
   for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000));
   const cnt = { p: 0, o: 0, s: 0 }; for (const p of places.values()) cnt[p[6]]++;
@@ -373,11 +375,11 @@ export async function main(B) {
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
       PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
       const wc = await writeCountry(B, cc); index.countries[cc] = { ...wc, colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, sizes: { ...(wc.sizes || {}), ...(colorsB ? { colors: colorsB } : {}), ...(shapes?.bytes ? { shapes: shapes.bytes } : {}), ...(walk?.bytes ? { walk: walk.bytes } : {}) }, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
-      await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
+      await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
       st.done.push(cc); st.cpct = 100;
     } catch (e) { const why = e.cause?.code || e.cause?.message || ''; const msg = (st.cstep ? st.cstep + ' : ' : '') + e.message + (why ? ' (' + why + ')' : ''); console.error(`${cc} : ${msg}`, e); st.errors[cc] = msg; streets.clear(); places.clear(); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); }
   }
-  await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'no-cache' } });
+  await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
   st.running = false; st.endedAt = new Date().toISOString(); await status('terminé');
   await env.CFG.put('geo_stop', 'false');
 }
