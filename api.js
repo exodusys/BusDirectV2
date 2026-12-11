@@ -75,6 +75,7 @@ const tile = (env, I, k) => { const E = ENG.get(I.id); if (E && E.X) { if (!E.by
   return I.tileSet.has(k) ? getJson(env, fkey(I, 't', k), mem.tiles, 80) : Promise.resolve(null); };
 async function trip(env, I, ti) {
   { const E = engineTrip(ENG.get(I.id), ti); if (E) return E; } // moteur autonome : aucun fichier de courses
+  for (const D of ENGDAYS.get(I.id) || []) { if (D === ENG.get(I.id)) continue; const E = engineTrip(D, ti); if (E) return E; } // téléphone : moteur réduit à un autre jour (trajet qui passe minuit)
   const b = Math.floor(ti / I.bs), B = await getJson(env, fkey(I, 'b', b), mem.buckets, 60);
   return B ? { tr: B.t[ti - b * I.bs], B } : null;
 }
@@ -293,7 +294,7 @@ async function legShape(env, I, tr, r, B, i0, i1) {
 async function legShapeEp(env, q) {
   const [id, ti] = String(q.get('trip') || '').split('|'), I = (await infos(env)).find((x) => x.id === id); if (!I) return json({});
   if (I.rt && I.rt[localYmd(I.tz, Date.now())]) await rtData(env, I, localYmd(I.tz, Date.now())).catch(() => null);
-  const { tr, B } = await trip(env, I, +ti), st = tr[4], r = B.r[tr[1]] || ['', '', 3];
+  const T2 = await trip(env, I, +ti); if (!T2) return json({}); const { tr, B } = T2, st = tr[4], r = B.r[tr[1]] || ['', '', 3];
   const near = (la, lo, from) => { let bi = -1, bd = Infinity; for (let j = from; j < st.length; j++) { const s = B.s[st[j][0]]; if (!s) continue; const d = (s[2] - la) ** 2 + (s[3] - lo) ** 2; if (d < bd) { bd = d; bi = j; } } return bi; };
   const i0 = near(+q.get('alat'), +q.get('alon'), 0), i1 = near(+q.get('blat'), +q.get('blon'), Math.max(0, i0 + 1)); if (i0 < 0 || i1 <= i0) return json({});
   const S = (j) => B.s[st[j][0]];
@@ -301,7 +302,7 @@ async function legShapeEp(env, q) {
   return json(g ? { points: encPoly(g), precision: 6 } : {});
 }
 async function transitLeg(env, I, ti, ymd, i0, i1) {
-  const { tr, B } = await trip(env, I, ti), st = tr[4], base = dayBase(I.tz, ymd);
+  const T0 = await trip(env, I, ti); if (!T0) return null; const { tr, B } = T0, st = tr[4], base = dayBase(I.tz, ymd);
   const live = applyRt(rtFor(await realtime(env, I.country), tr, st, base, B), st, base, B);
   const sched = st.map((s) => ({ a: base + s[1] * 1000, d: base + s[2] * 1000 })), L = live.stops;
   const r = B.r[tr[1]] || ['', '', 3, '', '', ''], S = (j) => B.s[st[j][0]];
@@ -612,7 +613,7 @@ async function planAt(env, q) {
     if (!r || r.pos <= pos || seen.has(key)) continue;
     seen.add(key);
     const leg = await transitLeg(env, o.I, ti, dep.ymd, pos, r.pos); // seul paquet de courses lu : celui de la course retenue
-    if (leg.from.cancelled) continue;
+    if (!leg || leg.from.cancelled) continue;
     const legs = [];
     if (o.d > 30) legs.push(walkLeg(from, { ...leg.from }, +new Date(leg.startTime) - walkSec(o.d) * 1000));
     legs.push(leg);
@@ -673,7 +674,7 @@ async function planAt(env, q) {
     for (const { c, best } of found.sort((a, b) => a.best.sc - b.best.sc).slice(0, n)) {
       const { o, dep } = c, { x, r, p } = best;
       const l1 = await transitLeg(env, o.I, dep.e[1], dep.ymd, dep.e[2], p);
-      const l2 = await transitLeg(env, best.nb.I, x.e[1], x.ymd, x.e[2], r.pos);
+      const l2 = await transitLeg(env, best.nb.I, x.e[1], x.ymd, x.e[2], r.pos); if (!l1 || !l2) continue;
       if (l1.from.cancelled || l2.from.cancelled || +new Date(l2.startTime) < +new Date(l1.endTime) + 60e3) continue;
       const legs = [];
       if (o.d > 30) legs.push(walkLeg(from, { ...l1.from }, +new Date(l1.startTime) - walkSec(o.d) * 1000));
@@ -741,7 +742,7 @@ async function planAt(env, q) {
         const { o, dep } = c, b = h2.b, h = fin.h;
         const l1 = await transitLeg(env, o.I, dep.e[1], dep.ymd, dep.e[2], x.e[2]);
         const l2 = await transitLeg(env, b.e.I, b.x.e[1], b.x.ymd, h2.p, b.x.e[2]);
-        const l3 = await transitLeg(env, h.I, h.ti, h.ymd, h.p, h.r.pos);
+        const l3 = await transitLeg(env, h.I, h.ti, h.ymd, h.p, h.r.pos); if (!l1 || !l2 || !l3) continue;
         if ([l1, l2, l3].some((l) => l.from.cancelled) || +new Date(l2.startTime) < +new Date(l1.endTime) + 60e3 || +new Date(l3.startTime) < +new Date(l2.endTime) + 60e3) continue;
         const legs = [];
         if (o.d > 30) legs.push(walkLeg(from, { ...l1.from }, +new Date(l1.startTime) - walkSec(o.d) * 1000));
@@ -789,7 +790,7 @@ async function pmap(list, fn, conc = 64) { // 64 fichiers lus en même temps (av
 }
 
 // ---------- Moteur rapide : RAPTOR sur l'horaire compact d'un jour (fichier « rt » préparé par l'indexation, format 10) ----------
-const rtMem = new Map(); let ENGERR = ''; // dernière erreur de chargement du moteur (diagnostic)
+const rtMem = new Map(), ENGDAYS = new Map(); let ENGERR = ''; // ENGDAYS : moteurs réduits par jour (téléphone), pour retrouver une course de la veille ou du lendemain // dernière erreur de chargement du moteur (diagnostic)
 // Horaire compact v2 (entiers variables + différences) → tableaux du moteur
 function rtDecode(u) {
   let q = 0; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
@@ -952,7 +953,8 @@ async function rtData0(env, I, ymd) {
 async function rtFile(env, I, h, ymd) {
   const PH = typeof window !== 'undefined' && ymd, key = `idx/${I.id}/o/${h}.json` + (PH ? '|' + ymd : ''); let p = rtMem.get(key);
   if (!p) { p = (async () => { const o = await env.BUCKET.get(key.split('|')[0]); if (!o) { ENGERR = I.id + ' : fichier moteur absent (' + h + ')'; return null; } const u = await bytesOf(o);
-      if (I.rtv === 2) { let D; try { D = rtDecode(u); } catch (e) { ENGERR = I.id + ' décodage (' + u.length + ' o) : ' + e.message; throw e; } if (D && PH && D.days) { try { D = rtCompact(D, ymd) || D; } catch (e) { ENGERR = I.id + ' réduction : ' + e.message; } } if (D && D.X) ENG.set(I.id, D); return D; }
+      if (I.rtv === 2) { let D; try { D = rtDecode(u); } catch (e) { ENGERR = I.id + ' décodage (' + u.length + ' o) : ' + e.message; throw e; } if (D && PH && D.days) { try { D = rtCompact(D, ymd) || D; } catch (e) { ENGERR = I.id + ' réduction : ' + e.message; } }
+      if (D && PH) { const L = ENGDAYS.get(I.id) || []; L.push(D); while (L.length > 3) L.shift(); ENGDAYS.set(I.id, L); } if (D && D.X) ENG.set(I.id, D); return D; }
       const a = new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2);
       const np = a[0], sec = (i) => a.subarray(a[1 + i], i + 1 < np ? a[2 + i] : a.length);
       const c = sec(0); return { nS: c[0], R: c[1], nTr: c[2], rSO: sec(1), rStops: sec(2), rTO: sec(3), tTi: sec(4), tSh: sec(5), rHO: sec(6), tm: sec(7), tmU: 1, srO: sec(8), srR: sec(9), srP: sec(10), trO: sec(11), trTo: sec(12), trSec: sec(13) }; })();
@@ -1052,7 +1054,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
   await Promise.all([...new Set(found.flatMap((f) => f.segs.map((x) => x.ti)))].map((ti) => trip(env, I, ti).catch(() => null)));
   const built = await Promise.all(found.map(async ({ r, segs }) => {
     const tl = await Promise.all(segs.map((x) => transitLeg(env, I, x.ti, x.tymd, x.c.bp, x.ap)));
-    if (tl.some((l) => l.from.cancelled)) return null;
+    if (tl.some((l) => !l || l.from.cancelled)) return null; // course introuvable (autre jour) ou supprimée : parcours écarté
     const legs = []; let prevTo = null;
     tl.forEach((leg, i) => {
       if (i === 0) { const o = oByG.get(segs[0].c.from); if (o && o.d > 30) legs.push(walkLeg(from, { ...leg.from }, +new Date(leg.startTime) - walkSec(o.d) * 1000)); }
@@ -1167,7 +1169,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
   for (const { L } of chain) {
     if (L.par.kind === 'trip') {
       const leg = await transitLeg(env, L.par.I, L.par.ti, L.par.ymd, L.par.bp, L.par.ap);
-      if (leg.from.cancelled) return null;
+      if (!leg || leg.from.cancelled) return null;
       if (!legs.length && first.par.d > 30) legs.push(walkLeg(from, { ...leg.from }, +new Date(leg.startTime) - walkSec(first.par.d) * 1000));
       if (prevTo && km(prevTo, leg.from) * 1000 > 30) legs.push(walkLeg({ ...prevTo }, { ...leg.from }, +new Date(prevTo.arrival)));
       legs.push(leg); prevTo = leg.to;
@@ -1192,7 +1194,7 @@ async function stoptimes(env, q) {
   const out = [];
   for (const d of all.slice(0, n)) {
     const [, ti, pos] = d.e, t = await trip(env, d.I, ti); if (!t) continue;
-    const leg = await transitLeg(env, d.I, ti, d.ymd, pos, t.tr[4].length - 1);
+    const leg = await transitLeg(env, d.I, ti, d.ymd, pos, t.tr[4].length - 1); if (!leg) continue;
     out.push({ place: leg.from, mode: leg.mode, realTime: leg.realTime, headsign: leg.headsign, routeShortName: leg.routeShortName, displayName: leg.displayName,
       routeColor: leg.routeColor, routeTextColor: leg.routeTextColor, agencyName: leg.agencyName, tripId: leg.tripId, cancelled: !!leg.from.cancelled });
   }
@@ -1204,7 +1206,7 @@ async function tripEp(env, q) {
   const I = await info(env, id); if (!I || ti == null) return json({ error: 'course inconnue' }, 404);
   if (I.rt && I.rt[+ymd]) await rtData(env, I, +ymd).catch(() => null);
   const t = await trip(env, I, +ti); if (!t?.tr) return json({ error: 'course inconnue' }, 404);
-  const leg = await transitLeg(env, I, +ti, +ymd, 0, t.tr[4].length - 1);
+  const leg = await transitLeg(env, I, +ti, +ymd, 0, t.tr[4].length - 1); if (!leg) return json({ error: 'course inconnue' }, 404);
   return json({ duration: leg.duration, startTime: leg.startTime, endTime: leg.endTime, transfers: 0, legs: [leg] });
 }
 
@@ -1233,7 +1235,7 @@ async function mapTrips(env, q) {
     }
     const rt = await realtime(env, I.country);
     for (const d of cands.slice(0, 80)) {
-      const { tr, B } = await trip(env, I, d.e[1]), st = tr[4], base = dayBase(I.tz, d.ymd);
+      const T1 = await trip(env, I, d.e[1]); if (!T1) continue; const { tr, B } = T1, st = tr[4], base = dayBase(I.tz, d.ymd);
       const live = applyRt(rtFor(rt, tr, st, base, B), st, base, B), L = live.stops;
       for (let j = 0; j + 1 < st.length; j++) {
         if (L[j].cancelled) continue;
