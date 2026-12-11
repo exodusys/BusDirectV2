@@ -388,21 +388,15 @@ async function buildIndexInner(B, f, progress) {
         const la = Math.round(s[2] * 1e5) / 1e5, lo = Math.round(s[3] * 1e5) / 1e5, k = tileKeys[stopTile[i]];
         o.id.push(s[0]); o.n.push(ni); o.la.push(la); o.lo.push(lo); o.p.push(s[4] || ''); if (tileKey(la, lo, GRID) !== k) o.kx[i] = k; });
       o.g = GRID; return o; })();
-    // affichage des arrêts limité à ceux d'une région (les autres restent vides : même numérotation partout)
-    const subXS = (inSub) => { const nm = [], nI = new Map(), o = { id: [], n: [], la: [], lo: [], p: [], kx: {}, names: nm, g: XS2.g };
-      for (let i = 0; i < XS2.id.length; i++) { if (!inSub[i]) { o.id.push(''); o.n.push(0); o.la.push(0); o.lo.push(0); o.p.push(''); continue; }
-        const t = XS2.names[XS2.n[i]]; let k = nI.get(t); if (k == null) { k = nm.length; nm.push(t); nI.set(t, k); }
-        o.id.push(XS2.id[i]); o.n.push(k); o.la.push(XS2.la[i]); o.lo.push(XS2.lo[i]); o.p.push(XS2.p[i]); if (XS2.kx[i]) o.kx[i] = XS2.kx[i]; }
-      if (!nm.length) nm.push(''); return o; };
     const XC = {}; stops.forEach((s, i) => { const t = chgAt.get(s[0]) || (parOf[i] && chgAt.get(parOf[i])) || 0; if (t) XC[i] = t; }); // temps de changement officiel à chaque arrêt
     const XS = stops.map((s, i) => { const r = [...s, tileKeys[stopTile[i]]]; r[2] = Math.round(r[2] * 1e5) / 1e5; r[3] = Math.round(r[3] * 1e5) / 1e5; return r; }); // positions à ~1 m près (fichier plus léger) // arrêts (nom, position, quai, dalle) pour le fichier du moteur
     const lastDay = Object.keys(months).sort().map((m) => Object.keys(months[m]).sort().map((d) => +(m + d))).flat().pop() || t0d;
     const toEnd = Math.max(1, Math.round((Date.UTC(+String(lastDay).slice(0, 4), +String(lastDay).slice(4, 6) - 1, +String(lastDay).slice(6)) - Date.UTC(+String(t0d).slice(0, 4), +String(t0d).slice(4, 6) - 1, +String(t0d).slice(6))) / 864e5));
     // validité du moteur (Sources → Installées) : 1, 3, 6 mois, ou 0 = tout le calendrier du GTFS
-    const RTD = +f.rtDays === 0 ? Math.min(400, toEnd) : Math.max(1, Math.min(400, Math.min(+f.rtDays || 7, toEnd + 1)));
+    const RTD = +f.rtDays === 0 ? Math.min(14, toEnd + 1) : Math.max(1, Math.min(400, Math.min(+f.rtDays || 7, toEnd + 1))); // « 0 » : 14 jours d'avance (un fichier par jour)
     // Fichier par bloc de P jours (Réglages : fréquence de téléchargement du moteur) : chaque course n'y est qu'une fois,
     // avec pour chaque jour la liste des courses qui roulent → le téléphone ne retélécharge qu'une fois par bloc.
-    const PB = +f.rtDays === 0 ? RTD + 2 : Math.max(1, Math.min(402, +f.rtBlock || 1));
+    const PB = Math.max(1, Math.min(402, +f.rtBlock || 1)); // un fichier moteur par jour (téléphone)
     const dayList = [];
     for (let dd = -1; dd <= RTD; dd++) {
       const ymd = addD(t0d, dd), bt = bitsOf(ymd), bp = bitsOf(addD(ymd, -1)); if (!bt && !bp) continue;
@@ -416,12 +410,7 @@ async function buildIndexInner(B, f, progress) {
       for (const [, L] of blk) for (const x of L) uni.add(x);
       const byPat = new Map();
       for (const x of uni) { const t = x >> 1, sh = x & 1 ? 86400 : 0, p = patOf[t]; (byPat.get(p) || byPat.set(p, []).get(p)).push([t, sh]); }
-      const allPats = [...byPat.keys()];
-      // Découpage par région (cases de 0,5° ≈ 50 km) : chaque région = toutes les lignes qui y passent (entières, avec tous leurs arrêts).
-      // Le téléphone ne télécharge que les régions de son trajet (départ, arrivée et entre les deux) et les assemble.
-      const ZG = (typeof process !== 'undefined' && +process.env?.BD_ZG) || 2, zOf = (s) => Math.floor(stops[s][2] * ZG) + '_' + Math.floor(stops[s][3] * ZG), zones = new Map();
-      for (const p of allPats) { const zs = new Set(patStops[p].map(zOf)); for (const z of zs) (zones.get(z) || zones.set(z, []).get(z)).push(p); }
-      const encodeSub = async (pats, zk) => { const R = pats.length; const inSub = new Uint8Array(nS); for (const p of pats) for (const s of patStops[p]) inSub[s] = 1;
+      const pats = [...byPat.keys()], R = pats.length;
       const rSO = new Int32Array(R + 1), rTO = new Int32Array(R + 1), rHO = new Int32Array(R + 1);
       let nRS = 0, nTr = 0, nTm = 0;
       for (let r = 0; r < R; r++) { const n = patStops[pats[r]].length, m = byPat.get(pats[r]).length; nRS += n; nTr += m; nTm += n * m * 2; rSO[r + 1] = nRS; rTO[r + 1] = nTr; rHO[r + 1] = nTm; }
@@ -449,51 +438,44 @@ async function buildIndexInner(B, f, progress) {
         for (let j = 0; j < m; j++) { const o = ho + j * n2;
           if (j === 0) for (let i = 0; i < n2; i++) zz(tm[o + i] - (i ? tm[o + i - 1] : 0));
           else for (let i = 0; i < n2; i++) zz((tm[o + i] - tm[o + i - n2]) - (i ? tm[o + i - 1] - tm[o + i - 1 - n2] : 0)); } }
-      for (let i = 0; i < nS; i++) put(inSub[i] ? trOff[i + 1] - trOff[i] : 0);
-      for (let i = 0; i < nS; i++) if (inSub[i]) for (let o = trOff[i]; o < trOff[i + 1]; o++) { zz(trTo[o] - i); put(trSec[o]); }
+      for (let i = 0; i < nS; i++) put(trOff[i + 1] - trOff[i]);
+      for (let i = 0; i < nS; i++) for (let o = trOff[i]; o < trOff[i + 1]; o++) { zz(trTo[o] - i); put(trSec[o]); }
       { // v4 : jours du fichier + courses actives (indices, en différences)
         const idxOf = new Map(); for (let i = 0; i < nTr; i++) idxOf.set(tTi[i] * 2 + (tSh[i] ? 1 : 0), i);
         put(blk.length);
-        for (const [y, L] of blk) { put(y); const a = L.map((x) => idxOf.get(x)).filter((v) => v != null).sort((p, q) => p - q); put(a.length); let p = 0; for (const v of a) { put(v - p); p = v; } } }
+        for (const [y, L] of blk) { put(y); const a = L.map((x) => idxOf.get(x)).sort((p, q) => p - q); put(a.length); let p = 0; for (const v of a) { put(v - p); p = v; } } }
       { // v4 : tout l'affichage dans le même fichier (arrêts, lignes, directions, courses) → le téléphone n'a besoin d'aucun autre fichier d'horaire
         const xr = {}, xh = {}, xt = new Array(nTr);
         for (let i = 0; i < nTr; i++) { const tr = trips[tTi[i]]; xt[i] = [tr[0], tr[1], tr[3], tr[4] >= 0 && shapes[tr[4]] ? tr[4] : -1]; xr[tr[1]] ||= routes[tr[1]]; if (!(tr[3] in xh)) xh[tr[3]] = heads[tr[3]]; } // (R est ici le nombre de parcours, pas la fonction)
         // format compact (v2) : colonnes, noms d'arrêts sans doublons, identifiants de courses avec préfixe commun, dalle recalculée dans le téléphone
         const tid = [], tpl = []; let prev = '';
         for (const x of xt) { const id = String(x[0]); let k = 0; const mx = Math.min(id.length, prev.length, 255); while (k < mx && id.charCodeAt(k) === prev.charCodeAt(k)) k++; tpl.push(k); tid.push(id.slice(k)); prev = id; }
-        const xc = { v: 2, s: subXS(inSub), r: xr, h: xh, t: { p: tpl, s: tid, r: xt.map((x) => x[1]), h: xt.map((x) => x[2]), sh: xt.map((x) => x[3]) }, c: Object.fromEntries(Object.entries(XC).filter(([k]) => inSub[+k])) };
+        const xc = { v: 2, s: XS2, r: xr, h: xh, t: { p: tpl, s: tid, r: xt.map((x) => x[1]), h: xt.map((x) => x[2]), sh: xt.map((x) => x[3]) }, c: XC };
         const xb = new TextEncoder().encode(JSON.stringify(xc));
         put(xb.length); if (vn + xb.length > vb.length) { const nb = new Uint8Array(vn + xb.length + 16); nb.set(vb.subarray(0, vn)); vb = nb; } vb.set(xb, vn); vn += xb.length; }
       const all = { buffer: vb.slice(0, vn).buffer };
       const raw = new Uint8Array(all.buffer), d = await sha7(raw), h = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key = `idx/${f.id}/o/${h}.json`; used.add(key);
       if (!have.has(key)) { const pk = await packEngine(raw), gz = pk.b; RTB[h] = gz.length; have.add(key); wb += gz.length; written++; await B.put(key, gz, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: pk.enc, cacheControl: 'public, max-age=31536000, immutable' } }); }
-            return h; };
-      if (true) { /* un seul moteur par source (pays) : plus de découpage en régions de 0,5° */ const h = await encodeSub(allPats, ''); for (const [y] of blk) RT[y] = h; }
-      else { const zm = {}; for (const [z, ps] of [...zones].sort()) zm[z] = await encodeSub(ps, z); for (const [y] of blk) RT[y] = zm; }
+      for (const [y] of blk) RT[y] = h; console.log(`${f.id} : moteur rapide ${ymd} (${blk.length} j) — ${R} parcours, ${nTr} courses, ${(raw.length / 1e6).toFixed(1)} Mo`);
     }
   }
   // Déploiement étalé (Réglages : sur 1 à 7 jours) : l'ancien fichier du moteur reste valable pour les jours qu'il couvre ;
   // chaque téléphone passe au nouveau à une heure tirée au hasard dans la période (même après un horaire modifié : le fichier est autonome).
   // historique des versions publiées du moteur (page Déploiement)
   let rtHist = (oldMeta && oldMeta.rtHist) || [];
-  const HS = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Object.values(v)), J = (v) => JSON.stringify(v ?? null); // un jour : un fichier, ou un par région
-  const allH = [...new Set(Object.values(RT).flatMap(HS))];
-  { const changed = !oldMeta || !oldMeta.rt || Object.keys(RT).some((y) => J(oldMeta.rt[y]) !== J(RT[y]));
-    if (changed && allH.length) { const old = (oldMeta && oldMeta.rtHist) || []; rtHist = [...rtHist, { at: Date.now(), how: f.how || 'auto', h: allH[0], b: allH.reduce((s, h) => s + (RTB[h] || 0), 0) || old.at(-1)?.b }].slice(-30); } }
+  { const changed = !oldMeta || !oldMeta.rt || Object.keys(RT).some((y) => oldMeta.rt[y] !== RT[y]);
+    if (changed && Object.keys(RT).length) { const h0 = Object.values(RT)[0]; rtHist = [...rtHist, { at: Date.now(), how: f.how || 'auto', h: h0, b: RTB[h0] || (oldMeta && oldMeta.rtHist || []).find((x) => x.h === h0)?.b }].slice(-30); } }
   const RTS = Math.max(1, Math.min(14, +f.rtSpread || 1)), rtPrev = {}; let rtAt = Date.now();
   if (oldMeta && oldMeta.fmt >= 12 && oldMeta.rt) {
-    let same = true; for (const y of Object.keys(RT)) if (J(oldMeta.rt[y]) !== J(RT[y])) { same = false; break; }
+    let same = true; for (const y of Object.keys(RT)) if (oldMeta.rt[y] !== RT[y]) { same = false; break; }
     if (same && oldMeta.rtAt) rtAt = oldMeta.rtAt;
-    const keep = (y, oh) => { // ancien fichier (ou anciens fichiers par région) gardé pendant l'étalement
-      const nv = RT[y]; if (!nv || !oh) return;
-      if (typeof nv === 'string' && typeof oh === 'string') { const ok = `idx/${f.id}/o/${oh}.json`; if (oh !== nv && have.has(ok)) { rtPrev[y] = oh; used.add(ok); } return; }
-      if (typeof nv === 'object' && typeof oh === 'object') { const p = {}; for (const [z, h] of Object.entries(oh)) { const ok = `idx/${f.id}/o/${h}.json`; if (nv[z] && nv[z] !== h && have.has(ok)) { p[z] = h; used.add(ok); } } if (Object.keys(p).length) rtPrev[y] = p; } };
-    if (!same && RTS > 0) for (const y of Object.keys(RT)) keep(y, oldMeta.rt[y]);
-    if (same && oldMeta.rtPrev && Date.now() - rtAt < RTS * 864e5) for (const [y, oh] of Object.entries(oldMeta.rtPrev)) keep(y, oh);
+    if (!same) for (const [y, h] of Object.entries(RT)) { const oh = oldMeta.rt[y], ok = oh && `idx/${f.id}/o/${oh}.json`;
+      if (oh && oh !== h && have.has(ok) && RTS > 0) { rtPrev[y] = oh; used.add(ok); } }
+    if (same && oldMeta.rtPrev) for (const [y, oh] of Object.entries(oldMeta.rtPrev)) { const ok = `idx/${f.id}/o/${oh}.json`; if (RT[y] && have.has(ok) && Date.now() - rtAt < RTS * 864e5) { rtPrev[y] = oh; used.add(ok); } }
   }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 15, rtz: 2, slim: SLIM, rtHist, rtEnd, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: f.rtDays ?? 7, rtb: +f.rtBlock || 1, h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 14, slim: SLIM, rtHist, rtEnd, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: f.rtDays ?? 7, rtb: +f.rtBlock || 1, h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
