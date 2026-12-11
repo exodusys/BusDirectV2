@@ -480,7 +480,7 @@ async function planCheck(env, q) {
   const t = +new Date(q.get('time') || Date.now()), I = (await infos(env))[0], tz = I?.tz || 'Europe/Zurich';
   // Aucun horaire installé ne couvre cette date (ex. horaire 2026 après le changement d'horaire de décembre) : on le dit clairement
   const all = await infos(env), day = localYmd(tz, t);
-  const covered = (await Promise.all(all.map((x) => dayBits(env, x, day).catch(() => null)))).some(Boolean);
+  const covered = (await Promise.all(all.map(async (x) => (x.rt && x.rt[day]) || (await dayBits(env, x, day).catch(() => null))))).some(Boolean);
   if (all.length && !covered) { j.noData = { date: day, months: [...new Set(all.flatMap((x) => x.months || []))].sort() }; return json(j); }
   return json(j);
 }
@@ -521,7 +521,7 @@ async function plan(env, q) {
 async function planOld(env, q, j) {
   // aucun trajet sur 36 h : message « pas d'horaire » si aucune source ne couvre la date
   const t = +new Date(q.get('time') || Date.now()), all = await infos(env), tz = all[0]?.tz || 'Europe/Zurich', day = localYmd(tz, t);
-  const covered = (await Promise.all(all.map((x) => dayBits(env, x, day).catch(() => null)))).some(Boolean);
+  const covered = (await Promise.all(all.map(async (x) => (x.rt && x.rt[day]) || (await dayBits(env, x, day).catch(() => null))))).some(Boolean);
   if (all.length && !covered) j.noData = { date: day, months: [...new Set(all.flatMap((x) => x.months || []))].sort() };
   return json(j);
 }
