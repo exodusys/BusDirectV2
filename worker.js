@@ -155,8 +155,16 @@ const H = {
     if (p === '/geo/run' && req.method === 'POST') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       if (!env.GH_TOKEN || !env.GH_REPO) return json({ error: 'secret GH_TOKEN ou variable GH_REPO manquant' }, 400);
-      await env.CFG.put('geo_stop', 'false');
       const body = await req.json().catch(() => ({}));
+      // validation : pas de 2e lancement tant qu'une préparation tourne ou vient d'être demandée (GitHub démarre en ~1 min)
+      { const st = JSON.parse((await env.CFG.get('geo_status')) || 'null'), ln = JSON.parse((await env.CFG.get('geo_launch')) || 'null'), now = Date.now();
+        const alive = st && st.running && now - Date.parse(st.beat || 0) < 15 * 60e3;
+        const pending = ln && now - ln.at < 10 * 60e3 && !(st && Date.parse(st.beat || 0) > ln.at);
+        if ((alive || pending) && !body.force) {
+          const who = alive ? (st.current || (st.list || []).join(', ') || 'un pays') : ((ln.only || []).join(', ') || 'tous les pays cochés');
+          return json({ error: `préparation déjà ${alive ? 'en cours' : 'demandée'} (${who}) : attends qu’elle se termine ou arrête-la`, busy: true }, 409); } }
+      await env.CFG.put('geo_launch', JSON.stringify({ at: Date.now(), only: Array.isArray(body.only) ? body.only.map((x) => String(x).toUpperCase()) : null }));
+      await env.CFG.put('geo_stop', 'false');
       await env.CFG.put('geo_job', JSON.stringify(Array.isArray(body.only) ? { only: body.only.map((x) => String(x).toUpperCase()) } : {}));
       const r = await fetch(`https://api.github.com/repos/${env.GH_REPO}/dispatches`, { method: 'POST',
         headers: { Authorization: 'Bearer ' + env.GH_TOKEN, Accept: 'application/vnd.github+json', 'User-Agent': 'BusDirect', 'Content-Type': 'application/json' },
@@ -165,7 +173,7 @@ const H = {
     }
     if (p === '/geo/stop' && req.method === 'POST') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
-      await env.CFG.put('geo_stop', 'true'); return json({ ok: true });
+      await env.CFG.put('geo_stop', 'true'); await env.CFG.delete('geo_launch').catch(() => {}); return json({ ok: true });
     }
     // Configuration publique des sources (sans clés API)
     if (p === '/pubcfg') {

@@ -1048,22 +1048,34 @@ function renderGeoCC(){
   $('geoCC').querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{ if(!confirm('Retirer '+GEO_CC[b.dataset.rm]+' de la base d’adresses ?'))return; geoSel.delete(b.dataset.rm); fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}).catch(()=>{}).finally(()=>geoGo([])) });
 }
 async function saveGeoCfg(){ try{ return await fetch(LS('wurl')+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({countries:[...geoSel],types:geoTypes})}) }catch(e){ return {ok:false,status:e.message} } }
+let geoBusy=false;
 async function geoGo(only){
   const w=LS('wurl'), cc=[...geoSel];
+  // validation avant lancement
+  if(geoBusy){ log('⏳ Une demande est déjà en cours d’envoi.'); return }
+  const st=geoData?.status, alive=st&&st.running&&Date.now()-Date.parse(st.beat||0)<15*60e3;
+  if(alive){ alert('Une préparation est déjà en cours'+(st.current?' ('+(GEO_CC[st.current]||st.current)+')':'')+'.\nAttends qu’elle se termine ou arrête-la avant d’en relancer une.'); return }
+  if(geoLaunch&&Date.now()-geoLaunch<10*60e3){ alert('Une préparation vient d’être lancée il y a '+Math.round((Date.now()-geoLaunch)/60e3)+' min.\nGitHub Actions met environ une minute à démarrer : attends avant de relancer.'); return }
+  const names=(only&&only.length?only:cc).map(c=>GEO_CC[c]||c);
+  if(only&&!only.length){ if(!confirm('Retirer les pays décochés ?'))return }
+  else if(!confirm('Préparer '+(names.length>3?names.length+' pays':names.join(', '))+' ?\n\nLa préparation tourne sur GitHub Actions (jusqu’à 30–90 min pour un grand pays) et réécrit les fichiers sur R2.'))return;
+  geoBusy=true; document.querySelectorAll('#geoRun,[data-run]').forEach(b=>b.disabled=true);
   try{
     let r=await saveGeoCfg();
     if(!r.ok){ log('Erreur '+r.status+' (jeton ?)'); return }
     r=await fetch(w+'/geo/run',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify(only?{only}:{})}); const j=await r.json().catch(()=>({}));
     if(r.ok){ geoLaunch=Date.now(); }
+    if(r.status===409){ alert('⛔ '+(j.error||'préparation déjà en cours')); }
     log(r.ok?'🏠 '+(only&&only.length?'Préparation de '+only.map(c=>GEO_CC[c]).join(', '):only?'Retrait':'Préparation de tous les pays cochés')+' lancée sur GitHub Actions (démarre dans une minute environ).':'Erreur : '+(j.error||r.status));
     setTimeout(loadGeo,5000);
   }catch(e){ log('Erreur : '+e.message) }
+  finally{ geoBusy=false; document.querySelectorAll('#geoRun,[data-run]').forEach(b=>b.disabled=false) }
 }
 $('geoQ').oninput=()=>geoData&&renderGeoCC();
 $('geoFeeds').onclick=()=>{ geoSel=new Set(geoData?.feedCountries||[]); renderGeoCC() };
 $('geoNone').onclick=()=>{ geoSel=new Set(); renderGeoCC() };
 $('geoRun').onclick=()=>geoGo(null);
-$('geoStop').onclick=async()=>{ try{ const r=await fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}); log(r.ok?'⏹ Arrêt demandé : l’importation en cours s’interrompt dans les secondes qui suivent.':'Erreur '+r.status); setTimeout(loadGeo,6000) }catch(e){ log('Erreur : '+e.message) } };
+$('geoStop').onclick=async()=>{ geoLaunch=0; try{ const r=await fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}); log(r.ok?'⏹ Arrêt demandé : l’importation en cours s’interrompt dans les secondes qui suivent.':'Erreur '+r.status); setTimeout(loadGeo,6000) }catch(e){ log('Erreur : '+e.message) } };
 const fmtSize=b=>b==null?'':b>1e6?(b/1e6).toFixed(1).replace('.',',')+' Mo':Math.round(b/1e3)+' Ko';
 const fmtDate=d=>d?new Date(d).toLocaleString('fr-CH',{dateStyle:'short',timeStyle:'short'}):'jamais';
 async function loadStorage(){
