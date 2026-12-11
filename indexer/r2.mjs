@@ -29,8 +29,7 @@ export async function r2Bucket(bucketName) {
   const notFound = (e) => e?.$metadata?.httpStatusCode === 404 || e?.name === 'NoSuchKey' || e?.name === 'NotFound';
   const wrap = (r) => {
     let body = r.Body.transformToWebStream();
-    if (r.ContentEncoding === 'gzip') body = body.pipeThrough(new DecompressionStream('gzip')); // anciens fichiers gzip
-    else if (r.ContentEncoding === 'br') { const raw = body; body = new ReadableStream({ async start(c) { const { brotliDecompressSync } = await import('node:zlib'); try { c.enqueue(new Uint8Array(brotliDecompressSync(Buffer.from(await new Response(raw).arrayBuffer())))); c.close(); } catch (e) { c.error(e); } } }); } // fichiers Brotli
+    if (r.ContentEncoding === 'gzip') body = body.pipeThrough(new DecompressionStream('gzip')); // fichiers d'index compressés (format 7)
     return { body, size: r.ContentLength, arrayBuffer: () => new Response(body).arrayBuffer(), text: () => new Response(body).text(), json: () => new Response(body).json() };
   };
   const toBuf = async (v) => typeof v === 'string' ? Buffer.from(v) : v instanceof ReadableStream ? Buffer.from(await new Response(v).arrayBuffer()) : Buffer.from(v instanceof ArrayBuffer ? new Uint8Array(v) : v);
