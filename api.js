@@ -326,7 +326,20 @@ const WALK = 1.2;
 const walkSec = (m) => Math.round((m * 1.3) / WALK);
 // Boucle inutile : on monte, on va au terminus et on revient en repassant par un arrêt déjà visité
 // (ex. 8 jusqu'à Veyrier-Douane puis retour par Les Quibières) → on monte directement au passage de retour.
-function dedupLoops(its) { const seen = new Set(); return its.map(cutLoops).map(trimEnds).filter((it) => { const k = it.legs.filter((l) => l.mode !== 'WALK').map((l) => l.tripId + '@' + l.from.name).join('>') + '|' + it.endTime; if (seen.has(k)) return false; seen.add(k); return true; }); }
+// Correspondance qui revient vers le départ (ex. 11 d'Aubert à Rieu puis retour à pied à Aubert pour le 20) :
+// si on peut aller à pied directement à l'arrêt d'une étape suivante avant son départ, on supprime les étapes inutiles du début.
+function skipBack(it) {
+  const L = it.legs, o = L[0] && L[0].from; if (!o) return it;
+  const T = L.map((l, i) => [l, i]).filter(([l]) => l.mode !== 'WALK'); if (T.length < 2) return it;
+  for (let k = T.length - 1; k >= 1; k--) { const [t, i] = T[k], d = km(o, t.from) * 1000, need = walkSec(d) * 1000 + 60e3;
+    const t0 = +new Date(L[0].startTime), dep = +new Date(t.startTime);
+    if (d <= Math.max(400, km(o, T[0][0].from) * 1000 + 150) && dep - need >= Math.min(t0, Date.now() - 60e3)) {
+      const w = walkLeg(o, t.from, dep - walkSec(d) * 1000); w.endTime = t.startTime; w.from = o;
+      const legs = [w, ...L.slice(i)], st = w.startTime, en = legs.at(-1).endTime;
+      return { ...it, legs, startTime: st, endTime: en, duration: Math.round((new Date(en) - new Date(st)) / 1000), transfers: T.length - 1 - k }; } }
+  return it;
+}
+function dedupLoops(its) { const seen = new Set(); return its.map(cutLoops).map(skipBack).map(trimEnds).filter((it) => { const k = it.legs.filter((l) => l.mode !== 'WALK').map((l) => l.tripId + '@' + l.from.name).join('>') + '|' + it.endTime; if (seen.has(k)) return false; seen.add(k); return true; }); }
 // Monter à l'arrêt le plus proche : si le bus passe ensuite par un arrêt plus proche de moi (ex. 41 à Sierne puis Les Quibières),
 // on y monte directement (moins de marche, départ plus tard, même arrivée). Pareil à la fin : descendre là où il reste le moins à marcher.
 function trimEnds(it) {
