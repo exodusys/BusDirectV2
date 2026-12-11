@@ -90,7 +90,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-reg160'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-11-reg161'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -508,7 +508,7 @@ const fromPlaceOf=p=>Number.isFinite(+p.lat)&&Number.isFinite(+p.lon)?`${p.lat},
 async function plan(dest, time, cursor, from, quick, par){
   if(!from&&!pos) throw new Error('nopos');
   const P=(!from&&listPos)?listPos:pos;    
-  const to = dest.type==='STOP' && dest.id ? dest.id : `${dest.lat},${dest.lon}`;
+  const to = dest.type==='STOP' && dest.id ? dest.id+(Number.isFinite(+dest.lat)&&Number.isFinite(+dest.lon)&&dest.lat!==''&&dest.lat!=null?`@${dest.lat},${dest.lon}`:'') : `${dest.lat},${dest.lon}`; /* position jointe : l'arrêt reste juste même si l'index a été refait (numéros changés) */
    
   let qs = `fromPlace=${encodeURIComponent(from?fromPlaceOf(from):P.lat+','+P.lon)}&toPlace=${encodeURIComponent(to)}&time=${encodeURIComponent((time||new Date()).toISOString())}`
     +`&numItineraries=10&maxPreTransitTime=900&preTransitModes=WALK&searchWindow=5400&detailedTransfers=true&joinInterlinedLegs=false`;

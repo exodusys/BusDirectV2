@@ -404,10 +404,14 @@ async function nearStops(env, p, radiusM, max = 20) {
 async function parsePlace(env, s) {
   const m = /^(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/.exec(s || '');
   if (m) return { lat: +m[1], lon: +m[2] };
+  // « source|n°|dalle@lat,lon » : la position jointe corrige un arrêt dont le numéro a changé (index refait)
+  const [s0, at] = String(s || '').split('@'), pm = at && /^(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)$/.exec(at), P = pm ? { lat: +pm[1], lon: +pm[2] } : null;
+  s = s0;
   const [id, g, k] = String(s || '').split('|');
-  if (k == null) return null;
-  const I = await info(env, id); if (!I) return null;
-  const E = ENG.get(I.id), st = (E && E.X && E.X.s[+g]) || (await tile(env, I, k))?.s[g]; if (!st) return null;
+  if (k == null) return P;
+  const I = await info(env, id); if (!I) return P;
+  const E = ENG.get(I.id), st = (E && E.X && E.X.s[+g]) || (await tile(env, I, k))?.s[g]; if (!st) return P;
+  if (P && km(P, { lat: st[2], lon: st[3] }) > 0.3) return P; // numéro périmé : on cherche les arrêts autour de la position
   return { lat: st[2], lon: st[3], name: st[1], stopId: s, ref: { I, g: +g, k, s: st, d: 0 } };
 }
 // Arrêts à moins de 200 m, tous fichiers GTFS confondus (correspondances)
