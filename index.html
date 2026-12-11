@@ -103,7 +103,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-reg168'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-11-reg169'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -461,8 +461,9 @@ function geoEngine(cc,h){ const ek=cc+'/'+h; if(geoMem.eng[ek]) return geoMem.en
     for(let i=0;i<n;i++){ T[i]=get(); N[i]=get(); Z[i]=get(); L+=gz(); O+=gz(); LA[i]=L; LO[i]=O;
       if(T[i]===0){ const k=get(), hs=[]; for(let j=0;j<k;j++){ const a=get(), b=get(); const num=a?(a-1)+(b?S[b-1]:''):S[b]; hs.push([num,gz(),gz()]) } H[i]=hs } else W[i]=get()/10 }
     let C=null; if(q<u.length){ try{ const l=get(); C=JSON.parse(dec.decode(u.subarray(q,q+l))) }catch{} } // couleurs des lignes
-    const hay=new Array(n); for(let i=0;i<n;i++) hay[i]=' '+snrm(S[N[i]]+' '+S[Z[i]]);
-    return {S,T,N,Z,LA,LO,W,H,hay,n,C} })().catch(()=>null);
+    // texte de recherche construit seulement à la 1re recherche (avant : à chaque chargement, pour toutes les adresses → mémoire saturée)
+    let hay0=null; const E={S,T,N,Z,LA,LO,W,H,n,C}; Object.defineProperty(E,'hay',{get(){ if(!hay0){ hay0=new Array(n); for(let i=0;i<n;i++) hay0[i]=' '+snrm(S[N[i]]+' '+S[Z[i]]) } return hay0 }});
+    return E })().catch(()=>null);
   geoMem.eng[ek]=p; { const ks=Object.keys(geoMem.eng); if(ks.length>3) delete geoMem.eng[ks[0]] } return p }
 // Moteur découpé : base du pays (villes, lieux, couleurs) + régions de 0,5° (rues, POI, tracés, chemins à pied) autour des points utiles
 const GEOZ=new Set();

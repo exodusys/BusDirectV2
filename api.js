@@ -937,7 +937,7 @@ async function rtFile(env, I, h) {
       const a = new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2);
       const np = a[0], sec = (i) => a.subarray(a[1 + i], i + 1 < np ? a[2 + i] : a.length);
       const c = sec(0); return { nS: c[0], R: c[1], nTr: c[2], rSO: sec(1), rStops: sec(2), rTO: sec(3), tTi: sec(4), tSh: sec(5), rHO: sec(6), tm: sec(7), srO: sec(8), srR: sec(9), srP: sec(10), trO: sec(11), trTo: sec(12), trSec: sec(13) }; })();
-    rtMem.set(key, p); while (rtMem.size > (typeof window !== 'undefined' ? 6 : 24)) rtMem.delete(rtMem.keys().next().value); // téléphone : peu d'horaires décodés en mémoire (plantages Safari) p.catch(() => rtMem.delete(key)); }
+    rtMem.set(key, p); while (rtMem.size > (typeof window !== 'undefined' ? 6 : 24)) rtMem.delete(rtMem.keys().next().value); /* téléphone : peu d'horaires décodés en mémoire (plantages Safari) */ p.catch(() => rtMem.delete(key)); }
   return p;
 }
 function rtRaptor(D, starts, targets, t0s, K = 7) {
