@@ -90,7 +90,7 @@ body::before{content:'';position:fixed;top:0;left:0;right:0;height:calc(var(--sa
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-11-reg162'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-11-reg164'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -990,8 +990,7 @@ async function loadJourneys(force){ lastListLoad=Date.now();
     const usedPos=listPos;
      
     const ck='bd_jc_'+pairKey+(planTime?'@'+(+planTime):'');
-    if(first&&!planTime){ try{const c=JSON.parse(sessionStorage.getItem(ck)||'null');
-      if(c&&Date.now()-c.t<10*60000){ const fresh=cleanList(c.d); if(fresh.length){ lastJourneys=nearestBoard(fresh); loadedFor=pairKey; renderJourneyList(); } } }catch{} }
+    /* pas de liste gardée en mémoire : chaque ouverture d'un parcours repart d'une recherche neuve (5 parcours) */
     const reqDest=selDest, reqFrom=selFrom;
     const data=await nextDepartures(selDest,selFrom,more=>{ if(gen!==jGen||selDest!==reqDest||selFrom!==reqFrom) return;
       prefetchColors(more); lastJourneys=nearestBoard(mergeRefresh(lastJourneys,more)); renderJourneyList(); try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
