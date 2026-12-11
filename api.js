@@ -326,7 +326,34 @@ const WALK = 1.2;
 const walkSec = (m) => Math.round((m * 1.3) / WALK);
 // Boucle inutile : on monte, on va au terminus et on revient en repassant par un arrêt déjà visité
 // (ex. 8 jusqu'à Veyrier-Douane puis retour par Les Quibières) → on monte directement au passage de retour.
-function dedupLoops(its) { const seen = new Set(); return its.map(cutLoops).filter((it) => { const k = it.legs.filter((l) => l.mode !== 'WALK').map((l) => l.tripId + '@' + l.from.name).join('>') + '|' + it.endTime; if (seen.has(k)) return false; seen.add(k); return true; }); }
+function dedupLoops(its) { const seen = new Set(); return its.map(cutLoops).map(trimEnds).filter((it) => { const k = it.legs.filter((l) => l.mode !== 'WALK').map((l) => l.tripId + '@' + l.from.name).join('>') + '|' + it.endTime; if (seen.has(k)) return false; seen.add(k); return true; }); }
+// Monter à l'arrêt le plus proche : si le bus passe ensuite par un arrêt plus proche de moi (ex. 41 à Sierne puis Les Quibières),
+// on y monte directement (moins de marche, départ plus tard, même arrivée). Pareil à la fin : descendre là où il reste le moins à marcher.
+function trimEnds(it) {
+  let L = it.legs.slice(); const est = (a, b) => walkSec(km(a, b) * 1000);
+  const fi = L.findIndex((l) => l.mode !== 'WALK');
+  if (fi > 0 && L[fi - 1].mode === 'WALK' && (L[fi].intermediateStops || []).length) {
+    const w0 = L[fi - 1], o = w0.from, t = L[fi], cur = est(o, t.from); let best = -1, bd = cur - 60;
+    t.intermediateStops.forEach((p, k) => { if (!p.departure) return; const d = est(o, p); if (d < bd) { bd = d; best = k; } });
+    if (best >= 0) { const p = t.intermediateStops[best], dur = Math.max(30, Math.round(w0.duration * (cur > 0 ? bd / cur : 1))), t0 = +new Date(p.departure) - dur * 1000;
+      const nl = { ...t, from: p, startTime: p.departure, scheduledStartTime: p.scheduledDeparture, intermediateStops: t.intermediateStops.slice(best + 1) };
+      nl.duration = Math.round((new Date(nl.endTime) - new Date(nl.startTime)) / 1000); nl.legGeometry = { points: encPoly([p, ...nl.intermediateStops, nl.to].map((x) => [x.lon, x.lat])), precision: 6 };
+      const nw = walkLeg(o, p, t0); nw.duration = dur; nw.endTime = p.departure; nw.from = w0.from;
+      L.splice(fi - 1, 2, nw, nl); }
+  }
+  let li = -1; for (let i = L.length - 1; i >= 0; i--) if (L[i].mode !== 'WALK') { li = i; break; }
+  if (li >= 0 && li === L.length - 2 && L[li + 1].mode === 'WALK' && (L[li].intermediateStops || []).length) {
+    const t = L[li], w1 = L[li + 1], dst = w1.to, cur = est(t.to, dst), end0 = +new Date(t.endTime) + cur * 1000; let best = -1, be = end0 - 30000;
+    t.intermediateStops.forEach((p, k) => { if (!p.arrival) return; const e = +new Date(p.arrival) + est(p, dst) * 1000; if (e < be) { be = e; best = k; } });
+    if (best >= 0) { const p = t.intermediateStops[best], dur = Math.max(30, Math.round(w1.duration * (cur > 0 ? est(p, dst) / cur : 1)));
+      const nl = { ...t, to: p, endTime: p.arrival, scheduledEndTime: p.scheduledArrival, intermediateStops: t.intermediateStops.slice(0, best) };
+      nl.duration = Math.round((new Date(nl.endTime) - new Date(nl.startTime)) / 1000); nl.legGeometry = { points: encPoly([nl.from, ...nl.intermediateStops, p].map((x) => [x.lon, x.lat])), precision: 6 };
+      const nw = walkLeg(p, dst, +new Date(p.arrival)); nw.duration = dur; nw.endTime = new Date(+new Date(p.arrival) + dur * 1000).toISOString(); nw.to = w1.to;
+      L.splice(li, 2, nl, nw); }
+  }
+  if (L === it.legs) return it;
+  return { ...it, legs: L, startTime: L[0].startTime, endTime: L[L.length - 1].endTime, duration: Math.round((new Date(L[L.length - 1].endTime) - new Date(L[0].startTime)) / 1000) };
+}
 function cutLoops(it) {
   const L = it.legs, same = (a, b) => a && b && (a.stopId && a.stopId === b.stopId || (a.name === b.name && km(a, b) < 0.4));
   for (let j = L.length - 1; j > 0; j--) { const lj = L[j]; if (lj.mode === 'WALK' || !lj.intermediateStops) continue;
