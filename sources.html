@@ -1158,11 +1158,16 @@ function rtInfo(f){
 }
 let ENGB={}; // taille du moteur rapide par source (octets, compressé)
 async function loadEngSizes(){ try{ const j=await (await fetch(LS('wurl')+'/engines',{cache:'no-store'})).json(); ENGB={}; for(const e of j.engines||[]) if(e.kind==='gtfs') ENGB[e.id]=e.b||0; renderInst() }catch{} }
+const esc0=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function renderInst(){
   const q=nrm($('iq').value), groups={};
   inst.filter(f=>fmtOk(f)&&netOk(f)&&offOk(f)).filter(f=>!q||nrm(f.name+' '+f.source+' '+f.id+' '+(f.network||'')+' '+(f.city||'')+' '+(f.stat?.agencies||[]).join(' ')).includes(q)).forEach(f=>(groups[f.country||'?']||=[]).push(f));
   const keys=Object.keys(groups).sort((a,b)=>cname(a).localeCompare(cname(b),'fr')), L=$('iList');
   L.innerHTML=keys.length?'':'<p class="meta">Aucune source installée. Ajoute-en depuis l’onglet Catalogues.</p>';
+  { const hid=inst.filter(f=>!(fmtOk(f)&&netOk(f)&&offOk(f))); if(hid.length){ const p=document.createElement('p'); p.className='meta'; p.style.cssText='padding:8px 10px;border-radius:10px;background:rgba(255,159,10,.15)';
+    p.innerHTML='⚠️ '+hid.length+' source(s) installée(s) masquée(s) par les filtres (type, réseau ou origine) : '+hid.map(f=>esc0(f.name)+(f.kind==='rt'?' (GTFS‑RT)':'')).join(', ')+'. <button class="sm">Afficher tout</button>';
+    p.querySelector('button').onclick=()=>{ for(const k of ['fFmt','fNet','fOff']){ SS(k,'all'); document.querySelectorAll('.'+k).forEach(el=>el.value='all'); } renderInst(); if(typeof render==='function') render(); };
+    L.appendChild(p); } }
   for(const c of keys){
     const g=groups[c], gw=g.filter(f=>f.kind==='static'&&(f.queued||!f.stat)).length, ge=g.filter(f=>/^erreur/.test(f.stat?.status||'')).length;
     const det=document.createElement('details');det.open=iOpen.has(c)||(keys.length===1);
