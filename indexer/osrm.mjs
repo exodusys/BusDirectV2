@@ -59,6 +59,31 @@ const hav = (a, b) => { const r = Math.PI / 180, x = (b[0] - a[0]) * r * Math.co
 const DIAG = [];
 async function engineShapes(B, f, meta, segs, pats, prog) {
   const { gunzipSync, brotliDecompressSync } = await import('node:zlib'); const seen = new Set();
+  /* fichier unique (rtPacks) : base (arrêts, lignes) + courses communes + morceaux ; chaque morceau compressé seul */
+  if (meta.rtPacks && Object.keys(meta.rtPacks).length) {
+    for (const [HF, P] of Object.entries(meta.rtPacks)) {
+      const o = await B.get(`idx/${f.id}/o/${HF}.json`).catch(() => null); if (!o) { DIAG.push(`${f.id}/${HF} : absent`); continue; }
+      const all = new Uint8Array(await o.arrayBuffer()), part = ([a, l]) => { const u = all.subarray(a, a + l); return new Uint8Array(P.enc === 'gzip' ? gunzipSync(u) : brotliDecompressSync(u)); };
+      const base = JSON.parse(new TextDecoder().decode(part(P.b))), S = base.s.la.map((la, i) => [la, base.s.lo[i]]);
+      const blob = (u) => { let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = u[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
+        if (get() !== 4) return; const nS = get(), R = get(), nTr = get(); get();
+        const nst = new Int32Array(R), ntr = new Int32Array(R); let nRS = 0, nTM = 0; for (let r = 0; r < R; r++) { nst[r] = get(); ntr[r] = get(); nRS += nst[r]; nTM += nst[r] * ntr[r] * 2; }
+        const rStops = new Int32Array(nRS); { let pp = 0; for (let i = 0; i < nRS; i++) rStops[i] = pp += gz(); }
+        for (let i = 0; i < nTr; i++) gz(); for (let i = 0; i < nTr; i++) get(); for (let i = 0; i < nTM; i++) get(); let nTx = 0; for (let i = 0; i < nS; i++) nTx += get(); for (let i = 0; i < nTx; i++) { get(); get(); }
+        const nd = get(); for (let k = 0; k < nd; k++) { get(); const c = get(); for (let i = 0; i < c; i++) get(); }
+        const L = get(), X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))), rc = X.t.r, rb = Buffer.from(rc.b, 'base64'), RC = rc.w === 2 ? new Uint16Array(rb.buffer, rb.byteOffset, rb.length >> 1) : new Uint32Array(rb.buffer, rb.byteOffset, rb.length >> 2);
+        let off = 0, ft = 0;
+        for (let r = 0; r < R; r++) { const k = kindOf((base.r[RC[ft]] || [])[2]); const st = rStops.subarray(off, off + nst[r]); off += nst[r]; ft += ntr[r]; if (!k) continue;
+          const pp = [...st].map((g) => S[g]).filter(Boolean).map((A) => [A[1], A[0]]);
+          if (pp.length > 1) { const pkey = k + pp.map((q2) => q2[0].toFixed(5) + ',' + q2[1].toFixed(5)).join(';'); if (!pats.has(pkey)) pats.set(pkey, [k, pp]); }
+          for (let j = 0; j + 1 < pp.length; j++) { const a = pp[j], b = pp[j + 1], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b]); } } };
+      try { blob(part(P.g)); for (const w of P.w) { const u = part(w); let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = u[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; };
+          const nd = get(); for (let d = 0; d < nd; d++) { get(); const c = get(); for (let i = 0; i < c; i++) get(); } blob(u.subarray(q)); } }
+      catch (e) { DIAG.push(`${f.id}/${HF} : ${e.message}`); }
+      prog(20, `tracés : parcours lus dans le fichier unique ${f.name || f.id}`);
+    }
+    return;
+  }
   for (const h of new Set(Object.values(meta.rt).flatMap((v) => (typeof v === 'string' ? [v] : Object.values(v || {}))))) { // un fichier par jour, ou un par région if (seen.has(h)) continue; seen.add(h);
     const o = await B.get(`idx/${f.id}/o/${h}.json`).catch((e) => (DIAG.push(`${f.id}/${h} : lecture ${e.message}`), null)); if (!o) { DIAG.push(`${f.id}/${h} : absent`); continue; }
     let u = new Uint8Array(await o.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(gunzipSync(u)); /* Brotli : déjà décompressé par r2.mjs */ // moteur en Brotli
