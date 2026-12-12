@@ -1,5 +1,5 @@
 // Indexation des GTFS par GitHub Actions : traite toute la file d'attente (sans les limites du Worker).
-import { withCfg, runBatch, emptyTrash, housekeeping } from '../refresh.js';
+import { withCfg, runBatch, emptyTrash, housekeeping, getConfig } from '../refresh.js';
 
 // Mesure exacte et en direct de R2 : une liste complète au départ (pas de limite sur GitHub),
 // puis chaque écriture / suppression met le total à jour ; publié toutes les 10 s pour sources.html.
@@ -62,9 +62,26 @@ async function run(BUCKET, maxMs) {
   try { res = await runBatch(env, { batch: 100000, maxMs, by: 'github', parallel: 1 }); }
   finally { clearInterval(hk); while (busy) await new Promise((r) => setTimeout(r, 500)); }
   await housekeeping(env, console.log); // suppressions demandées pendant l'exécution
+  await cleanSpread(env).catch((e) => console.warn('Fin d’étalement : ' + e.message));
   for (const r of res) console.log(`${r.id} : ${r.status}${r.stops != null ? ` (${r.stops} arrêts, ${r.trips} courses)` : ''}`);
   console.log(`${res.length} source(s) traitée(s).`);
   return res;
+}
+
+// Fin de l'étalement (exécution GitHub de chaque heure, sans le Worker) : la version précédente du moteur n'est plus annoncée
+// et ses fichiers sont supprimés dès que la période d'étalement est passée → une seule version sur R2.
+async function cleanSpread(env) {
+  const B = env.BUCKET, H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Object.values(v));
+  for (const f of (await getConfig(env)).filter((x) => x.kind === 'static')) {
+    const mo = await B.get(`idx/${f.id}/meta.json`).catch(() => null); if (!mo) continue; const m = await mo.json().catch(() => null);
+    if (!m || !m.rtPrev || !Object.keys(m.rtPrev).length) continue;
+    if (Date.now() - (m.rtAt || 0) < Math.max(1, m.rts || 1) * 864e5) continue; // étalement pas encore terminé
+    const F = (h) => String(h).split('@')[0], cur = new Set([...Object.values(m.rt || {}).flatMap(H), ...(m.rtBase ? [m.rtBase] : [])].map(F));
+    const del = [...new Set(Object.values(m.rtPrev).flatMap(H).map(F))].filter((h) => !cur.has(h)).map((h) => `idx/${f.id}/o/${h}.json`);
+    m.rtPrev = {}; if (m.rtPacks) for (const k of Object.keys(m.rtPacks)) if (!cur.has(k)) delete m.rtPacks[k]; await B.put(`idx/${f.id}/meta.json`, JSON.stringify(m), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } }); // d'abord plus annoncés…
+    for (let i = 0; i < del.length; i += 1000) await B.delete(del.slice(i, i + 1000)); // …puis supprimés
+    console.log(`${f.id} : fin de l’étalement, ${del.length} ancien(s) fichier(s) moteur supprimé(s)`);
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
