@@ -57,6 +57,19 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
     for (const [lo, la] of stops) { const a = Math.floor(la * 400), b = Math.floor(lo * 400); for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) near.add((a + i) * 1000000 + (b + j)); }
     if (near.size) { let k = 0; for (const w of ways) if (w[1].some(([a, b]) => near.has(Math.floor(a / 125) * 1000000 + Math.floor(b / 125)))) ways[k++] = w; ways.length = k; } }
   for (const [, pts] of ways) for (const [a, b] of pts) { const k = K(a, b); use.set(k, (use.get(k) || 0) + 1); }
+  // tronçons OSM bout à bout (même classe, point commun à 2 tronçons seulement) réunis en un seul : points de jonction et en-têtes en moins
+  { const ends = new Map(), dead = new Uint8Array(ways.length), add = (k, i) => (ends.get(k) || ends.set(k, []).get(k)).push(i); let merged = 0;
+    ways.forEach((w, i) => { const p = w[1]; add(K(p[0][0], p[0][1]), i); add(K(p[p.length - 1][0], p[p.length - 1][1]), i); });
+    for (let i = 0; i < ways.length; i++) { if (dead[i]) continue; const w = ways[i]; let grown = true;
+      while (grown) { grown = false;
+        for (const side of [1, 0]) { const pts = w[1], e = side ? pts[pts.length - 1] : pts[0], k = K(e[0], e[1]); if (use.get(k) !== 2) continue;
+          const j = (ends.get(k) || []).find((x) => x !== i && !dead[x] && ways[x][0] === w[0]); if (j == null) continue;
+          let q = ways[j][1]; const qs = K(q[0][0], q[0][1]) === k;
+          if (side) { if (!qs) q = q.slice().reverse(); w[1] = pts.concat(q.slice(1)); } else { if (qs) q = q.slice().reverse(); w[1] = q.concat(pts.slice(1)); }
+          dead[j] = 1; use.set(k, 1); merged++; const fe = side ? w[1][w[1].length - 1] : w[1][0], Lf = ends.get(K(fe[0], fe[1])); if (Lf) { const ix = Lf.indexOf(j); if (ix >= 0) Lf[ix] = i; }
+          grown = true; } } }
+    if (merged) { let k = 0; for (let i = 0; i < ways.length; i++) if (!dead[i]) ways[k++] = ways[i]; ways.length = k; }
+    console.log(`${cc} : chemins à pied — ${merged} tronçons réunis bout à bout`); }
   prog(60, 'chemins à pied : simplification');
   // simplification entre carrefours (les points partagés par plusieurs tronçons sont toujours gardés : le réseau reste relié)
   let before = 0, after = 0;
@@ -65,7 +78,7 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
     let s = 0; for (let e = 1; e < p.length; e++) { if (!keep[e]) continue; const st = [[s, e]];
       while (st.length) { const [a, b] = st.pop(); const ax = p[a][1] * kx, ay = p[a][0], dx = p[b][1] * kx - ax, dy = p[b][0] - ay, L = dx * dx + dy * dy; let md = 0, mi = -1;
         for (let i = a + 1; i < b; i++) { const x = p[i][1] * kx, y = p[i][0]; let t = L ? ((x - ax) * dx + (y - ay) * dy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t; const ex = ax + t * dx - x, ey = ay + t * dy - y, d = ex * ex + ey * ey; if (d > md) { md = d; mi = i; } }
-        if (mi > 0 && md > 2 * 2) { keep[mi] = 1; st.push([a, mi], [mi, b]); } } // 2 unités de 2e-5° ≈ 4 m
+        if (mi > 0 && md > 3 * 3) { keep[mi] = 1; st.push([a, mi], [mi, b]); } } // 3 unités de 2e-5° ≈ 6 m
       s = e; }
     w[1] = p.filter((_, i) => keep[i]); after += w[1].length; }
   use.clear();

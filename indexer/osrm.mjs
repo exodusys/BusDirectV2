@@ -152,7 +152,20 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   // Section « tracés » du moteur adresses & lieux (plus de fichiers sh/ séparés) : colonnes compactes
   //   n · écarts d'empreintes (triées) · nombre de points · points en entiers 1e-5° (écart à l'arrêt de départ puis au point précédent)
   const list = [...segs.keys()], rows = [];
-  for (const [key, [, a, coords]] of best) { const pts = simplify(coords, 0.00005); rows.push([fnv(key), a, pts]); ok++; } // ≈ 5 m
+  /* aller et retour sur la même route : un seul des deux sens est gardé (le téléphone lit l'autre à l'envers) */
+  const revKey = (key) => { const m = /^([A-Z])([^;]+);(.+)$/.exec(key); return m ? m[1] + m[3] + ';' + m[2] : null; };
+  const len = (c) => { let L = 0; for (let i = 1; i < c.length; i++) L += hav(c[i - 1], c[i]); return L; };
+  const at0 = (c, f) => { const L = len(c) * f; let s = 0; for (let i = 1; i < c.length; i++) { const d = hav(c[i - 1], c[i]); if (s + d >= L) { const t = d ? (L - s) / d : 0; return [c[i - 1][0] + (c[i][0] - c[i - 1][0]) * t, c[i - 1][1] + (c[i][1] - c[i - 1][1]) * t]; } s += d; } return c[c.length - 1]; };
+  /* même route seulement si CHAQUE point d'un sens est à moins de 5 m de l'autre sens (et inversement) : un rond-point, une boucle,
+     deux chaussées séparées ou un sens unique (écarts de 10 m et plus) gardent leurs deux tracés → toujours du bon côté */
+  const dSeg = (p, a, b) => { const r = Math.PI / 180, kx = Math.cos(p[1] * r) * 111320, ky = 111320, ax = (a[0] - p[0]) * kx, ay = (a[1] - p[1]) * ky, bx = (b[0] - p[0]) * kx, by = (b[1] - p[1]) * ky, dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy; let t = L ? -(ax * dx + ay * dy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t; return Math.hypot(ax + t * dx, ay + t * dy); };
+  const near = (A, Bp, tol) => { for (const p of A) { let m = Infinity; for (let i = 1; i < Bp.length && m > tol; i++) m = Math.min(m, dSeg(p, Bp[i - 1], Bp[i])); if (m > tol) return false; } return true; };
+  const same = (c1, c2r) => { const l1 = len(c1), l2 = len(c2r); if (!l1 || Math.abs(l1 - l2) > Math.max(20, 0.02 * l1)) return false; return near(c1, c2r, 5) && near(c2r, c1, 5); };
+  let twin = 0;
+  for (const [key, [, a, coords]] of best) { const rk = revKey(key), o = rk && best.get(rk);
+    if (o && rk < key && same(coords, o[2].slice().reverse())) { twin++; continue; } // l'autre sens (déjà gardé) sert pour celui-ci
+    const pts = simplify(coords, 0.00007); rows.push([fnv(key), a, pts]); ok++; } // ≈ 7 m
+  console.log(`${cc} : ${twin} tronçons retour identiques à l'aller (non stockés)`);
   rows.sort((x, y) => x[0] - y[0]);
   const sec = encShapes(rows);
   // anciens paquets séparés : supprimés
