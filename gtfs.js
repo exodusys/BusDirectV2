@@ -474,7 +474,7 @@ async function buildIndexInner(B, f, progress) {
       return { raw: vb.slice(0, vn), idxOf: IDX }; };
     const WK = PB, weeks = []; /* longueur d'un morceau = réglage « Durée par fichier téléchargé » (2 jours à 6 mois) */ for (let i = 0; i < dayList.length; i += WK) weeks.push(dayList.slice(i, i + WK));
     const wc = new Map(); for (const w of weeks) { const st = new Set(); for (const [, L] of w) for (const x of L) st.add(x); for (const x of st) wc.set(x, (wc.get(x) || 0) + 1); }
-    const Gset = new Set(); for (const [x, c] of wc) if (c === weeks.length) Gset.add(x);
+    const Gset = new Set(), gMin = Math.max(1, Math.ceil(weeks.length * 0.8)); for (const [x, c] of wc) if (c >= gMin) Gset.add(x); /* « communes » : courses présentes dans au moins 80 % des périodes (leurs jours restent listés dans chaque période) */
     const gE = await encSet(Gset, []), raws = [baseRaw, gE.raw];
     for (const w of weeks) { const own = new Set(); for (const [, L] of w) for (const x of L) if (!Gset.has(x)) own.add(x);
       const oE = await encSet(own, w.map(([y, L]) => [y, L.filter((x) => !Gset.has(x))])), hv = [], pv = (x) => { x >>>= 0; while (x > 127) { hv.push((x & 127) | 128); x >>>= 7; } hv.push(x); };
