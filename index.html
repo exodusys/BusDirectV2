@@ -27,6 +27,41 @@
   { const of=window.fetch.bind(window); window.fetch=function(i,o){ const u=String(typeof i==='string'?i:(i&&i.url)||i).replace(/^https?:\/\/[^/]+/,'').slice(0,90), t0=performance.now(); window.bdLog('→ '+u);
       return of(i,o).then(r=>{ window.bdLog('← '+r.status+' '+u+' '+Math.round(performance.now()-t0)+' ms'+(r.headers.get('content-length')?' '+Math.round(r.headers.get('content-length')/1024)+' Ko':'')); return r },e=>{ window.bdLog('✗ '+u+' '+(e&&e.message||e)); throw e }) } }
   // journal affiché : bandeau du plantage (appui) ou Paramètres
+  /* Analyse détaillée de ce qui fait planter l'app (Paramètres → 🔍 Pourquoi l'app plante) : lue dans le journal de la visite qui a planté */
+  window.bdCrashReport=()=>{ const crashed=!!(prev&&prev.open)||!!window.bdPrevCrashed, L=(crashed?PREV_LOG:LOG)||[], T=[]; const mo=k=>(k/1024).toFixed(1).replace('.',',')+' Mo';
+    const files=new Map(); let cur=null, xKo=0, xN=0, geoKo=0, geoN=0, rtKo=0, lists=0, maps=0, walks=0, net=0, errs=[];
+    for(const l of L){ let m;
+      if((m=/moteur : lecture ([0-9a-f]{8,})/.exec(l))){ cur=m[1]; if(!files.has(cur)) files.set(cur,{h:cur}); }
+      if((m=/moteur : lecture \((\d+) courses, (\d+) horaires/.exec(l))&&cur){ Object.assign(files.get(cur),{c:+m[1],t:+m[2]}); }
+      if((m=/horaires du jour lus \((\d+) courses/.exec(l))&&cur) files.get(cur).d=+m[1];
+      if((m=/arrêts et lignes \((\d+) Ko\)/.exec(l))){ xKo+=+m[1]; xN++; if(cur) files.get(cur).x=+m[1]; }
+      if((m=/← 200 \/geo\/.*\.bin.* (\d+) Ko/.exec(l))){ geoKo+=+m[1]; geoN++; }
+      if((m=/← 200 \/rt\/.* (\d+) Ko/.exec(l))) rtKo+=+m[1];
+      if(/affichage de la liste/.test(l)) lists++; if(/ouverture de la carte/.test(l)) maps++; if(/calcul du chemin à pied/.test(l)) walks++; if(/ → /.test(l)) net++;
+      if(/erreur|Erreur|← (4|5)\d\d/.test(l)) errs.push(l) }
+    const estX=xKo*4, estF=[...files.values()].reduce((a,f)=>a+((f.d||0)*60),0)/1024, estG=geoKo*3, est=estX+estF+geoKo*1.5+rtKo; /* estimation grossière de la mémoire JavaScript */
+    T.push(crashed?'⚠️ PLANTAGE de la visite précédente':'Pas de plantage à la visite précédente — analyse de cette visite');
+    T.push('Dernière étape : '+(L.at(-1)||'(journal vide)')); T.push('');
+    T.push('— Fichiers d’horaire lus : '+files.size+(files.size>1?'  ← plusieurs en même temps : risque':''));
+    for(const f of files.values()) T.push('  · '+f.h+' : '+(f.c?f.c.toLocaleString('fr-CH')+' courses dans le fichier':'?')+(f.d?', '+f.d.toLocaleString('fr-CH')+' du jour':'')+(f.x?', arrêts et lignes '+mo(f.x):', arrêts et lignes déjà en mémoire'));
+    T.push('— Arrêts et lignes décodés : '+xN+' fois, '+mo(xKo)+' de texte (≈ '+mo(estX)+' en mémoire)'+(xKo>15000?'  ← trop gros':''));
+    T.push('— Adresses & lieux téléchargés : '+geoN+' fichier(s), '+mo(geoKo)+' (≈ '+mo(estG)+' décompressé)');
+    T.push('— Temps réel : '+mo(rtKo));
+    T.push('— Affichages de la liste : '+lists+(lists>40?'  ← beaucoup de réaffichages':'')+' · cartes ouvertes : '+maps+' · chemins à pied calculés : '+walks+' · appels réseau : '+net);
+    T.push(''); T.push('Mémoire estimée au plus haut : ≈ '+mo(est)+' (Safari plante souvent vers 150–300 Mo, carte comprise)');
+    const why=[]; if(files.size>1) why.push('deux fichiers d’horaire ou plus en mémoire');
+    if(xKo>15000) why.push('« arrêts et lignes » très gros ('+mo(xKo)+') : fichier d’horaire trop long ou ancien format');
+    if(maps&&est>60*1024) why.push('carte ouverte en plus d’un gros moteur');
+    if(geoKo>8000) why.push('beaucoup de fichiers adresses & lieux');
+    if(lists>40) why.push('la liste se réaffiche en boucle');
+    T.push('Cause probable : '+(why.length?why.join(' ; '):'rien d’évident dans le journal (le plantage a pu arriver juste après la dernière étape)'));
+    if(errs.length){ T.push(''); T.push('Erreurs :'); errs.slice(-8).forEach(e=>T.push('  '+e)) }
+    T.push(''); T.push('15 dernières étapes :'); L.slice(-15).forEach(e=>T.push('  '+e));
+    const w=document.createElement('div'); w.style.cssText='position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.94);color:#e5e7eb;font:12px ui-monospace,Menlo,monospace;padding:56px 12px 24px;overflow:auto;white-space:pre-wrap;-webkit-user-select:text;user-select:text'; w.textContent=T.join('\n');
+    const b=document.createElement('button'); b.textContent='Fermer'; b.style.cssText='position:fixed;top:10px;right:10px;z-index:100001;padding:8px 14px;border-radius:10px;border:0;background:#dc2626;color:#fff;font:600 14px -apple-system';
+    const c=document.createElement('button'); c.textContent='Copier'; c.style.cssText='position:fixed;top:10px;right:100px;z-index:100001;padding:8px 14px;border-radius:10px;border:0;background:#374151;color:#fff;font:600 14px -apple-system';
+    b.onclick=()=>{w.remove();b.remove();c.remove()}; c.onclick=()=>{ try{ navigator.clipboard.writeText(w.textContent); c.textContent='Copié ✓' }catch{} };
+    document.body.append(w,b,c) };
   window.bdShowLog=(which)=>{ const L=which==='prev'?PREV_LOG:LOG, w=document.createElement('div');
     w.style.cssText='position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.92);color:#e5e7eb;font:11px ui-monospace,Menlo,monospace;padding:50px 10px 20px;overflow:auto;white-space:pre-wrap;-webkit-user-select:text;user-select:text';
     w.textContent=(which==='prev'?'Journal de la visite précédente (avant le plantage)\n\n':'Journal de cette visite\n\n')+(L.join('\n')||'(vide)');
@@ -156,7 +191,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-12-reg237'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-12-reg245'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -525,9 +560,9 @@ function geoEngine(cc,h){ const ek=cc+'/'+h; if(geoMem.eng[ek]) return geoMem.en
   geoMem.eng[ek]=p; { const ks=Object.keys(geoMem.eng); if(ks.length>3) delete geoMem.eng[ks[0]] } return p }
 // Moteur découpé : base du pays (villes, lieux, couleurs) + régions de 0,5° (rues, POI, tracés, chemins à pied) autour des points utiles
 const GEOZ=new Set();
-function geoNeed(la,lo){ if(!isFinite(la)||!isFinite(lo)) return; for(const a of [la-0.15,la,la+0.15]) for(const b of [lo-0.2,lo,lo+0.2]) GEOZ.add(Math.floor(a*2)+'_'+Math.floor(b*2)) }
+function geoNeed(la,lo){ if(!isFinite(la)||!isFinite(lo)) return; GEOZ.add(Math.floor(la*2)+'_'+Math.floor(lo*2)) } /* seulement la région du point demandé (pas les voisines) */
 async function geoEngines(pts){ const ix=(await geoIndex().catch(()=>null))||{countries:{}}, out=[];
-  if(pos) geoNeed(+pos.lat,+pos.lon); for(const p of pts||[]) geoNeed(+p.lat,+p.lon);
+  GEOZ.clear(); for(const p of pts||[]) geoNeed(+p.lat,+p.lon); /* régions : uniquement les points demandés (parcours sur la carte, recherche), plus rien autour de ta position */
   await Promise.all(Object.keys(ix.countries||{}).map(async cc=>{ const m=await geoMan(cc), e=m?.engine; if(!e?.h) return;
     const jobs=[geoEngine(cc,e.h).then(E=>E&&out.push([cc,E,'']))];
     for(const [k,v] of Object.entries(e.reg||{})) if(GEOZ.has(k)) jobs.push(geoEngine(cc,v.h).then(E=>E&&out.push([cc,E,k])));
@@ -549,7 +584,7 @@ async function geocodeGeo(text){
   const ix=await geoIndex(), out=[];
   // moteur adresses & lieux : un seul fichier par pays, déjà en mémoire → recherche instantanée, sans autre téléchargement
   const engCCs=[];
-  { let ENGS=await geoEngines(); const done=new Set();
+  { let ENGS=await geoEngines(pos?[pos]:[]); const done=new Set(); /* recherche tapée : rues de la région où tu es */
     for(const [cc,E,k] of ENGS){ if(!engCCs.includes(cc)) engCCs.push(cc); done.add(cc+'/'+k); geoEngSearch(E,cc,words,num,out) }
     // ville citée dans la recherche (« rue de Bourg Lausanne ») : on charge aussi la région de cette ville
     const qs=' '+words.join(' ')+' ', far=[];
@@ -718,7 +753,7 @@ setTimeout(()=>{ (window.requestIdleCallback||setTimeout)(()=>cleanR2Cache()) },
 // Préchargement 1 s après l'ouverture : la première recherche de parcours trouve déjà l'index et les arrêts du quartier
 // nettoyage automatique du cache : fichiers moteur d'horaires plus utilisés (ancien horaire, ancienne version), sauf ceux des prochains jours
 async function autoCleanIdx(){ try{ if(!self.caches) return; const run=await localApi(); const E=await (run.engineInfo?run.engineInfo():[]); if(!E||!E.length) return;
-  const keep=new Set(); for(const e of E){ const cur=e.chosen!==false; if(e.h&&cur) keep.add(e.h); if(cur||!e.h) for(const h of Object.keys(e.fut||{})) keep.add(h) } // ancien horaire remplacé par le plus récent : ses fichiers ne sont pas gardés
+  const keep=new Set(); for(const e of E){ const cur=e.chosen!==false; if(e.h&&cur) keep.add(e.h); if(e.base&&(cur||!e.h)) keep.add(e.base); /* fichier commun des arrêts et lignes (v5) */ if(cur||!e.h) for(const h of Object.keys(e.fut||{})) keep.add(h) } // ancien horaire remplacé par le plus récent : ses fichiers ne sont pas gardés
   if(!keep.size) return; let n=0, b=0;
   for(const name of (await caches.keys()).filter(x=>/^bd[-_]/i.test(x))){ const c=await caches.open(name);
     for(const req of await c.keys()){ const m=/\/idx\/[^/]+\/o\/([^/?#]+?)\.json/.exec(decodeURIComponent(req.url)); if(!m||keep.has(m[1])) continue;
@@ -1429,7 +1464,7 @@ const CACHE_KEY_RE=/^bd_(osmc|osm_stops_v\d+|stop_tracks_v\d+|walk_v\d+|planv|ca
 function cacheKeys(){ const out=[]; try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(CACHE_KEY_RE.test(k)) out.push(k) } }catch{} return out }
 const fmtMo=n=>n<1024?'vide':n<1048576?Math.round(n/1024)+' Ko':n<1073741824?(n/1048576).toFixed(1).replace('.',',')+' Mo':(n/1073741824).toFixed(2).replace('.',',')+' Go';
 let cacheInfoBusy=false;
-async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD; if(!document.getElementById('bdLogBtns')){ const x=document.createElement('div'); x.id='bdLogBtns'; x.style.cssText='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap'; x.innerHTML='<button class="btn ghost sm">📜 Journal de cette visite</button><button class="btn ghost sm">📜 Journal avant le dernier plantage</button>'; const [b1,b2]=x.querySelectorAll('button'); b1.onclick=()=>window.bdShowLog('cur'); b2.onclick=()=>window.bdShowLog('prev'); v.after(x) } } cacheInfoBusy=true;
+async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD; if(!document.getElementById('bdLogBtns')){ const x=document.createElement('div'); x.id='bdLogBtns'; x.style.cssText='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap'; x.innerHTML='<button class="btn ghost sm">🔍 Pourquoi l’app plante</button><button class="btn ghost sm">📜 Journal de cette visite</button><button class="btn ghost sm">📜 Journal avant le dernier plantage</button>'; const [b0,b1,b2]=x.querySelectorAll('button'); b0.onclick=()=>window.bdCrashReport(); b1.onclick=()=>window.bdShowLog('cur'); b2.onclick=()=>window.bdShowLog('prev'); v.after(x) } } cacheInfoBusy=true;
   try{
     let ls=0; try{ cacheKeys().forEach(k=>{ ls+=(k.length+(localStorage.getItem(k)||'').length)*2 }) }catch{}
     // tout ce qui a été téléchargé de Cloudflare et gardé sur le téléphone (horaires, départs, courses, tracés, adresses, chemins à pied…)

@@ -58,7 +58,10 @@ export function indexTripUpdates(buf) {
   const pos = new Map(), r = reader(buf), done = new Map();
   while (!r.end()) { const [f, w] = r.tag(); if (f !== 2 || w !== 2) { r.skip(w); continue; }
     const b = r.bytes(), e = msg(b, ENTITY_ID), id = e.tu && e.tu.trip && e.tu.trip.tripId; if (id) pos.set(id, b); }
-  return { size: pos.size, has: (id) => pos.has(id), get(id) { if (done.has(id)) return done.get(id); const b = pos.get(id); if (!b) return undefined;
+  let byH = null; const hid = (k) => { if (!byH) { byH = new Map(); for (const id of pos.keys()) { const v = tripHash(id); byH.set(String(v % 1099511627776), id); byH.set(String(v), id); } } return byH.get(k); };
+  return { size: pos.size, has: (id) => pos.has(String(id).startsWith('#') ? hid(String(id).slice(1)) : id), get(id) { if (String(id).startsWith('#')) { id = hid(String(id).slice(1)); if (!id) return undefined; } if (done.has(id)) return done.get(id); const b = pos.get(id); if (!b) return undefined;
     const tu = msg(b, ENTITY).tu, v = tu ? { cancelled: tu.trip.rel === 3, delay: tu.delay, stu: (tu.stu || []).sort((a, c) => (a.seq || 0) - (c.seq || 0)) } : undefined;
     done.set(id, v); if (done.size > 500) done.delete(done.keys().next().value); return v; } };
 }
+// Numéro court d'une course (53 bits) : remplace l'identifiant texte dans le moteur du téléphone (moins de mémoire)
+export const tripHash = (s) => { let h1 = 0xdeadbeef, h2 = 0x41c6ce57; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); } h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909); h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909); return 4294967296 * (2097151 & h2) + (h1 >>> 0); };

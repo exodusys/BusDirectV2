@@ -117,7 +117,7 @@ async function sha7(u) { // empreinte : module natif sous Node (plus rapide), We
 // Moteur rapide : Brotli niveau max (≈ 20 % plus petit que gzip) quand l'indexation tourne sur GitHub (Node) ; gzip dans le Worker
 async function packEngine(raw) {
   if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); const Z = zlib7.constants;
-    return new Promise((res, rej) => zlib7.brotliCompress(raw, { params: { [Z.BROTLI_PARAM_QUALITY]: 9, [Z.BROTLI_PARAM_LGWIN]: 22, /* niveau 9 : ~10× plus rapide que 11 (beaucoup de fichiers de quelques jours), ~5–10 % plus gros */ [Z.BROTLI_PARAM_SIZE_HINT]: raw.length } }, (e, b) => (e ? rej(e) : res({ b: new Uint8Array(b.buffer, b.byteOffset, b.length), enc: 'br' })))); }
+    return new Promise((res, rej) => zlib7.brotliCompress(raw, { params: { [Z.BROTLI_PARAM_QUALITY]: 11, [Z.BROTLI_PARAM_LGWIN]: 24, [Z.BROTLI_PARAM_SIZE_HINT]: raw.length } }, (e, b) => (e ? rej(e) : res({ b: new Uint8Array(b.buffer, b.byteOffset, b.length), enc: 'br' })))); }
   return { b: await gzip7(raw), enc: 'gzip' };
 }
 // Fichiers d'index : Brotli niveau max sous Node (GitHub) ; gzip dans le Worker (Brotli n'y est pas disponible en compression)
@@ -359,7 +359,7 @@ async function buildIndexInner(B, f, progress) {
   // Pour chaque jour (aujourd'hui − 1 → + 7) : courses groupées par parcours identique (« routes » RAPTOR), heures en tableaux d'entiers,
   // lignes passant par chaque arrêt et correspondances à pied (≤ 400 m). Un seul fichier par jour → calcul en mémoire, en millisecondes.
   const oldObj = await B.get(`idx/${f.id}/meta.json`).catch(() => null), oldMeta = oldObj ? await oldObj.json().catch(() => null) : null;
-  const RT = {}, RTB = {}; let rtEnd = 0; // taille compressée de chaque fichier du moteur
+  const RT = {}, RTB = {}; let rtEnd = 0, RTBASE = null; // taille compressée de chaque fichier du moteur
   if (typeof process !== 'undefined' && process.versions?.node && nT) {
     await progress(99, 'Moteur rapide : préparation');
     const nS = stops.length;
@@ -411,6 +411,14 @@ async function buildIndexInner(B, f, progress) {
         if (isOn(bt, sv)) L.push(t * 4); if (isOn(bp, sv) && cA[ord[start[t + 1] - 1]] >= 86400) L.push(t * 4 + 1); if (bn && isOn(bn, sv) && cD[ord[start[t]]] < 4 * 3600) L.push(t * 4 + 2); } /* + courses du lendemain avant 4 h (heures +24 h) : correspondances après minuit dans le même calcul */ // les deux : la course d'aujourd'hui ET celle d'hier qui roule encore après minuit (bus de nuit tous les jours)
       dayList.push([ymd, L]); }
     rtEnd = dayList.length ? dayList[dayList.length - 1][0] : 0;
+    /* v5 : arrêts, lignes, directions et temps de changement dans UN fichier commun (téléchargé une fois), les fichiers de jours ne gardent que les courses */
+    let BH = null;
+    { const b64B = (ta) => { const u = new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength); if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); };
+      const sH32B = (s) => { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; }, sBaseB = (id) => { id = String(id || ''); const m = /^(\d{7})/.exec(id); if (m) return m[1]; const s = /^(ch:1:sloid:\d+)/.exec(id); return s ? s[1] : id; };
+      const all1 = new Uint8Array(nS).fill(1), XSb = subXS(all1); XSb.ih = b64B(Uint32Array.from(XSb.id.map((id) => (id ? sH32B(sBaseB(id)) : 0)))); delete XSb.id;
+      const raw = new TextEncoder().encode(JSON.stringify({ v: 5, base: 1, s: XSb, r: routes, h: heads, c: XC })), d = await sha7(raw);
+      BH = RTBASE = [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''); const key = `idx/${f.id}/o/${BH}.json`; used.add(key);
+      if (!have.has(key)) { const pk = await packEngine(raw); have.add(key); await B.put(key, pk.b, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: pk.enc, cacheControl: 'public, max-age=31536000, immutable' } }); } }
     for (let b0 = 0; b0 < dayList.length; b0 += PB) {
       const blk = dayList.slice(b0, b0 + PB), ymd = blk[0][0], uni = new Set();
       for (const [, L] of blk) for (const x of L) uni.add(x);
@@ -459,9 +467,14 @@ async function buildIndexInner(B, f, progress) {
         const xr = {}, xh = {}, xt = new Array(nTr);
         for (let i = 0; i < nTr; i++) { const tr = trips[tTi[i]]; xt[i] = [tr[0], tr[1], tr[3], tr[4] >= 0 && shapes[tr[4]] ? tr[4] : -1]; xr[tr[1]] ||= routes[tr[1]]; if (!(tr[3] in xh)) xh[tr[3]] = heads[tr[3]]; } // (R est ici le nombre de parcours, pas la fonction)
         // format compact (v2) : colonnes, noms d'arrêts sans doublons, identifiants de courses avec préfixe commun, dalle recalculée dans le téléphone
-        const tid = [], tpl = []; let prev = '';
-        for (const x of xt) { const id = String(x[0]); let k = 0; const mx = Math.min(id.length, prev.length, 255); while (k < mx && id.charCodeAt(k) === prev.charCodeAt(k)) k++; tpl.push(k); tid.push(id.slice(k)); prev = id; }
-        const xc = { v: 2, s: subXS(inSub), r: xr, h: xh, t: { p: tpl, s: tid, r: xt.map((x) => x[1]), h: xt.map((x) => x[2]), sh: xt.map((x) => x[3]) }, c: Object.fromEntries(Object.entries(XC).filter(([k]) => inSub[+k])) };
+        const tHash = (s) => { let h1 = 0xdeadbeef, h2 = 0x41c6ce57; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); } h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909); h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909); return 4294967296 * (2097151 & h2) + (h1 >>> 0); }; /* identifiant de course → numéro (53 bits), le temps réel compare les numéros */
+        /* colonnes binaires (base64) : numéros de course (40 bits), ligne, direction, tracé (absent s'il n'y en a aucun) ; arrêts : numéro de l'identifiant (32 bits) */
+        const b64 = (ta) => { const u = new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength); if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); }; /* Node (GitHub) ou Worker */
+        const col = (a) => { const mx = a.reduce((m, v) => Math.max(m, v), 0), T = mx < 65536 ? Uint16Array : Uint32Array; return { w: T.BYTES_PER_ELEMENT, b: b64(T.from(a)) }; };
+        const nH = xt.map((x) => tHash(String(x[0]))), nlo = new Uint32Array(nH.length), nhi = new Uint8Array(nH.length); nH.forEach((v, i) => { const w = v % 1099511627776; nlo[i] = w % 4294967296; nhi[i] = Math.floor(w / 4294967296); });
+        const shA = xt.map((x) => x[3]), anySh = shA.some((v) => v >= 0);
+        const sH32 = (s) => { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; }, sBase = (id) => { id = String(id || ''); const m = /^(\d{7})/.exec(id); if (m) return m[1]; const s = /^(ch:1:sloid:\d+)/.exec(id); return s ? s[1] : id; };
+        const xc = { v: 5, b: BH, t: { nlo: b64(nlo), nhi: b64(nhi), r: col(xt.map((x) => x[1])), h: col(xt.map((x) => x[2])), ...(anySh ? { sh: col(shA.map((v) => v + 1)) } : {}) } }; /* arrêts et lignes : fichier commun BH */
         const xb = new TextEncoder().encode(JSON.stringify(xc));
         put(xb.length); if (vn + xb.length > vb.length) { const nb = new Uint8Array(vn + xb.length + 16); nb.set(vb.subarray(0, vn)); vb = nb; } vb.set(xb, vn); vn += xb.length; }
       const all = { buffer: vb.slice(0, vn).buffer };
@@ -493,7 +506,7 @@ async function buildIndexInner(B, f, progress) {
   }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
-  const meta = { fmt: 15, rtz: 2, slim: SLIM, rtHist, rtEnd, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: f.rtDays ?? 7, rtb: +f.rtBlock || 1, h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
+  const meta = { fmt: 15, rtz: 2, rtBase: RTBASE, slim: SLIM, rtHist, rtEnd, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: f.rtDays ?? 7, rtb: +f.rtBlock || 1, h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
   await progress(99, 'Finalisation');
@@ -517,7 +530,10 @@ async function buildIndexInner(B, f, progress) {
   // Modes réellement présents (route_type) et réseaux (agences)
   const M = (t) => (t === 0 || t === 1 || (t >= 400 && t < 500) || (t >= 900 && t < 1000) ? 'tram' : t === 2 || t === 7 || t === 12 || (t >= 100 && t < 200) || t === 1400 ? 'train' : t === 4 || (t >= 1000 && t < 1300) ? 'bateau' : t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'bus' : 'autre');
   const modes = [...new Set(routes.map((r) => M(r[2])))];
-  return { shapes: shapes.filter(Boolean).length, written, unchanged: skipped, removed: gone.length, stops: stops.length, trips: trips.length, stopTimes: N, tiles: Object.keys(tiles).length, modes, agencies: Object.values(agencies).filter(Boolean).slice(0, 10) };
+  const calDays = Object.keys(months).sort().flatMap((m) => Object.keys(months[m]).sort().map((d) => +(m + d))), zipSize = (await B.head('gtfs/' + f.id + '.zip').catch(() => null))?.size || null;
+  let engBytes = 0; { let cur; do { const l = await B.list({ prefix: `idx/${f.id}/o/`, cursor: cur, limit: 1000 }); for (const o of l.objects) if (used.has(o.key)) engBytes += o.size || 0; cur = l.truncated ? l.cursor : null; } while (cur); } /* taille du moteur complet (fichiers utilisés) */
+  const rtDays = Object.keys(RT).map(Number).sort((a, b) => a - b);
+  return { eng0: rtDays[0] || null, eng1: rtDays[rtDays.length - 1] || null, engBytes, cal0: calDays[0] || null, cal1: calDays[calDays.length - 1] || null, zipSize, shapes: shapes.filter(Boolean).length, written, unchanged: skipped, removed: gone.length, stops: stops.length, trips: trips.length, stopTimes: N, tiles: Object.keys(tiles).length, modes, agencies: Object.values(agencies).filter(Boolean).slice(0, 10) };
 }
 
 // Fichier de recherche des arrêts (lu directement par l'app, sans calcul dans le Worker) :
