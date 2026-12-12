@@ -21,8 +21,8 @@
   let LOG=[]; try{ LOG=JSON.parse(localStorage.getItem('bd_log')||'[]') }catch{} const PREV_LOG=LOG.slice(); LOG=[]; window.bdPrevLog=PREV_LOG;
   let logT=null; const logSave=()=>{ try{ localStorage.setItem('bd_log',JSON.stringify(LOG)) }catch{} };
   window.bdLog=(t)=>{ const d=new Date(); LOG.push(d.toTimeString().slice(0,8)+'.'+String(d.getMilliseconds()).padStart(3,'0')+' '+String(t).slice(0,160)); if(LOG.length>150) LOG.splice(0,LOG.length-150); clearTimeout(logT); logT=setTimeout(logSave,200) };
-  window.bdCrumb=(step)=>{ window.bdLog(step); try{ logSave(); const m=performance.memory?Math.round(performance.memory.usedJSHeapSize/1e6)+' Mo':''; localStorage.setItem(K,JSON.stringify({step,at:Date.now(),m,v:(typeof BD_BUILD!=='undefined'?BD_BUILD:''),open:1})) }catch{} };
-  addEventListener('visibilitychange',()=>window.bdLog('page '+(document.hidden?'cachée':'visible')));
+  window.bdCrumb=(step)=>{ window.bdLog(step); try{ logSave(); const m=performance.memory?Math.round(performance.memory.usedJSHeapSize/1e6)+' Mo':''; localStorage.setItem(K,JSON.stringify({step,at:Date.now(),m,v:(typeof BD_BUILD!=='undefined'?BD_BUILD:''),open:document.hidden?0:1})) }catch{} };
+  addEventListener('visibilitychange',()=>{ window.bdLog('page '+(document.hidden?'cachée':'visible')); try{ const c=JSON.parse(localStorage.getItem(K)||'null'); if(c){ c.open=document.hidden?0:1; c.at=Date.now(); localStorage.setItem(K,JSON.stringify(c)) } }catch{} });
   // tout ce qui part sur le réseau, avec la durée et le résultat
   { const of=window.fetch.bind(window); window.fetch=function(i,o){ const u=String(typeof i==='string'?i:(i&&i.url)||i).replace(/^https?:\/\/[^/]+/,'').slice(0,90), t0=performance.now(); window.bdLog('→ '+u);
       return of(i,o).then(r=>{ window.bdLog('← '+r.status+' '+u+' '+Math.round(performance.now()-t0)+' ms'+(r.headers.get('content-length')?' '+Math.round(r.headers.get('content-length')/1024)+' Ko':'')); return r },e=>{ window.bdLog('✗ '+u+' '+(e&&e.message||e)); throw e }) } }
@@ -136,7 +136,7 @@ body.classic body.classic.list-page main{top:var(--safe-t)!important;height:calc
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-12-reg204'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-12-reg205'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
