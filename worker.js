@@ -236,7 +236,7 @@ const H = {
           const k = o.key, id = k.startsWith('gtfs/') ? k.slice(5).replace(/\.zip$/, '') : k.startsWith('idx/') ? k.split('/')[1] : null;
           by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('geo/') ? 'geo' : k.startsWith('rt/') ? 'rt' : k.startsWith('cfg/') ? 'config' : 'autre'] += o.size;
           if (id) per[id] = (per[id] || 0) + o.size;
-          if (k.startsWith('idx/')) { perN[id] = (perN[id] || 0) + 1; const m = /^idx\/[^/]+\/o\/([^/]+)\.json$/.exec(k); if (m) (oF[id] ||= []).push([m[1].replace(/~.*$/, ''), o.size]); }
+          if (k.startsWith('idx/')) { perN[id] = (perN[id] || 0) + 1; const m = /^idx\/[^/]+\/o\/([^/]+)\.json$/.exec(k); if (m) (oF[id] ||= []).push([m[1].replace(/[~@].*$/, ''), o.size]); }
         }
         cursor = l.truncated ? l.cursor : null;
         if (cursor && calls >= 40) { partial = true; break; }
@@ -245,7 +245,7 @@ const H = {
       // détail par horaire : fichiers du moteur actuel, anciens gardés pendant l'étalement, anciens orphelins, autres fichiers d'index
       const split = {};
       await Promise.all(Object.keys(per).map(async (id) => { if (!oF[id]) return; let m = null; try { const mo = await env.BUCKET.get(`idx/${id}/meta.json`); m = mo ? await mo.json() : null; } catch {}
-        const H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Object.values(v)), cur = new Set([...(m ? Object.values(m.rt || {}).flatMap(H) : []), ...(m && m.rtBase ? [m.rtBase] : [])].map((x) => String(x).replace(/~.*$/, ''))), prv = new Set((m ? Object.values(m.rtPrev || {}).flatMap(H) : []).map((x) => String(x).replace(/~.*$/, '')));
+        const H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Object.values(v)), cur = new Set([...(m ? Object.values(m.rt || {}).flatMap(H) : []), ...(m && m.rtBase ? [m.rtBase] : [])].map((x) => String(x).replace(/[~@].*$/, ''))), prv = new Set((m ? Object.values(m.rtPrev || {}).flatMap(H) : []).map((x) => String(x).replace(/[~@].*$/, '')));
         const d = { cur: 0, curN: 0, prev: 0, prevN: 0, old: 0, oldN: 0, other: 0 }; let oT = 0;
         for (const [h, sz] of oF[id]) { oT += sz; if (cur.has(h)) { d.cur += sz; d.curN++; } else if (prv.has(h)) { d.prev += sz; d.prevN++; } else { d.old += sz; d.oldN++; } }
         d.other = Math.max(0, per[id] - oT); split[id] = d; }));

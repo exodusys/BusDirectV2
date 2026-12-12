@@ -191,7 +191,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-12-reg246'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-12-reg247'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -730,7 +730,14 @@ function localApi(){
       const t=performance.now(); const r=await r2fetch(k); P.ms+=performance.now()-t; if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
       return { json:()=>r.json(), text:()=>r.text(), arrayBuffer:()=>r.arrayBuffer(), body:r.body, httpEtag:r.headers.get('ETag'),
         customMetadata:{ at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } };
-    const env={ BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } }, has:async k=>{ if(MEM.has(k)) return true; try{ const c=await r2Cache(); return !!(c&&await c.match(k)) }catch{ return false } }, // fichier déjà dans le téléphone ?
+    /* lecture partielle (HTTP Range) d'un morceau du fichier unique de 6 mois ; gardée dans le téléphone (contenu fixe : nom = empreinte) */
+    const range=async(k,off,len)=>{ const ck='https://bd-range.local/'+k+'?'+off+'-'+len; let c=null; try{ c=await r2Cache() }catch{}
+      if(c){ const hit=await c.match(ck).catch(()=>null); if(hit) return new Uint8Array(await hit.arrayBuffer()) }
+      window.bdCrumb&&bdCrumb('lecture partielle '+k.split('/').pop()+' ('+Math.round(len/1024)+' Ko)');
+      const r=await f0(r2url(k),{mode:'cors',credentials:'omit',headers:{Range:'bytes='+off+'-'+(off+len-1)}}); if(!r.ok) throw new Error('R2 '+r.status);
+      let u=new Uint8Array(await r.arrayBuffer()); if(r.status===200&&u.length>len) u=u.slice(off,off+len); /* serveur sans Range : on découpe */
+      if(c&&u.length===len) c.put(ck,new Response(u,{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); return u };
+    const env={ range, BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } }, has:async k=>{ if(MEM.has(k)) return true; try{ const c=await r2Cache(); return !!(c&&await c.match(k)) }catch{ return false } }, // fichier déjà dans le téléphone ?
       CFG:{ get:async k=>{ if(k!=='feeds') return null; /* liste des sources : compartiment public (le Worker seulement si le fichier n'existe pas encore) */ const p=await r2fetchNet('pub/feeds.json').catch(()=>null); if(p&&p.ok) return p.text(); const r=await f0(CF_WORKER+'/pubcfg'); return r.ok?r.text():'[]' }, put:async()=>{} } };
     const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r)=>m.warmEngine?m.warmEngine(env,r,pos?.lat,pos?.lon):null; run.engineInfo=()=>m.engineInfo?m.engineInfo(env):[]; run.kindsOf=()=>m.kindsOf?m.kindsOf(env):new Map(); run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b)=>m.warmLight?m.warmLight(env,a,b):null; window.bdRelease=m.releaseMem||null; return run;
   }).catch(e=>{ localApiP=null; throw e });
@@ -753,7 +760,7 @@ setTimeout(()=>{ (window.requestIdleCallback||setTimeout)(()=>cleanR2Cache()) },
 // Préchargement 1 s après l'ouverture : la première recherche de parcours trouve déjà l'index et les arrêts du quartier
 // nettoyage automatique du cache : fichiers moteur d'horaires plus utilisés (ancien horaire, ancienne version), sauf ceux des prochains jours
 async function autoCleanIdx(){ try{ if(!self.caches) return; const run=await localApi(); const E=await (run.engineInfo?run.engineInfo():[]); if(!E||!E.length) return;
-  const keep=new Set(); for(const e of E){ const cur=e.chosen!==false; if(e.h&&cur) keep.add(e.h); if(e.base&&(cur||!e.h)) keep.add(e.base); /* fichier commun des arrêts et lignes (v5) */ if(cur||!e.h) for(const h of Object.keys(e.fut||{})) keep.add(h) } // ancien horaire remplacé par le plus récent : ses fichiers ne sont pas gardés
+  const keep=new Set(); for(const e of E){ const cur=e.chosen!==false; if(e.h&&cur) keep.add(String(e.h).split('@')[0]); if(e.base&&(cur||!e.h)) keep.add(e.base); /* fichier commun des arrêts et lignes (v5) */ if(cur||!e.h) for(const h of Object.keys(e.fut||{})) keep.add(String(h).split('@')[0]) } // ancien horaire remplacé par le plus récent : ses fichiers ne sont pas gardés
   if(!keep.size) return; let n=0, b=0;
   for(const name of (await caches.keys()).filter(x=>/^bd[-_]/i.test(x))){ const c=await caches.open(name);
     for(const req of await c.keys()){ const m=/\/idx\/[^/]+\/o\/([^/?#]+?)\.json/.exec(decodeURIComponent(req.url)); if(!m||keep.has(m[1])) continue;
