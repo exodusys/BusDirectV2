@@ -117,7 +117,7 @@ async function sha7(u) { // empreinte : module natif sous Node (plus rapide), We
 // Moteur rapide : Brotli niveau max (≈ 20 % plus petit que gzip) quand l'indexation tourne sur GitHub (Node) ; gzip dans le Worker
 async function packEngine(raw) {
   if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); const Z = zlib7.constants;
-    return new Promise((res, rej) => zlib7.brotliCompress(raw, { params: { [Z.BROTLI_PARAM_QUALITY]: 11, [Z.BROTLI_PARAM_LGWIN]: 24, [Z.BROTLI_PARAM_SIZE_HINT]: raw.length } }, (e, b) => (e ? rej(e) : res({ b: new Uint8Array(b.buffer, b.byteOffset, b.length), enc: 'br' })))); }
+    return new Promise((res, rej) => zlib7.brotliCompress(raw, { params: { [Z.BROTLI_PARAM_QUALITY]: 9, [Z.BROTLI_PARAM_LGWIN]: 22, /* niveau 9 : ~10× plus rapide que 11 (beaucoup de fichiers de quelques jours), ~5–10 % plus gros */ [Z.BROTLI_PARAM_SIZE_HINT]: raw.length } }, (e, b) => (e ? rej(e) : res({ b: new Uint8Array(b.buffer, b.byteOffset, b.length), enc: 'br' })))); }
   return { b: await gzip7(raw), enc: 'gzip' };
 }
 // Fichiers d'index : Brotli niveau max sous Node (GitHub) ; gzip dans le Worker (Brotli n'y est pas disponible en compression)
