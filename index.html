@@ -136,7 +136,7 @@ body.classic body.classic.list-page main{top:var(--safe-t)!important;height:calc
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-12-reg203'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-12-reg204'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -1448,7 +1448,7 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
             rows.push(`<b>${esc(cc)}</b> : ${fmtMo(e.b||0)} sur R2 (compressé, ${R.length?`base + ${R.length} régions`:'un seul fichier'})`);
             const line=(lbl,x,b)=>{ const g=ld.get(cc+'/'+x.h); return `&nbsp;&nbsp;${g?'✅':'·'} ${lbl} : ${fmtMo(b)}${g?` → ${fmtMo(g.b)} décompressé (${sec(x,g.b)})`:(x.off&&(x.off.walk||x.off.sh)?` (${sec(x,0)})`:'')}` };
             rows.push(line('base : villes, lieux, couleurs',e,Math.max(0,bb)));
-            for(const [k,x] of R){ const [a,c]=k.split('_').map(Number); rows.push(line(`région ${(a/2).toFixed(1)}–${((a+1)/2).toFixed(1)}° N, ${(c/2).toFixed(1)}–${((c+1)/2).toFixed(1)}° E`,x,x.b||0)) } }
+            for(const [k,x] of R){ if(!ld.get(cc+'/'+x.h)) continue; const [a,c]=k.split('_').map(Number); rows.push(line(`région ${(a/2).toFixed(1)}–${((a+1)/2).toFixed(1)}° N, ${(c/2).toFixed(1)}–${((c+1)/2).toFixed(1)}° E`,x,x.b||0)) } }
           let t=0; for(const g of ld.values()) t+=g.b;
           if(rows.length) el.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>🏠 Moteur adresses & lieux</b><br>'+rows.join('<br>')+`<br>✅ = chargé pendant cette visite · total chargé : <b>${fmtMo(t)}</b> décompressé (gardé 60 s en mémoire, puis seulement la partie utile)</div>`) }
         { const C=window.bdCalls; if(C){ const blk=(o)=>Object.entries(o).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`&nbsp;&nbsp;· ${esc(k)} : ${v.toLocaleString('fr-CH')}`).join('<br>')||'&nbsp;&nbsp;aucun', sum=(o)=>Object.values(o).reduce((a,b)=>a+b,0);
