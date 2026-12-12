@@ -804,7 +804,8 @@ async function pmap(list, fn, conc = 64) { // 64 fichiers lus en même temps (av
 // ---------- Moteur rapide : RAPTOR sur l'horaire compact d'un jour (fichier « rt » préparé par l'indexation, format 10) ----------
 const rtMem = new Map(), ENGDAYS = new Map(); let ENGERR = ''; // ENGDAYS : moteurs réduits par jour (téléphone), pour retrouver une course de la veille ou du lendemain // dernière erreur de chargement du moteur (diagnostic)
 // Horaire compact v2 (entiers variables + différences) → tableaux du moteur
-function rtDecode(u, ymd) {
+const XMEM = new Map(); /* arrêts et lignes déjà lus, par fichier : un même fichier lu pour deux jours ne les relit pas (≈ 20 Mo de moins) */
+function rtDecode(u, ymd, xk) {
   // ymd (téléphone) : seules les courses de ce jour sont gardées, lues directement dans le fichier (aucun tableau de tous les jours, aucune copie)
   let q = 0; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
   const ver = get(); if (ver < 2 || ver > 4) return null;
@@ -848,12 +849,13 @@ function rtDecode(u, ymd) {
   const srR = new Int32Array(nRS), srP = new Int32Array(nRS), fill = srO.slice(0, nS);
   for (let r = 0; r < R; r++) for (let i = rSO[r]; i < rSO[r + 1]; i++) { const o = fill[rStops[i]]++; srR[o] = r; srP[o] = i - rSO[r]; }
   let X = null;
-  if (ver >= 4) { const L = get(); CR('moteur : arrêts et lignes (' + Math.round(L / 1024) + ' Ko)'); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L;
+  if (ver >= 4) { const L = get(); if (xk && XMEM.has(xk)) { X = XMEM.get(xk); q += L; CR('moteur : arrêts et lignes déjà en mémoire'); } else { CR('moteur : arrêts et lignes (' + Math.round(L / 1024) + ' Ko)'); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L; }
     if (X && X.v === 2) {
       const S = X.s, G = S.g || 10, s = new Array(S.id.length);
       for (let i = 0; i < s.length; i++) { const la = S.la[i], lo = S.lo[i]; s[i] = [S.id[i], S.names[S.n[i]], la, lo, S.p[i], S.kx[i] || (Math.floor(la * G) + '_' + Math.floor(lo * G))]; }
       const T = X.t, cp = []; { let prev = ''; for (let i = 0; i < T.s.length; i++) { const id = prev.slice(0, T.p[i]) + T.s[i]; if (!(i & 63)) cp.push(id); prev = id; } }
       X = { s, r: X.r, h: X.h, t: null, tc: { p: T.p, s: T.s, r: T.r, h: T.h, sh: T.sh, cp }, c: X.c }; } }
+  if (xk && X && !XMEM.has(xk)) { XMEM.set(xk, X); while (XMEM.size > 2) XMEM.delete(XMEM.keys().next().value); }
   let chg = null; if (X && X.c) { chg = new Int32Array(nS); for (const [g, t] of Object.entries(X.c)) chg[+g] = t; }
   CR('moteur : prêt');
   return { nS, R, nTr: NT, rSO, rStops, rTO: nR, tTi: nTi, tSh: nSh, rHO: nH, tm, tmU: 60, srO, srR, srP, trO, trTo, trSec, days: keep ? null : days, gmap, X, chg };
@@ -995,7 +997,7 @@ async function rtData0(env, I, ymd) {
 async function rtFile(env, I, h, ymd) {
   const PH = typeof window !== 'undefined' && ymd, key = `idx/${I.id}/o/${h}.json` + (PH ? '|' + ymd : ''); let p = rtMem.get(key);
   if (!p) { p = (async () => { if (typeof window !== 'undefined' && window.bdCrumb) window.bdCrumb('moteur : lecture ' + h); const o = await env.BUCKET.get(key.split('|')[0]); if (!o) { ENGERR = I.id + ' : fichier moteur absent (' + h + ')'; return null; } const u = await bytesOf(o);
-      if (I.rtv === 2) { let D; try { D = rtDecode(u, PH ? ymd : undefined); } catch (e) { ENGERR = I.id + ' décodage (' + u.length + ' o) : ' + e.message; throw e; } if (D && PH && D.days) { try { D = rtCompact(D, ymd) || D; } catch (e) { ENGERR = I.id + ' réduction : ' + e.message; } }
+      if (I.rtv === 2) { let D; try { D = rtDecode(u, PH ? ymd : undefined, PH ? h : undefined); } catch (e) { ENGERR = I.id + ' décodage (' + u.length + ' o) : ' + e.message; throw e; } if (D && PH && D.days) { try { D = rtCompact(D, ymd) || D; } catch (e) { ENGERR = I.id + ' réduction : ' + e.message; } }
       if (D && PH) { const L = ENGDAYS.get(I.id) || []; L.push(D); while (L.length > 2) L.shift(); ENGDAYS.set(I.id, L); } if (D && D.X) ENG.set(I.id, D); return D; }
       const a = new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2);
       const np = a[0], sec = (i) => a.subarray(a[1 + i], i + 1 < np ? a[2 + i] : a.length);
@@ -1337,7 +1339,7 @@ export async function usedIndex(env) {
 // Préchargement léger à l'ouverture de l'app : index des sources, zones d'arrêts et départs autour de la dernière position,
 // et temps réel en arrière-plan → la première recherche n'attend presque plus le réseau
 // libère toute la mémoire du moteur (appelé quand la page se ferme ou se recharge : Safari libère ainsi l'ancienne page avant de charger la nouvelle)
-export function releaseMem() { try { rtMem.clear(); ENG.clear(); ENGDAYS.clear(); mem.rt.clear(); } catch {} }
+export function releaseMem() { try { XMEM.clear(); rtMem.clear(); ENG.clear(); ENGDAYS.clear(); mem.rt.clear(); } catch {} }
 export async function warmLight(env, lat, lon) { // préchargement à l'ouverture : seulement le moteur du jour et le temps réel (plus de fichiers d'arrêts/départs par zone)
   const I = await infos(env);
   await engineLoad(env, Date.now(), isFinite(lat) && isFinite(lon) ? [{ lat, lon }] : null); // seulement le pays où tu es
