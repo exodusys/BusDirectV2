@@ -225,7 +225,7 @@ const H = {
       if (c && c.live && Date.now() - c.at < 2 * 60e3) return json(c, 200, { 'Cache-Control': 'no-store' });
       if (c && !c.live && !url.searchParams.has('fresh') && Date.now() - c.at < 15 * 60e3) return json(c, 200, { 'Cache-Control': 'no-store' });
       try {
-      const by = { gtfs: 0, index: 0, geo: 0, rt: 0, config: 0, autre: 0 }, per = {}, perN = {};
+      const by = { gtfs: 0, index: 0, geo: 0, rt: 0, config: 0, autre: 0 }, per = {}, perN = {}, oF = {}; // oF : fichiers moteur idx/<id>/o/<n°>.json (taille) pour le détail nouveaux / anciens
       let total = 0, count = 0, cursor, calls = 0, partial = false;
       do {
         let l;
@@ -236,13 +236,20 @@ const H = {
           const k = o.key, id = k.startsWith('gtfs/') ? k.slice(5).replace(/\.zip$/, '') : k.startsWith('idx/') ? k.split('/')[1] : null;
           by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('geo/') ? 'geo' : k.startsWith('rt/') ? 'rt' : k.startsWith('cfg/') ? 'config' : 'autre'] += o.size;
           if (id) per[id] = (per[id] || 0) + o.size;
-          if (k.startsWith('idx/')) perN[id] = (perN[id] || 0) + 1;
+          if (k.startsWith('idx/')) { perN[id] = (perN[id] || 0) + 1; const m = /^idx\/[^/]+\/o\/([^/]+)\.json$/.exec(k); if (m) (oF[id] ||= []).push([m[1].replace(/~.*$/, ''), o.size]); }
         }
         cursor = l.truncated ? l.cursor : null;
         if (cursor && calls >= 40) { partial = true; break; }
       } while (cursor);
       const FREE = 10 * 1e9; // offre gratuite R2 : 10 Go
-      const out = { total, count, by, per, perN, partial, free: FREE, available: Math.max(0, FREE - total), at: Date.now() };
+      // détail par horaire : fichiers du moteur actuel, anciens gardés pendant l'étalement, anciens orphelins, autres fichiers d'index
+      const split = {};
+      await Promise.all(Object.keys(per).map(async (id) => { if (!oF[id]) return; let m = null; try { const mo = await env.BUCKET.get(`idx/${id}/meta.json`); m = mo ? await mo.json() : null; } catch {}
+        const H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Object.values(v)), cur = new Set([...(m ? Object.values(m.rt || {}).flatMap(H) : []), ...(m && m.rtBase ? [m.rtBase] : [])].map((x) => String(x).replace(/~.*$/, ''))), prv = new Set((m ? Object.values(m.rtPrev || {}).flatMap(H) : []).map((x) => String(x).replace(/~.*$/, '')));
+        const d = { cur: 0, curN: 0, prev: 0, prevN: 0, old: 0, oldN: 0, other: 0 }; let oT = 0;
+        for (const [h, sz] of oF[id]) { oT += sz; if (cur.has(h)) { d.cur += sz; d.curN++; } else if (prv.has(h)) { d.prev += sz; d.prevN++; } else { d.old += sz; d.oldN++; } }
+        d.other = Math.max(0, per[id] - oT); split[id] = d; }));
+      const out = { total, count, by, per, perN, split, partial, free: FREE, available: Math.max(0, FREE - total), at: Date.now() };
       await env.BUCKET.put('cfg/storage_cache', JSON.stringify(out)).catch(() => {});
       return json(out, 200, { 'Cache-Control': 'no-store' });
       } catch (e) {
