@@ -935,10 +935,13 @@ function oneFeedPerDay(list, ymdOf) { if (typeof window === 'undefined') return 
     // le plus récent qui a déjà commencé ce jour-là (ex. 13.12 : 2027 remplace 2026, même si 2026 a encore quelques courses jusqu'au 18.12)
     const started = L.filter((x) => first(x) <= y); out.push(started.length ? started.sort((a, b) => first(b) - first(a))[0] : L.sort((a, b) => first(a) - first(b))[0]); }
   return out; }
+function supersededToday(all, x) { if (typeof window === 'undefined') return false; /* téléphone : un seul moteur par pays, celui retenu pour la date réelle d'aujourd'hui (évite de charger 2026 et 2027 ensemble après minuit) */
+  const fst = (o) => Math.min(...Object.keys(o.rt || {}).map(Number)), today = localYmd(x.tz, Date.now());
+  return all.some((o) => o !== x && o.id !== x.id && (o.country || '') === (x.country || '') && o.rt && fst(o) <= today && fst(o) > fst(x)); }
 async function engineLoad(env, t, pts) { // seulement les sources (pays/régions) qui couvrent les points donnés
   const P = (pts || []).filter((p) => p && isFinite(p.lat) && isFinite(p.lon));
   if (P.length) { const Z = zonesFor(P), PH = typeof window !== 'undefined'; for (const x of await infos(env)) { const s = (!PH && ZSET.get(x.id)) || new Set(); for (const z of Z) s.add(z); if (s.size > 40) { s.clear(); for (const z of Z) s.add(z); } ZSET.set(x.id, s); } } // téléphone : régions du trajet en cours seulement (avant : celles de toutes les recherches précédentes s'ajoutaient)
-  await Promise.all(oneFeedPerDay((await infos(env)).filter((x) => x.rt && x.rt[localYmd(x.tz, t)] && (!P.length || P.some((p) => inBox(x, p, 0.05)))), (x) => localYmd(x.tz, t)).map((x) => rtData(env, x, localYmd(x.tz, t)).catch((e) => { ENGERR = x.id + ' : ' + (e && e.message || e); return null; }))); }
+  const ALLI = await infos(env); await Promise.all(oneFeedPerDay(ALLI.filter((x) => x.rt && x.rt[localYmd(x.tz, t)] && !supersededToday(ALLI, x) && (!P.length || P.some((p) => inBox(x, p, 0.05)))), (x) => localYmd(x.tz, t)).map((x) => rtData(env, x, localYmd(x.tz, t)).catch((e) => { ENGERR = x.id + ' : ' + (e && e.message || e); return null; }))); }
 // Départs d'un arrêt calculés depuis le moteur (lignes qui passent à l'arrêt + courses qui roulent ce jour-là)
 async function engineDeps(env, ref, t0, t1, withLast) {
   if (ref.s && isFinite(+ref.s[2])) zoneAdd(ref.I, +ref.s[2], +ref.s[3]); // région de l'arrêt (moteur découpé)
@@ -1242,7 +1245,7 @@ async function stoptimes(env, q) {
 async function tripEp(env, q) {
   const [id, ti, ymd] = String(q.get('tripId') || '').split('|');
   const I = await info(env, id); if (!I || ti == null) return json({ error: 'course inconnue' }, 404);
-  if (I.rt && I.rt[+ymd]) await rtData(env, I, +ymd).catch(() => null);
+  if (I.rt && I.rt[+ymd]) { if (supersededToday(await infos(env), I)) releaseMem(); await rtData(env, I, +ymd).catch(() => null); } /* ancien horaire : on libère d'abord l'autre moteur (un seul en mémoire) */
   const t = await trip(env, I, +ti); if (!t?.tr) return json({ error: 'course inconnue' }, 404);
   const leg = await transitLeg(env, I, +ti, +ymd, 0, t.tr[4].length - 1); if (!leg) return json({ error: 'course inconnue' }, 404);
   return json({ duration: leg.duration, startTime: leg.startTime, endTime: leg.endTime, transfers: 0, legs: [leg] });
