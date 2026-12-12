@@ -1245,7 +1245,7 @@ async function stoptimes(env, q) {
 async function tripEp(env, q) {
   const [id, ti, ymd] = String(q.get('tripId') || '').split('|');
   const I = await info(env, id); if (!I || ti == null) return json({ error: 'course inconnue' }, 404);
-  if (I.rt && I.rt[+ymd]) { if (supersededToday(await infos(env), I)) releaseMem(); await rtData(env, I, +ymd).catch(() => null); } /* ancien horaire : on libère d'abord l'autre moteur (un seul en mémoire) */
+  if (I.rt && I.rt[+ymd]) { if (supersededToday(await infos(env), I)) releaseMem(); await rtData(env, I, +ymd).catch(() => null); } /* ancien horaire : on libère d'abord l'autre moteur */
   const t = await trip(env, I, +ti); if (!t?.tr) return json({ error: 'course inconnue' }, 404);
   const leg = await transitLeg(env, I, +ti, +ymd, 0, t.tr[4].length - 1); if (!leg) return json({ error: 'course inconnue' }, 404);
   return json({ duration: leg.duration, startTime: leg.startTime, endTime: leg.endTime, transfers: 0, legs: [leg] });
