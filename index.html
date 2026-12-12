@@ -144,7 +144,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-12-reg222'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-12-reg225'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -1444,7 +1444,7 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
       if(E&&E.length){ let h='<div style="margin-top:8px"><b>⚡ Moteur rapide</b>';
         for(const e of E){ if(!e.h){ h+=`<br>· ${esc(e.name||e.id)} : pas d’horaire pour aujourd’hui`; continue }
           const r=c?await c.match(e.key).catch(()=>null):null, at=r&&+r.headers.get('X-BD-At'), sz=r&&+(r.headers.get('content-length')||0);
-          h+=`<br>· ${esc(e.name||e.id)}<br>&nbsp;&nbsp;Fichier n° <code>${e.h}</code> · du ${dd(e.d0)} au ${dd(e.d1)}${e.zonesAll?` · ${e.zones} région${e.zones>1?'s':''} sur ${e.zonesAll}`:''}`+
+          h+=`<br>· ${esc(e.name||e.id)}<br>&nbsp;&nbsp;Fichier n° <code>${e.h}</code> · du ${dd(e.d0)} au ${dd(e.d1)} (${(()=>{ const D=y=>{y=String(y);return Date.UTC(+y.slice(0,4),+y.slice(4,6)-1,+y.slice(6))}; const n=Math.round((D(e.d1)-D(e.d0))/864e5)+1; return n+' jour'+(n>1?'s':'') })()})${e.zonesAll?` · ${e.zones} région${e.zones>1?'s':''} sur ${e.zonesAll}`:''}`+
             `<br>&nbsp;&nbsp;${r?'Téléchargé '+(at?'le '+new Date(at).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'(date inconnue, avant cette version)')+(sz?' · '+fmtMo(sz):''):'Pas encore téléchargé'}` }
         el.insertAdjacentHTML('beforeend',h+'</div>');
         { // moteur adresses & lieux : détail par pays, base et régions (taille compressée sur R2, sections décompressées), fichiers chargés pendant cette visite

@@ -402,7 +402,7 @@ async function buildIndexInner(B, f, progress) {
     const RTD = +f.rtDays === 0 ? Math.min(400, toEnd) : Math.max(1, Math.min(400, Math.min(+f.rtDays || 7, toEnd + 1)));
     // Fichier par bloc de P jours (Réglages : fréquence de téléchargement du moteur) : chaque course n'y est qu'une fois,
     // avec pour chaque jour la liste des courses qui roulent → le téléphone ne retélécharge qu'une fois par bloc.
-    const PB = 1; /* un fichier par jour : seulement les courses du jour (+ celles de la veille après minuit) et les arrêts/lignes qu'elles desservent */
+    const PB = Math.max(2, Math.min(402, +f.rtBlock || 2)); /* durée par fichier (Sources : 1 jour à 6 mois) : seulement les courses du jour (+ celles de la veille après minuit) et les arrêts/lignes qu'elles desservent */
     const dayList = [];
     for (let dd = -1; dd <= RTD; dd++) {
       const ymd = addD(t0d, dd), bt = bitsOf(ymd), bp = bitsOf(addD(ymd, -1)), bn = bitsOf(addD(ymd, 1)); if (!bt && !bp) continue;
