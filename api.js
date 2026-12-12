@@ -1413,7 +1413,7 @@ export async function warmLight(env, lat, lon) { // préchargement à l'ouvertur
 export async function engineInfo(env) {
   const I = await infos(env), now = Date.now();
   const CH = new Set(oneFeedPerDay(I.filter((x) => x.rt && x.rt[localYmd(x.tz, now)]), (x) => localYmd(x.tz, now)).map((x) => x.id)); // horaire retenu aujourd'hui (un par pays)
-  return I.filter((x) => x.rt).map((x) => ({ chosen: CH.has(x.id), base: x.rtBase || null, ...(((x) => { const y = localYmd(x.tz, now), v = x.rt[y];
+  return I.filter((x) => x.rt).map((x) => ({ chosen: CH.has(x.id), base: x.rtBase || null, packs: x.rtPacks || null, rtAll: x.rtPacks ? x.rt : null, ...(((x) => { const y = localYmd(x.tz, now), v = x.rt[y];
     const fut = {}; for (const [d, w] of Object.entries(x.rt)) if (+d > y) for (const hh of (typeof w === 'string' ? [w] : Object.values(w || {}))) if (!(hh in fut) || +d < fut[hh]) fut[hh] = +d; // fichiers des prochains jours : n° → 1er jour
     if (!v) return { id: x.id, name: x.name, y, h: null, fut };
     const zw = ZSET.get(x.id), zk = typeof v === 'object' ? Object.keys(v).filter((z) => !zw || zw.has(z)) : null, h = typeof v === 'object' ? (zk.length ? v[zk[0]] : Object.values(v)[0]) : v;
