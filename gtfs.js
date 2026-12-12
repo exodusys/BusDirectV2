@@ -402,20 +402,20 @@ async function buildIndexInner(B, f, progress) {
     const RTD = +f.rtDays === 0 ? Math.min(400, toEnd) : Math.max(1, Math.min(400, Math.min(+f.rtDays || 7, toEnd + 1)));
     // Fichier par bloc de P jours (Réglages : fréquence de téléchargement du moteur) : chaque course n'y est qu'une fois,
     // avec pour chaque jour la liste des courses qui roulent → le téléphone ne retélécharge qu'une fois par bloc.
-    const PB = +f.rtDays === 0 ? RTD + 2 : Math.max(1, Math.min(402, +f.rtBlock || 1));
+    const PB = 1; /* un fichier par jour : seulement les courses du jour (+ celles de la veille après minuit) et les arrêts/lignes qu'elles desservent */
     const dayList = [];
     for (let dd = -1; dd <= RTD; dd++) {
-      const ymd = addD(t0d, dd), bt = bitsOf(ymd), bp = bitsOf(addD(ymd, -1)); if (!bt && !bp) continue;
+      const ymd = addD(t0d, dd), bt = bitsOf(ymd), bp = bitsOf(addD(ymd, -1)), bn = bitsOf(addD(ymd, 1)); if (!bt && !bp) continue;
       const L = []; // courses du jour (+ celles de la veille qui roulent après minuit, heures décalées de −24 h)
       for (let t = 0; t < nT; t++) { if (start[t + 1] - start[t] < 2) continue; const sv = trips[t][2];
-        if (isOn(bt, sv)) L.push(t * 2); if (isOn(bp, sv) && cA[ord[start[t + 1] - 1]] >= 86400) L.push(t * 2 + 1); } // les deux : la course d'aujourd'hui ET celle d'hier qui roule encore après minuit (bus de nuit tous les jours)
+        if (isOn(bt, sv)) L.push(t * 4); if (isOn(bp, sv) && cA[ord[start[t + 1] - 1]] >= 86400) L.push(t * 4 + 1); if (bn && isOn(bn, sv) && cD[ord[start[t]]] < 4 * 3600) L.push(t * 4 + 2); } /* + courses du lendemain avant 4 h (heures +24 h) : correspondances après minuit dans le même calcul */ // les deux : la course d'aujourd'hui ET celle d'hier qui roule encore après minuit (bus de nuit tous les jours)
       dayList.push([ymd, L]); }
     rtEnd = dayList.length ? dayList[dayList.length - 1][0] : 0;
     for (let b0 = 0; b0 < dayList.length; b0 += PB) {
       const blk = dayList.slice(b0, b0 + PB), ymd = blk[0][0], uni = new Set();
       for (const [, L] of blk) for (const x of L) uni.add(x);
       const byPat = new Map();
-      for (const x of uni) { const t = x >> 1, sh = x & 1 ? 86400 : 0, p = patOf[t]; (byPat.get(p) || byPat.set(p, []).get(p)).push([t, sh]); }
+      for (const x of uni) { const t = x >> 2, k3 = x & 3, sh = k3 === 1 ? 86400 : k3 === 2 ? -86400 : 0, p = patOf[t]; (byPat.get(p) || byPat.set(p, []).get(p)).push([t, sh]); }
       const allPats = [...byPat.keys()];
       // Découpage par région (cases de 0,5° ≈ 50 km) : chaque région = toutes les lignes qui y passent (entières, avec tous leurs arrêts).
       // Le téléphone ne télécharge que les régions de son trajet (départ, arrivée et entre les deux) et les assemble.
@@ -444,7 +444,7 @@ async function buildIndexInner(B, f, progress) {
       for (let r = 0; r < R; r++) { put(rSO[r + 1] - rSO[r]); put(rTO[r + 1] - rTO[r]); }
       { let p = 0; for (let i = 0; i < nRS; i++) { zz(rStops[i] - p); p = rStops[i]; } }
       { let p = 0; for (let i = 0; i < nTr; i++) { zz(tTi[i] - p); p = tTi[i]; } }
-      for (let i = 0; i < nTr; i++) put(tSh[i] ? 1 : 0);
+      for (let i = 0; i < nTr; i++) put(tSh[i] === 86400 ? 1 : tSh[i] === -86400 ? 2 : 0);
       for (let r = 0; r < R; r++) { const n2 = (rSO[r + 1] - rSO[r]) * 2, m = rTO[r + 1] - rTO[r], ho = rHO[r];
         for (let j = 0; j < m; j++) { const o = ho + j * n2;
           if (j === 0) for (let i = 0; i < n2; i++) zz(tm[o + i] - (i ? tm[o + i - 1] : 0));
@@ -452,7 +452,7 @@ async function buildIndexInner(B, f, progress) {
       for (let i = 0; i < nS; i++) put(inSub[i] ? trOff[i + 1] - trOff[i] : 0);
       for (let i = 0; i < nS; i++) if (inSub[i]) for (let o = trOff[i]; o < trOff[i + 1]; o++) { zz(trTo[o] - i); put(trSec[o]); }
       { // v4 : jours du fichier + courses actives (indices, en différences)
-        const idxOf = new Map(); for (let i = 0; i < nTr; i++) idxOf.set(tTi[i] * 2 + (tSh[i] ? 1 : 0), i);
+        const idxOf = new Map(); for (let i = 0; i < nTr; i++) idxOf.set(tTi[i] * 4 + (tSh[i] === 86400 ? 1 : tSh[i] === -86400 ? 2 : 0), i);
         put(blk.length);
         for (const [y, L] of blk) { put(y); const a = L.map((x) => idxOf.get(x)).filter((v) => v != null).sort((p, q) => p - q); put(a.length); let p = 0; for (const v of a) { put(v - p); p = v; } } }
       { // v4 : tout l'affichage dans le même fichier (arrêts, lignes, directions, courses) → le téléphone n'a besoin d'aucun autre fichier d'horaire

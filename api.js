@@ -435,6 +435,7 @@ async function parsePlace(env, s) {
   const [id, g, k] = String(s || '').split('|');
   if (k == null) return P;
   const I = await info(env, id); if (!I) return P;
+  if (supersededToday(await infos(env), I)) return P; /* arrêt enregistré avec l'ancien horaire : on le retrouve par sa position dans l'horaire en vigueur (un seul moteur en mémoire) */
   const okS = (x) => x && x[0] && isFinite(+x[2]) && +x[2] !== 0; // moteur découpé : arrêt hors des régions chargées = ligne vide (position 0,0)
   let E = ENG.get(I.id), st = (E && E.X && E.X.s[+g]) || (await tile(env, I, k))?.s[g];
   if (!okS(st)) { // charge la région de l'arrêt (dalle « lat_lon » du numéro) puis relit
@@ -814,7 +815,7 @@ function rtDecode(u, ymd) {
   const CR = typeof window !== 'undefined' && window.bdCrumb ? window.bdCrumb : () => {}; CR('moteur : lecture (' + nTr + ' courses, ' + rHO[R] + ' horaires dans le fichier)');
   { let p = 0; for (let i = 0; i < nRS; i++) rStops[i] = p += gz(); }
   { let p = 0; for (let i = 0; i < nTr; i++) tTi[i] = p += gz(); }
-  for (let i = 0; i < nTr; i++) tSh[i] = get() ? 86400 : 0;
+  for (let i = 0; i < nTr; i++) { const v = get(); tSh[i] = v === 1 ? 86400 : v === 2 ? -86400 : 0; } /* 1 = course de la veille, 2 = course du lendemain (avant 4 h) */
   const qTm = q; // début des horaires : on les saute d'abord pour lire la liste des courses du jour, placée après
   for (let k = rHO[R]; k > 0; k--) { while (u[q++] & 128); }
   const trO = new Int32Array(nS + 1); for (let i = 0; i < nS; i++) trO[i + 1] = trO[i] + get();
@@ -955,7 +956,7 @@ async function engineDeps(env, ref, t0, t1, withLast) {
       if (last && !withLast) continue;
       for (let j = 0, m = D.rTO[r + 1] - D.rTO[r]; j < m; j++) { const gi = D.rTO[r] + j; if (ON && !(ON[gi >> 3] & (1 << (gi & 7)))) continue;
         const t = D.tmU*D.tm[ho + (j * n + p) * 2 + (last ? 0 : 1)]; if (t < lo || t > hi) continue;
-        const sh = D.tSh[gi], ti = D.tTi[gi], dy = sh ? addDays(ymd, -1) : ymd, kk = ti + '@' + dy; if (seen.has(kk)) continue; seen.add(kk);
+        const sh = D.tSh[gi], ti = D.tTi[gi], dy = sh ? addDays(ymd, -sh / 86400) : ymd, kk = ti + '@' + dy; if (seen.has(kk)) continue; seen.add(kk);
         const x = xT(D, gi); out.push({ ms: base + t * 1000, e: [t + sh, ti, p, 0, x[1], x[2], last ? 1 : 0], ymd: dy, T: { r: D.X.r, h: D.X.h, s: D.X.s } }); } }
   }
   return out.sort((a, b) => a.ms - b.ms);
@@ -1063,7 +1064,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
       for (const c of r.chain) { if (c.walk) continue;
         const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
         if (ap < 0) { ok = false; break; }
-        const gi = D.rTO[c.r] + c.j; segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep: D.tmU*D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1], ms: base + D.tmU*D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1] * 1000 }); }
+        const gi = D.rTO[c.r] + c.j; segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -D.tSh[gi] / 86400) : ymd, dep: D.tmU*D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1], ms: base + D.tmU*D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1] * 1000 }); }
       if (!ok || !segs.length) { ts += 120; k--; continue; }
       if (segs[0].dep > lim) break;
       if (!found.some((f) => f.segs[0].ti === segs[0].ti && f.segs[0].tymd === segs[0].tymd)) found.push({ r, segs }); else k--;
@@ -1088,7 +1089,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
       const segs = []; let ok = true;
       for (const c of rr.chain) { if (c.walk) continue; const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
         if (ap < 0) { ok = false; break; } const gi = D.rTO[c.r] + c.j, dep = D.tmU*D.tm[D.rHO[c.r] + (c.j * nn + c.bp) * 2 + 1];
-        segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -1) : ymd, dep, ms: base + dep * 1000 }); }
+        segs.push({ c, ap, ti: D.tTi[gi], tymd: D.tSh[gi] ? addDays(ymd, -D.tSh[gi] / 86400) : ymd, dep, ms: base + dep * 1000 }); }
       if (ok && segs.length && !found.some((f) => f.segs[0].ti === segs[0].ti && f.segs[0].tymd === segs[0].tymd)) found.push({ r: rr, segs }); } }
   found.sort((x, y) => x.segs[0].ms - y.segs[0].ms);
   // 2) fichiers d'affichage (courses, temps réel) chargés tous en même temps, puis trajets construits en parallèle
@@ -1225,7 +1226,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
 
 async function stoptimes(env, q) {
   const t0 = +new Date(q.get('time') || Date.now()), n = Math.min(+q.get('n') || 20, 100);
-  { const st = String(q.get('stopId') || ''), I0 = (await infos(env)).find((x) => st.startsWith(x.id + '_') || st.startsWith(x.id + '|') || st.startsWith(x.id + ':')); if (I0 && I0.rt && I0.rt[localYmd(I0.tz, t0)]) await rtData(env, I0, localYmd(I0.tz, t0)).catch(() => null); else await engineLoad(env, t0); }
+  { const st = String(q.get('stopId') || ''), I0 = (await infos(env)).find((x) => st.startsWith(x.id + '_') || st.startsWith(x.id + '|') || st.startsWith(x.id + ':')); if (I0 && I0.rt && I0.rt[localYmd(I0.tz, t0)] && !supersededToday(await infos(env), I0)) await rtData(env, I0, localYmd(I0.tz, t0)).catch(() => null); else await engineLoad(env, t0); }
   let refs = [];
   if (q.get('stopId')) { const p = await parsePlace(env, q.get('stopId')); if (p?.ref) refs = [p.ref]; }
   else if (q.get('center')) { const [la, lo] = q.get('center').split(',').map(Number); refs = await nearStops(env, { lat: la, lon: lo }, +q.get('radius') || 100, 10); }

@@ -1373,7 +1373,7 @@ function autoTxt(){ const v=+$('iAuto').value, d=+$('iVal').value;
   $('iValTxt').textContent=d?`Le moteur contient les horaires des ${d} prochains jours (moins si le GTFS s’arrête avant). Fichier téléchargé une fois par téléphone, puis à chaque nouvelle version.`:'Le moteur contient tous les jours prévus par le calendrier du GTFS (jusqu’à sa date de fin, 400 jours max). Fichier plus gros, téléchargé une seule fois par version.' }
 function depTxt(){ const S=+($('iRts')?.value||1); if($('depTxt')) $('depTxt').textContent=`Chaque nouveau moteur est téléchargé par les téléphones sur ${S} jour${S>1?'s':''} (heure au hasard par téléphone), aussi après un horaire modifié.` }
 async function saveAuto(){ const v=+$('iAuto').value, d=+$('iVal').value, S=+($('iRts')?.value||1);
-  try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:d,rtBlock:d?d+2:1,updateHours:v?v*24:0,rtSpread:S})});const j=await r.json().catch(()=>({}));
+  try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:d,rtBlock:1,updateHours:v?v*24:0,rtSpread:S})});const j=await r.json().catch(()=>({}));
     log(r.ok?((j.requeued?'🔄 '+j.requeued+' source(s) remises à indexer avec la nouvelle validité. ':'')+'✅ Réglage enregistré.'):'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)} rtdDates() }
 // les sélections ne s'enregistrent plus toutes seules : bouton « Sauvegarder et mettre à jour »
 $('iVal').onchange=()=>{ autoTxt() };
