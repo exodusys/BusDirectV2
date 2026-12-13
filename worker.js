@@ -140,12 +140,13 @@ const H = {
     if (p === '/geo' && req.method === 'GET') {
       const [c, st, ix] = await Promise.all([env.CFG.get('geo'), env.CFG.get('geo_status'), env.BUCKET.get('geo/index.json')]);
       const cfg = JSON.parse(c || '{}'), feedCC = [...new Set((await getConfig(env)).map((f) => String(f.country || '').toUpperCase()).filter(Boolean))];
-      return json({ auto: cfg.auto ?? 7, countries: cfg.countries || null, types: cfg.types || {}, feedCountries: feedCC, status: JSON.parse(st || 'null'), index: ix ? await gunzipJson(ix) : { countries: {} } }, 200, { 'Cache-Control': 'no-store' });
+      return json({ europeColors: !!cfg.europeColors, auto: cfg.auto ?? 7, countries: cfg.countries || null, types: cfg.types || {}, feedCountries: feedCC, status: JSON.parse(st || 'null'), index: ix ? await gunzipJson(ix) : { countries: {} } }, 200, { 'Cache-Control': 'no-store' });
     }
     if (p === '/geo' && req.method === 'PUT') {
       if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
       const b = await req.json().catch(() => ({}));
       const prevCfg = JSON.parse((await env.CFG.get('geo')) || '{}');
+      if (b.europeColors != null && !b.countries) { await env.CFG.put('geo', JSON.stringify({ ...prevCfg, europeColors: !!b.europeColors })); return json({ ok: true, europeColors: !!b.europeColors }); } // section Europe : couleurs des lignes
       if (b.auto != null && !b.countries) { const a = +b.auto; if (![0, 7, 30, 90].includes(a)) return json({ error: 'fréquence invalide' }, 400); await env.CFG.put('geo', JSON.stringify({ ...prevCfg, auto: a })); return json({ ok: true, auto: a }); } // mise à jour auto / manuelle
       const countries = [...new Set((b.countries || []).map((c) => String(c).toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))];
       const types = {}; for (const [c, t] of Object.entries(b.types || {})) if (/^[A-Z]{2}$/.test(c)) types[c] = (t || []).filter((x) => ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'walk', 'near'].includes(x));
