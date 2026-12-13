@@ -322,11 +322,14 @@ const H = {
         if (b.rtSpread != null) { const x = +b.rtSpread; if (!(x >= 1 && x <= 14)) return json({ error: 'étalement invalide' }, 400); cur.rtSpread = Math.round(x); }
         if (b.rtBlock != null) { const x = +b.rtBlock; if (!(x >= 1 && x <= 402)) return json({ error: 'fréquence du moteur invalide' }, 400); cur.rtBlock = Math.round(x); }
         if (b.rtDays != null) { const x = +b.rtDays; if (!(x === 0 || (x >= 1 && x <= 400))) return json({ error: 'nombre de jours invalide' }, 400); cur.rtDays = Math.round(x); }
+        let rtSet = 0; // intervalle général des GTFS-RT : appliqué à toutes les sources temps réel installées
+        if (b.rtGapAll != null) { const g = Math.round(+b.rtGapAll); if (!(g >= 10 && g <= 3600)) return json({ error: 'rafraîchissement entre 10 et 3600 secondes' }, 400); cur.rtGapAll = g;
+          const cfg = await getConfig(env); for (const f of cfg) if (f.kind === 'rt') { f.rtGap = g; rtSet++; } await env.CFG.put('feeds', JSON.stringify(cfg)); }
         await env.CFG.put('settings', JSON.stringify(cur));
         // moteur rapide modifié : toutes les sources sont refaites tout de suite (sans attendre la prochaine vérification)
         let requeued = 0;
         if ((cur.rtDays ?? 7) + ':' + (cur.rtBlock || 1) !== was) { const ids = (await getConfig(env)).filter((f) => f.kind === 'static').map((f) => f.id); if (ids.length) { await queue(env, ids); requeued = ids.length; try { kick(env, ctx); } catch {} } }
-        return json({ ok: true, requeued, ...cur });
+        return json({ ok: true, requeued, rtSet, ...cur });
       }
     }
     if (p === '/storage/purge-json' && req.method === 'POST') {
@@ -403,6 +406,30 @@ const H = {
     }
 
     // Taille d'un fichier distant (HEAD, sinon requête d'un seul octet)
+    // shapes.txt présent ? Lit seulement la fin du zip (répertoire central) par requêtes Range, sans télécharger le fichier
+    if (p === '/zipls') { // + taille du fichier GTFS zip
+      const t = url.searchParams.get('url') || '';
+      if (!/^https?:\/\//.test(t)) return json({ error: 'url' }, 400);
+      const H = { 'User-Agent': 'BusDirect' }, cc = { 'Cache-Control': 'public, max-age=604800' };
+      try {
+        let r = await fetch(t, { redirect: 'follow', headers: { ...H, Range: 'bytes=-66000' } });
+        if (r.status !== 206) { try { await r.body?.cancel(); } catch {} return json({ shapes: null, why: 'range', total: +r.headers.get('Content-Length') || null }, 200, cc); }
+        const total = +(r.headers.get('Content-Range') || '').split('/')[1] || 0; let tail = new Uint8Array(await r.arrayBuffer());
+        let e = -1; for (let i = tail.length - 22; i >= 0; i--) if (tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === 5 && tail[i + 3] === 6) { e = i; break; }
+        if (e < 0) return json({ shapes: null, why: 'zip' }, 200, cc);
+        const dv = new DataView(tail.buffer, tail.byteOffset); let cdSize = dv.getUint32(e + 12, true), cdOff = dv.getUint32(e + 16, true);
+        const tailStart = total - tail.length; let cd;
+        if (cdOff === 0xffffffff || cdSize === 0xffffffff) return json({ shapes: null, why: 'zip64' }, 200, cc);
+        if (cdOff >= tailStart) cd = tail.subarray(cdOff - tailStart, cdOff - tailStart + cdSize);
+        else { if (cdSize > 4e6) return json({ shapes: null, why: 'cd' }, 200, cc);
+          const r2 = await fetch(t, { redirect: 'follow', headers: { ...H, Range: `bytes=${cdOff}-${cdOff + cdSize - 1}` } }); cd = new Uint8Array(await r2.arrayBuffer()); }
+        const v = new DataView(cd.buffer, cd.byteOffset, cd.byteLength), names = [], td = new TextDecoder(); let shSize = null, shZip = null;
+        for (let o = 0; o + 46 <= cd.length && v.getUint32(o, true) === 0x02014b50;) { const n = v.getUint16(o + 28, true), x = v.getUint16(o + 30, true), c = v.getUint16(o + 32, true);
+          const nm = td.decode(cd.subarray(o + 46, o + 46 + n)).split('/').pop().toLowerCase(); names.push(nm);
+          if (nm === 'shapes.txt') { shZip = v.getUint32(o + 20, true); shSize = v.getUint32(o + 24, true); } o += 46 + n + x + c; }
+        return json({ shapes: names.includes('shapes.txt'), total, files: names.length }, 200, cc);
+      } catch (err) { return json({ shapes: null, why: err.message }); }
+    }
     if (p === '/size') {
       const t = url.searchParams.get('url') || '';
       if (!/^https?:\/\//.test(t)) return json({ error: 'url' }, 400);

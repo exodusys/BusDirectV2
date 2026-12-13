@@ -115,6 +115,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap;align-items:center"><select id="iAuto"><option value="1">Automatique · chaque jour</option><option value="7">Automatique · chaque semaine</option><option value="30">Automatique · chaque mois</option><option value="90">Automatique · chaque 3 mois</option><option value="0">Manuel</option></select><span class="meta" id="iAutoTxt"></span></div>
       <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center"><span class="meta">📅 Validité du moteur</span><select id="iVal"><option value="30">1 mois</option><option value="90">3 mois</option><option value="180">6 mois</option><option value="0">Total (tout le calendrier du GTFS)</option></select><span class="meta" id="iValTxt"></span></div>
       <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center"><span class="meta">📦 Durée téléchargée par téléphone (morceau du fichier unique)</span><select id="iBlk"><option value="2">2 jours</option><option value="7">1 semaine</option><option value="14">2 semaines</option><option value="30">1 mois</option><option value="60">2 mois</option><option value="90">3 mois</option><option value="180">6 mois</option></select><span class="meta">(plus court = fichier plus léger, téléchargé plus souvent)</span></div>
+      <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center"><span class="meta">📡 Intervalle des GTFS‑RT (toutes les sources temps réel)</span><select id="iRtGap"><option value="">Ne pas changer</option><option value="10">10 s</option><option value="15">15 s</option><option value="20">20 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="120">2 min</option><option value="300">5 min</option><option value="600">10 min</option></select><span class="meta" id="iRtGapTxt"></span></div>
       <div class="row" style="margin-top:10px"><button class="pri" id="iSaveUpd" style="width:100%">💾 Sauvegarder et mettre à jour</button></div>
       <div class="meta" id="iRtdDates" style="margin-top:6px;font-size:12.5px;line-height:1.45"></div></div>
     <div id="stor" class="card" style="display:block"><b>Stockage Cloudflare R2</b><div class="meta">Calcul…</div></div>
@@ -474,6 +475,17 @@ async function pumpSize(){
       .finally(()=>{sizeRun--;paintSize(f,el);try{SS('sizes',JSON.stringify(SIZES))}catch(e){}pumpSize()});
   }
 }
+/* shapes.txt disponible ? (le Worker lit seulement la fin du zip) — mémorisé dans le navigateur */
+let SHP={}; try{SHP=JSON.parse(localStorage.getItem('bd_shapes')||'{}')}catch{}
+const shpQ=[];let shpRun=0;
+function paintShp(f,el){ if(!el)return; const v=SHP[f.url]; el.style.display=f.kind==='rt'?'none':'';
+  el.className='tag '+(v===true?'ok':v===false?'wa':''); el.textContent=v===true?'〰️ shapes.txt ✓':v===false?'Pas de shapes.txt':v===null?'shapes.txt ?':'shapes.txt …';
+  el.title=v===true?'Tracés réels des lignes inclus dans le fichier':v===false?'Pas de tracés : lignes dessinées d’arrêt à arrêt (ou via OSM)':'Non vérifiable sans télécharger le fichier' }
+function askShp(f,el){ paintShp(f,el); if(f.kind==='rt'||SHP[f.url]!==undefined)return; shpQ.push([f,el]); pumpShp() }
+function pumpShp(){ const w=LS('wurl'); if(!w)return;
+  while(shpRun<3&&shpQ.length){ const [f,el]=shpQ.shift(); if(SHP[f.url]!==undefined){paintShp(f,el);continue} shpRun++;
+    fetch(w+'/zipls?url='+encodeURIComponent(f.url)).then(r=>r.json()).then(j=>{SHP[f.url]=j.shapes??null; if(j.total>0&&!(SIZES[f.url]>0)){ SIZES[f.url]=j.total; const sz=el.parentNode?.querySelector('.szt'); if(sz) paintSize(f,sz); try{SS('sizes',JSON.stringify(SIZES))}catch{} } }).catch(()=>{SHP[f.url]=null})
+      .finally(()=>{shpRun--;paintShp(f,el);try{localStorage.setItem('bd_shapes',JSON.stringify(SHP))}catch{}pumpShp()}) } }
 function paintSize(f,el){if(!el)return;const [c,t]=sizeTag(f);el.className='tag '+c;el.textContent=t}
 
 // Passe par le Worker si possible (évite les blocages CORS)
@@ -815,6 +827,7 @@ function card(f){
   d.querySelector('b').textContent=f.name;
   d.querySelector('.net').textContent='Réseau : '+(f.network||'—')+' · Ville : '+(f.city||'—');
   const sz=d.querySelector('.szt');paintSize(f,sz);askSize(f,sz);
+  { const t=document.createElement('span'); sz?.after(t); askShp(f,t) }
   const ib=document.createElement('button');ib.className='ib';ib.textContent='i';ib.title='Conditions d’utilisation';
   ib.onclick=e=>{e.preventDefault();e.stopPropagation();showInfo(f)};d.appendChild(ib);
   d.querySelector('.meta').textContent=f.url;
@@ -1261,7 +1274,7 @@ function renderInst(){
     det.querySelector('summary button').onclick=e=>{e.preventDefault();e.stopPropagation();delCountry(c,g)};
     const box=det.querySelector('.items');
     const fill=()=>{if(box.childElementCount)return;g.sort((a,b)=>(a.kind>b.kind)-(a.kind<b.kind)||a.name.localeCompare(b.name,'fr')).forEach(f=>{
-      const li=licInfo(f.license),[sc,st]=statusOf(f),d=document.createElement('div');d.className='card';
+      const li=licInfo(f.license),[sc,st]=statusOf(f),d=document.createElement('div');d.className='card'; setTimeout(()=>{ const t=document.createElement('span'); d.querySelector('.tag.lic')?.after(t); if(!d.querySelector('.szt')){ const z=document.createElement('span'); z.className='tag szt'; t.after(z); paintSize(f,z); askSize(f,z) } askShp(f,t) },0);
       d.innerHTML=`<div style="flex:1;min-width:0"><b></b><div class="meta src"></div>
         <span class="tag ${f.kind==='rt'?'rt':''}">${f.kind==='rt'?'GTFS‑RT':'GTFS'}</span><span class="tag lic"></span>${limTags(li).map(([c,t])=>`<span class="tag ${c}">${t}</span>`).join('')}${f.headers?'<span class="tag key">clé API</span>':''}
         <div class="net"></div>
@@ -1390,14 +1403,17 @@ async function rtdDates(){ const el=$('iRtdDates'); if(!el) return;
   }catch(e){ el.textContent='' } }
 async function loadFreq(){try{const j=await (await fetch(LS('wurl')+'/settings',{cache:'no-store'})).json();
   if(j.rtSpread!=null&&$('iRts'))$('iRts').value=String(j.rtSpread);
+  if($('iRtGap')){ $('iRtGap').value=j.rtGapAll?String(j.rtGapAll):''; if(!$('iRtGap').value&&j.rtGapAll){ const o=new Option(j.rtGapAll+' s',j.rtGapAll); $('iRtGap').add(o); $('iRtGap').value=String(j.rtGapAll) } rtGapTxt() }
   const H=+j.updateHours; $('iAuto').value=String(H===0?0:[1,7,30,90].reduce((a,b)=>Math.abs(b*24-H)<Math.abs(a*24-H)?b:a)); const BKv=+j.rtBlock||1; if($('iBlk')) $('iBlk').value=String([2,7,14,30,60,90,180].reduce((a,b)=>Math.abs(b-BKv)<Math.abs(a-BKv)?b:a)); const D=j.rtDays??7; $('iVal').value=String(D===0?0:[30,90,180].reduce((a,b)=>Math.abs(b-D)<Math.abs(a-D)?b:a)); autoTxt(); depTxt() }catch(e){} rtdDates()}
 function autoTxt(){ const v=+$('iAuto').value, d=+$('iVal').value;
   $('iAutoTxt').textContent=v?`Vérification ${{1:'chaque jour',7:'chaque semaine',30:'chaque mois',90:'tous les 3 mois'}[v]} : une source inchangée n’est pas retéléchargée.`:'Rien d’automatique : utilise « Tout mettre à jour » ou « Mettre à jour » sur une source.';
   $('iValTxt').textContent=d?`Le moteur contient les horaires des ${d} prochains jours (moins si le GTFS s’arrête avant), dans un seul fichier sur R2. Chaque téléphone n’en télécharge que la base, les courses communes et le morceau de la période demandée (durée ci-dessous).`:'Le moteur contient tous les jours prévus par le calendrier du GTFS (jusqu’à sa date de fin, 400 jours max). Fichier plus gros, téléchargé une seule fois par version.' }
+function rtGapTxt(){ const v=+($('iRtGap')?.value||0); if($('iRtGapTxt')) $('iRtGapTxt').textContent=v?`Chaque flux temps réel est relu au plus toutes les ${v<60?v+' s':v/60+' min'} (remplace le réglage de chaque source). Plus long = moins d’appels réseau.`:'Chaque source garde son propre intervalle.' }
+document.addEventListener('change',e=>{ if(e.target?.id==='iRtGap') rtGapTxt() });
 function depTxt(){ const S=+($('iRts')?.value||1); if($('depTxt')) $('depTxt').textContent=`Chaque nouveau moteur est téléchargé par les téléphones sur ${S} jour${S>1?'s':''} (heure au hasard par téléphone), aussi après un horaire modifié.` }
 async function saveAuto(){ const v=+$('iAuto').value, d=+$('iVal').value, BK=Math.max(2,+($('iBlk')?.value||2)), S=+($('iRts')?.value||1);
-  try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:d,rtBlock:BK,updateHours:v?v*24:0,rtSpread:S})});const j=await r.json().catch(()=>({}));
-    log(r.ok?((j.requeued?'🔄 '+j.requeued+' source(s) remises à indexer avec la nouvelle validité. ':'')+'✅ Réglage enregistré.'):'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)} rtdDates() }
+  try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:d,rtBlock:BK,updateHours:v?v*24:0,rtSpread:S,...($('iRtGap')?.value?{rtGapAll:+$('iRtGap').value}:{})})});const j=await r.json().catch(()=>({}));
+    log(r.ok?((j.requeued?'🔄 '+j.requeued+' source(s) remises à indexer avec la nouvelle validité. ':'')+(j.rtSet?'📡 Intervalle appliqué à '+j.rtSet+' flux temps réel. ':'')+'✅ Réglage enregistré.'):'Erreur '+r.status+' : '+(j.error||'jeton ?'))}catch(e){log('Erreur : '+e.message)} rtdDates() }
 // les sélections ne s'enregistrent plus toutes seules : bouton « Sauvegarder et mettre à jour »
 $('iVal').onchange=()=>{ autoTxt() };
 $('iAuto').onchange=()=>{ autoTxt() };
