@@ -563,7 +563,11 @@ async function planChain(env, q, first, t00) {
   const A = first.from && isFinite(first.from.lat) ? first.from : at(q.get('fromPlace')), B = first.to && isFinite(first.to.lat) ? first.to : at(q.get('toPlace'));
   if (!A || !B) { why.push('position inconnue ' + (A ? '' : 'départ ') + (B ? '' : 'arrivée')); return null; }
   const all = await infos(env), y = (x) => localYmd(x.tz, t00), live = all.filter((x) => !supersededToday(all, x));
-  const FO = live.filter((x) => inBox(x, A, 0.05)), FD = live.filter((x) => inBox(x, B, 0.05) && !FO.includes(x));
+  const idOf = (v) => { const m = /^([^|@,]+)\|/.exec(String(v || '')); return m ? m[1] : null; }, oId = idOf(q.get('fromPlace')), dId = idOf(q.get('toPlace'));
+  // source de l'arrêt choisi d'abord (ex. arrêt Eurostar), puis les sources dont la zone contient le point
+  const FO = live.filter((x) => x.id === oId || (!oId && inBox(x, A, 0.05))), FD = [...live.filter((x) => x.id === dId), ...live.filter((x) => x.id !== dId && inBox(x, B, 0.05))].filter((x) => !FO.includes(x));
+  if (!FO.length) FO.push(...live.filter((x) => inBox(x, A, 0.05)));
+  why.push('sources:' + all.length + ' · arrêt:' + (dId || 'point'));
   why.push('départ:' + FO.map((x) => x.id).join('+'), 'arrivée:' + (FD.map((x) => x.id + (x.rt && (x.rt[y(x)] || x.rt[addDays(y(x), 1)]) ? '' : '(pas de moteur ce jour)')).join('+') || 'aucune source'));
   const sub = async (from, to, tt, only) => { ONLY = only; const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('fromPlace', from); q2.set('toPlace', to); q2.set('time', new Date(tt).toISOString()); q2.set('want', '1');
     const j = await (await plan(env, q2)).json().catch(() => null); return j && j.itineraries && j.itineraries.length ? j.itineraries[0] : null; };
