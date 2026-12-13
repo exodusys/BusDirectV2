@@ -565,27 +565,44 @@ async function planChain(env, q, first, t00) {
   const all = await infos(env), y = (x) => localYmd(x.tz, t00), live = all.filter((x) => !supersededToday(all, x));
   const idOf = (v) => { const m = /^([^|@,]+)\|/.exec(String(v || '')); return m ? m[1] : null; }, oId = idOf(q.get('fromPlace')), dId = idOf(q.get('toPlace'));
   // source de l'arrêt choisi d'abord (ex. arrêt Eurostar), puis les sources dont la zone contient le point
-  const FO = live.filter((x) => x.id === oId || (!oId && inBox(x, A, 0.05))), FD = [...live.filter((x) => x.id === dId), ...live.filter((x) => x.id !== dId && inBox(x, B, 0.05))].filter((x) => !FO.includes(x));
-  if (!FO.length) FO.push(...live.filter((x) => inBox(x, A, 0.05)));
+  // la plus petite zone d'abord (réseau local avant les réseaux européens) ; la source de l'arrêt d'arrivée n'est jamais prise pour le départ
+  const area = (x) => (x.bbox ? (x.bbox[2] - x.bbox[0]) * (x.bbox[3] - x.bbox[1]) : 1e9), byArea = (a, b) => area(a) - area(b);
+  const FD = [...live.filter((x) => x.id === dId), ...live.filter((x) => x.id !== dId && inBox(x, B, 0.05) && !inBox(x, A, 0.05)).sort(byArea)];
+  const FO = live.filter((x) => (oId ? x.id === oId : inBox(x, A, 0.05)) && !FD.includes(x)).sort(byArea);
   { const cf = (await config(env)).filter((f) => f.kind === 'static'), inCfg = dId && cf.some((f) => f.id === dId), mi = dId && (await info(env, dId));
     why.push('sources:' + all.length + '/' + cf.length + ' · arrêt:' + (dId || 'point') + (dId ? (inCfg ? '' : ' (absente de la liste)') + (mi ? '' : ' (index absent)') + (mi && !mi.rt ? ' (sans moteur)' : '') : '')); }
   why.push('départ:' + FO.map((x) => x.id).join('+'), 'arrivée:' + (FD.map((x) => x.id + (x.rt && (x.rt[y(x)] || x.rt[addDays(y(x), 1)]) ? '' : '(pas de moteur ce jour)')).join('+') || 'aucune source'));
   const sub = async (from, to, tt, only) => { ONLY = only; const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('fromPlace', from); q2.set('toPlace', to); q2.set('time', new Date(tt).toISOString()); q2.set('want', '1');
     const j = await (await plan(env, q2)).json().catch(() => null); return j && j.itineraries && j.itineraries.length ? j.itineraries[0] : null; };
-  for (const fD of FD) for (const fO of FO) { if (fD.id === fO.id) continue;
-    ONLY = fD.id; await engineLoad(env, t00, [B]); const ED = ENG.get(fD.id); if (!ED || !ED.X) { why.push(fD.id + ' : moteur non chargé'); continue; }
-    const gws = ED.X.s.map((s, g) => ({ g, name: s[1], lat: +s[2], lon: +s[3] })).filter((p) => isFinite(p.lat) && p.lat && inBox(fO, p, 0.05)).sort((a, b) => km(A, a) - km(A, b)).slice(0, 4); why.push('gares:' + (gws.map((g) => g.name).join('|') || 'aucune dans la zone de ' + fO.id));
-    for (const gw of gws) {
-      ONLY = fO.id; await engineLoad(env, t00, [A, gw]); const near = (await nearStops(env, gw, 5000, 1))[0]; if (!near) { why.push(gw.name + ' : aucun arrêt ' + fO.id + ' à 5 km'); continue; }
-      const via = { name: near.s[1], lat: +near.s[2], lon: +near.s[3] };
-      const a = await sub(`${A.lat},${A.lon}`, `${via.lat},${via.lon}`, t00, fO.id); if (!a) { why.push('pas de trajet jusqu’à ' + via.name); continue; }
-      const tA = +new Date(a.endTime), w = km(via, gw) > 0.05 ? walkLeg(via, gw, tA) : null, tB = (w ? +new Date(w.endTime) : tA) + 10 * 60e3; // 10 min de marge à la gare de passage
-      const b = await sub(`${gw.lat},${gw.lon}`, `${B.lat},${B.lon}`, tB, fD.id); if (!b) { why.push('pas de trajet ' + gw.name + ' → arrivée'); continue; }
-      const legs = [...a.legs, ...(w ? [w] : []), ...b.legs.filter((l, i) => !(i === 0 && l.mode === 'WALK' && l.distance < 60))];
-      const st = legs[0].startTime, en = legs.at(-1).endTime;
-      const it = { duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: legs.filter((l) => l.mode !== 'WALK').length - 1, legs, chain: [fO.id, fD.id] };
-      return { ...first, itineraries: [it], debug: { ...first.debug, chain: fO.id + ' → ' + gw.name + ' → ' + fD.id } };
-    } }
+  const T0 = Date.now(), gwCache = new Map();
+  // passage d'une source à la suivante : gare de la source suivante la plus proche du point actuel, avec un arrêt de la source actuelle à ≤ 5 km
+  const hop = async (fP, fN, cur, t) => {
+    let gws = gwCache.get(fP.id + '>' + fN.id + '@' + cur.lat.toFixed(2) + ',' + cur.lon.toFixed(2));
+    if (!gws) { ONLY = fN.id; await engineLoad(env, t, [cur]); const E = ENG.get(fN.id); if (!E || !E.X) { why.push(fN.id + ' : moteur non chargé'); return null; }
+      gws = E.X.s.map((s) => ({ name: s[1], lat: +s[2], lon: +s[3] })).filter((p) => isFinite(p.lat) && p.lat && inBox(fP, p, 0.05)).sort((x, y) => km(cur, x) + km(x, B) - km(cur, y) - km(y, B)).slice(0, 3); // gares sur le chemin de l'arrivée (moins de détour)
+      gwCache.set(fP.id + '>' + fN.id + '@' + cur.lat.toFixed(2) + ',' + cur.lon.toFixed(2), gws); }
+    for (const gw of gws) { if (Date.now() - T0 > 90e3) return null;
+      ONLY = fP.id; await engineLoad(env, t, [cur, gw]); const near = (await nearStops(env, gw, 5000, 1))[0]; if (!near) continue;
+      const via = { name: near.s[1], lat: +near.s[2], lon: +near.s[3] }, a = km(cur, via) < 0.05 ? null : await sub(`${cur.lat},${cur.lon}`, `${via.lat},${via.lon}`, t, fP.id);
+      if (km(cur, via) >= 0.05 && !a) continue;
+      const tA = a ? +new Date(a.endTime) : t, w = km(via, gw) > 0.05 ? walkLeg(via, gw, tA) : null;
+      return { legs: [...(a ? a.legs : []), ...(w ? [w] : [])], gw, t: (w ? +new Date(w.endTime) : tA) + 10 * 60e3 }; } // 10 min de marge à chaque gare de passage
+    return null; };
+  const tryChain = async (seq) => { let cur = A, t = t00; const legs = [];
+    for (let i = 0; i + 1 < seq.length; i++) { const h = await hop(seq[i], seq[i + 1], cur, t); if (!h) { why.push(seq.map((x) => x.id.slice(0, 14)).join('>') + ' : pas de passage ' + (i + 1)); return null; } legs.push(...h.legs); cur = h.gw; t = h.t; }
+    const b = await sub(`${cur.lat},${cur.lon}`, `${B.lat},${B.lon}`, t, seq.at(-1).id); if (!b) { why.push(seq.map((x) => x.id.slice(0, 14)).join('>') + ' : pas de trajet final depuis ' + cur.name); return null; }
+    legs.push(...b.legs.filter((l, i) => !(i === 0 && l.mode === 'WALK' && l.distance < 60)));
+    const st = legs[0].startTime, en = legs.at(-1).endTime;
+    return { duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: legs.filter((l) => l.mode !== 'WALK').length - 1, legs, chain: seq.map((x) => x.id), via: cur.name }; };
+  // Chaînes de moteurs à travers l'Europe : graphe des sources dont les zones se touchent, chemins les plus courts d'abord (jusqu'à 6 réseaux)
+  const touch = (x, y) => !x.bbox || !y.bbox || !(x.bbox[2] < y.bbox[0] - 0.05 || y.bbox[2] < x.bbox[0] - 0.05 || x.bbox[3] < y.bbox[1] - 0.05 || y.bbox[3] < x.bbox[1] - 0.05);
+  const seqs = [], goal = new Set(FD.map((x) => x.id)), Q = FO.map((x) => [x]);
+  for (let it = 0; Q.length && seqs.length < 25 && it < 20000; it++) { const path = Q.shift(), last = path.at(-1);
+    if (path.length > 1 && goal.has(last.id)) { seqs.push(path); continue; } if (path.length >= 6) continue;
+    for (const n of live) if (!path.includes(n) && touch(last, n) && !(FO.includes(n) && path.length > 0 && !goal.has(n))) Q.push([...path, n]); }
+  why.push('chaînes:' + seqs.length);
+  for (const seq of seqs) { if (Date.now() - T0 > 90e3) { why.push('temps dépassé'); break; }
+    const it = await tryChain(seq); if (it) return { ...first, itineraries: [it], debug: { ...first.debug, chain: it.chain.join(' → ') } }; }
   return null;
 }
 async function planOld(env, q, j) {
