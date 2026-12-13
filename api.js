@@ -1018,7 +1018,9 @@ async function engineLoad(env, t, pts) { // seulement les sources (pays/régions
   const ALLI = await infos(env); let L = ONLY ? ALLI.filter((x) => x.id === ONLY && x.rt && x.rt[localYmd(x.tz, t)]) // réseaux combinés : la source demandée, même si un autre réseau du même pays existe
     : oneFeedPerDay(ALLI.filter((x) => x.rt && x.rt[localYmd(x.tz, t)] && !supersededToday(ALLI, x) && (!P.length || P.some((p) => inBox(x, p, 0.05)))), (x) => localYmd(x.tz, t));
   // téléphone (un seul moteur en mémoire) : la source la plus locale qui couvre le point de départ (ex. Suisse plutôt que France ou FlixBus pour Genève)
-  if (typeof window !== 'undefined' && L.length > 1 && P.length) { const ar = (x) => (x.bbox ? (x.bbox[2] - x.bbox[0]) * (x.bbox[3] - x.bbox[1]) : 1e9), c0 = L.filter((x) => inBox(x, P[0], 0.05)); L = [(c0.length ? c0 : L).sort((a, b) => ar(a) - ar(b))[0]]; }
+  if (typeof window !== 'undefined' && L.length > 1 && P.length) { const ar = (x) => (x.bbox ? (x.bbox[2] - x.bbox[0]) * (x.bbox[3] - x.bbox[1]) : 1e9), near = (x, p) => { try { return x.tileSet && x.tileSet.size ? tilesAround(x, p, 1500).length > 0 : inBox(x, p, 0.05); } catch { return inBox(x, p, 0.05); } };
+    // d'abord les sources qui ont vraiment des arrêts près du départ (dalles), puis près de l'arrivée ; la plus petite zone en cas d'égalité
+    const c0 = L.filter((x) => near(x, P[0])), c1 = c0.length ? c0 : P[1] ? L.filter((x) => near(x, P[1])) : []; L = [(c1.length ? c1 : L).sort((a, b) => ar(a) - ar(b))[0]]; }
   await Promise.all(L.map((x) => rtData(env, x, localYmd(x.tz, t)).catch((e) => { ENGERR = x.id + ' : ' + (e && e.message || e); return null; }))); }
 // Départs d'un arrêt calculés depuis le moteur (lignes qui passent à l'arrêt + courses qui roulent ce jour-là)
 async function engineDeps(env, ref, t0, t1, withLast) {
