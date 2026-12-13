@@ -567,7 +567,8 @@ async function planChain(env, q, first, t00) {
   // source de l'arrêt choisi d'abord (ex. arrêt Eurostar), puis les sources dont la zone contient le point
   const FO = live.filter((x) => x.id === oId || (!oId && inBox(x, A, 0.05))), FD = [...live.filter((x) => x.id === dId), ...live.filter((x) => x.id !== dId && inBox(x, B, 0.05))].filter((x) => !FO.includes(x));
   if (!FO.length) FO.push(...live.filter((x) => inBox(x, A, 0.05)));
-  why.push('sources:' + all.length + ' · arrêt:' + (dId || 'point'));
+  { const cf = (await config(env)).filter((f) => f.kind === 'static'), inCfg = dId && cf.some((f) => f.id === dId), mi = dId && (await info(env, dId));
+    why.push('sources:' + all.length + '/' + cf.length + ' · arrêt:' + (dId || 'point') + (dId ? (inCfg ? '' : ' (absente de la liste)') + (mi ? '' : ' (index absent)') + (mi && !mi.rt ? ' (sans moteur)' : '') : '')); }
   why.push('départ:' + FO.map((x) => x.id).join('+'), 'arrivée:' + (FD.map((x) => x.id + (x.rt && (x.rt[y(x)] || x.rt[addDays(y(x), 1)]) ? '' : '(pas de moteur ce jour)')).join('+') || 'aucune source'));
   const sub = async (from, to, tt, only) => { ONLY = only; const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('fromPlace', from); q2.set('toPlace', to); q2.set('time', new Date(tt).toISOString()); q2.set('want', '1');
     const j = await (await plan(env, q2)).json().catch(() => null); return j && j.itineraries && j.itineraries.length ? j.itineraries[0] : null; };
