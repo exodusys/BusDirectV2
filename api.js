@@ -592,7 +592,7 @@ async function planChain(env, q, first, t00) {
       const tA = a ? +new Date(a.endTime) : t, w = km(via, gw) > 0.05 ? walkLeg(via, gw, tA) : null;
       return { legs: [...(a ? a.legs : []), ...(w ? [w] : [])], gw, t: (w ? +new Date(w.endTime) : tA) + 10 * 60e3 }; } // 10 min de marge à chaque gare de passage
     return null; };
-  const tryChain = async (seq) => { let cur = A, t = t00; const legs = [];
+  const tryChain = async (seq, tStart = t00) => { let cur = A, t = tStart; const legs = [];
     for (let i = 0; i + 1 < seq.length; i++) { const h = await hop(seq[i], seq[i + 1], cur, t); if (!h) { why.push(seq.map((x) => x.id.slice(0, 14)).join('>') + ' : pas de passage ' + (i + 1)); return null; } legs.push(...h.legs); cur = h.gw; t = h.t; }
     const b = await sub(`${cur.lat},${cur.lon}`, `${B.lat},${B.lon}`, t, seq.at(-1).id); if (!b) { why.push(seq.map((x) => x.id.slice(0, 14)).join('>') + ' : pas de trajet final depuis ' + cur.name); return null; }
     legs.push(...b.legs.filter((l, i) => !(i === 0 && l.mode === 'WALK' && l.distance < 60)));
@@ -606,7 +606,12 @@ async function planChain(env, q, first, t00) {
     for (const n of live) if (!path.includes(n) && touch(last, n) && !(FO.includes(n) && path.length > 0 && !goal.has(n))) Q.push([...path, n]); }
   why.push('chaînes:' + seqs.length);
   for (const seq of seqs) { if (Date.now() - T0 > 45e3) { why.push('temps dépassé'); break; }
-    const it = await tryChain(seq); if (it) return { ...first, itineraries: [it], debug: { ...first.debug, chain: it.chain.join(' → ') } }; }
+    const it = await tryChain(seq); if (!it) continue;
+    // trajets suivants avec la même chaîne de réseaux (départ 1 min après le précédent), tant qu'il reste du temps
+    const out = [it]; const dep = (x) => +new Date((x.legs.find((l) => l.mode !== 'WALK') || x.legs[0]).startTime);
+    while (out.length < 5 && Date.now() - T0 < 45e3) { const nx = await tryChain(seq, dep(out.at(-1)) + 60e3); if (!nx || out.some((y) => y.startTime === nx.startTime && y.endTime === nx.endTime)) break; out.push(nx); }
+    out.sort((a, b) => new Date(a.endTime) - new Date(b.endTime) || new Date(a.startTime) - new Date(b.startTime));
+    return { ...first, itineraries: out, nextPageCursor: iso(Math.max(...out.map(dep)) + 60e3), debug: { ...first.debug, chain: it.chain.join(' → ') } }; }
   return null;
 }
 async function planOld(env, q, j) {
