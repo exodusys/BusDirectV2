@@ -191,7 +191,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-13-reg253'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-13-reg254'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -1526,7 +1526,7 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
     /* fichier unique de 6 mois : morceaux gardés dans le téléphone (base, courses communes, morceaux de période) */
     try{ const run=await localApi(), E=await (run.engineInfo?run.engineInfo():[]), c=await r2Cache(); const P=E.filter(e=>e.packs); if(c&&P.length){ const rows=[]; const dd=y=>{ y=String(y); return y.slice(6)+'.'+y.slice(4,6)+'.'+y.slice(0,4) };
       for(const req of await c.keys()){ const m=/bd-range\.local\/idx\/([^/]+)\/o\/([0-9a-f]+)\.json\?(\d+)-(\d+)/.exec(req.url); if(!m) continue; const [,id,HF,off,len]=m; const e=P.find(x=>x.id===id), pk=e&&e.packs[HF]; let lbl='morceau';
-        if(pk){ if(+off===pk.b[0]) lbl='🏠 Base (arrêts, lignes, directions)'; else if(+off===pk.g[0]) lbl='🔁 Courses communes (la plupart des périodes)'; else { const k=pk.w.findIndex(w=>w[0]===+off); if(k>=0){ const days=Object.entries(e.rtAll||{}).filter(([,v])=>v===HF+'@'+k).map(([y])=>+y).sort(); lbl='📅 Période '+(k+1)+'/'+pk.w.length+(days.length?' (du '+dd(days[0])+' au '+dd(days.at(-1))+')':'') } } }
+        if(pk){ if(+off===pk.b[0]) lbl='🏠 Base (arrêts, lignes, directions)'; else if(+off===pk.g[0]) lbl='🔁 Courses communes (la plupart des périodes)'; else if(pk.c&&+off===pk.c[0]) lbl='🗓️ Calendrier des courses communes'; else { const k=pk.w.findIndex(w=>w[0]===+off); if(k>=0){ const days=Object.entries(e.rtAll||{}).filter(([,v])=>v===HF+'@'+k).map(([y])=>+y).sort(); lbl='📅 Période '+(k+1)+'/'+pk.w.length+(days.length?' (du '+dd(days[0])+' au '+dd(days.at(-1))+')':'') } } }
         rows.push(`&nbsp;&nbsp;· ${esc(e?e.name||id:id)} — ${lbl} : <b>${fmtMo(+len)}</b>${pk?'':' (ancienne version)'}`) }
       if(rows.length) el.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>📦 Fichier unique : morceaux dans le téléphone</b><br>'+rows.join('<br>')+'<br><span class="muted" style="font-size:12px">Taille téléchargée (compressée). La base et les courses communes restent jusqu’à la prochaine version de l’horaire ; une nouvelle période ne télécharge que son morceau.</span></div>') } }catch{}
   }catch{ el.textContent='Cache : taille indisponible' } finally{ cacheInfoBusy=false } }

@@ -1037,12 +1037,17 @@ async function rtPackFile(env, I, h, ymd) {
   const [HF, ks] = String(h).split('@'), k = +ks, P = I.rtPacks && I.rtPacks[HF]; if (!P || !P.w[k]) { ENGERR = I.id + ' : morceau ' + h + ' absent du meta'; return null; }
   const CR = typeof window !== 'undefined' && window.bdCrumb ? window.bdCrumb : () => {};
   CR('moteur : fichier unique ' + HF + ', morceau ' + (k + 1) + '/' + P.w.length);
-  const [ub, ug, uw] = await Promise.all([packPart(env, I, HF, 'b', P.b, P.enc), packPart(env, I, HF, 'g', P.g, P.enc), packPart(env, I, HF, 'w' + k, P.w[k], P.enc)]);
+  const [ub, ug, uw, uc] = await Promise.all([packPart(env, I, HF, 'b', P.b, P.enc), packPart(env, I, HF, 'g', P.g, P.enc), packPart(env, I, HF, 'w' + k, P.w[k], P.enc), P.c ? packPart(env, I, HF, 'c', P.c, P.enc) : null]);
   // base (arrêts, lignes, directions, changements)
-  let BX = BASEMEM.get(I.id + '|' + HF); if (!BX) { const J = JSON.parse(new TextDecoder().decode(ub)), st = stopRows(J.s); let chg = null; if (J.c) { chg = new Int32Array(st.length); for (const [g, t] of Object.entries(J.c)) chg[+g] = t; } BX = { s: st, r: J.r, h: J.h, chg }; if (typeof window !== 'undefined') BASEMEM.clear(); BASEMEM.set(I.id + '|' + HF, BX); }
+  let BX = BASEMEM.get(I.id + '|' + HF); if (!BX) { const J = JSON.parse(new TextDecoder().decode(ub)), st = stopRows(J.s); let chg = null; if (J.c) { chg = new Int32Array(st.length); for (const [g, t] of Object.entries(J.c)) chg[+g] = t; } BX = { s: st, r: J.r, h: J.h, chg }; if (typeof window !== 'undefined') for (const x of [...BASEMEM.keys()]) if (!x.startsWith(I.id + '|' + HF)) BASEMEM.delete(x); BASEMEM.set(I.id + '|' + HF, BX); }
   // morceau de la semaine : liste des courses communes de chaque jour, puis les courses propres à la semaine
   let q = 0; const get = () => { let x = 0, s = 0, b; do { b = uw[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; };
-  const nd = get(); let keepG = null; for (let d = 0; d < nd; d++) { const y = get(), c = get(), a = y === ymd ? new Int32Array(c) : null; let pp = 0; for (let i = 0; i < c; i++) { pp += get(); if (a) a[i] = pp; } if (a) keepG = a; }
+  const nd = get(); let keepG = null;
+  if (uc) { /* calendrier : courses communes du jour = couples (service, décalage) actifs ce jour-là */
+    let C = BASEMEM.get(I.id + '|' + HF + '|c'); if (!C) { const J = JSON.parse(new TextDecoder().decode(uc)), pb = ub64(J.p), cb = ub64(J.c); C = { d0: J.d0, nd: J.nd, bpp: (J.nd + 7) >> 3, p: J.w === 2 ? new Uint16Array(pb.buffer, 0, pb.length >> 1) : new Uint32Array(pb.buffer, 0, pb.length >> 2), c: cb }; BASEMEM.set(I.id + '|' + HF + '|c', C); }
+    const D0 = (y) => Date.UTC(Math.floor(y / 10000), Math.floor(y / 100) % 100 - 1, y % 100), di = Math.round((D0(+ymd) - D0(C.d0)) / 864e5);
+    if (di >= 0 && di < C.nd) { const out = []; const by = di >> 3, bit = 1 << (di & 7); for (let i = 0; i < C.p.length; i++) if (C.c[C.p[i] * C.bpp + by] & bit) out.push(i); keepG = Int32Array.from(out); } }
+  for (let d = 0; d < nd; d++) { const y = get(), c = get(), a = y === ymd ? new Int32Array(c) : null; let pp = 0; for (let i = 0; i < c; i++) { pp += get(); if (a) a[i] = pp; } if (a) keepG = a; }
   const A = rtDecode(ug, ymd, undefined, keepG || new Int32Array(0)), Bw = rtDecode(uw.subarray(q), ymd);
   const D = rtMergeDay([A, Bw].filter(Boolean), BX); CR('moteur : prêt (' + D.nTr + ' courses du jour)'); return D;
 }

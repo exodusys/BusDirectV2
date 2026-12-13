@@ -474,17 +474,25 @@ async function buildIndexInner(B, f, progress) {
       return { raw: vb.slice(0, vn), idxOf: IDX }; };
     const WK = PB, weeks = []; /* longueur d'un morceau = réglage « Durée par fichier téléchargé » (2 jours à 6 mois) */ for (let i = 0; i < dayList.length; i += WK) weeks.push(dayList.slice(i, i + WK));
     const wc = new Map(); for (const w of weeks) { const st = new Set(); for (const [, L] of w) for (const x of L) st.add(x); for (const x of st) wc.set(x, (wc.get(x) || 0) + 1); }
-    const Gset = new Set(), gMin = Math.max(1, Math.ceil(weeks.length * 0.8)); for (const [x, c] of wc) if (c >= gMin) Gset.add(x); /* « communes » : courses présentes dans au moins 80 % des périodes (leurs jours restent listés dans chaque période) */
+    const Gset = new Set(), gMin = Math.max(1, Math.ceil(weeks.length * 0.5)); for (const [x, c] of wc) if (c >= gMin) Gset.add(x); /* « communes » : courses présentes dans au moins 50 % des périodes ; leurs jours sont donnés par un calendrier (service × décalage), plus par des listes dans les périodes */
     const gE = await encSet(Gset, []), raws = [baseRaw, gE.raw];
+    /* calendrier des courses communes : chaque course → couple (service, décalage veille/jour/lendemain) ; un bit par jour pour chaque couple */
+    const nGt = gE.idxOf.size, gi2p = new Uint32Array(nGt), pairIx = new Map(); let nP = 0;
+    for (const [x, i] of gE.idxOf) { const key = trips[x >> 2][2] * 4 + (x & 3); let pI = pairIx.get(key); if (pI == null) { pI = nP++; pairIx.set(key, pI); } gi2p[i] = pI; }
+    const nD = dayList.length, bpp = (nD + 7) >> 3, cal = new Uint8Array(nP * bpp);
+    dayList.forEach(([, L], di) => { for (const x of L) { const i = gE.idxOf.get(x); if (i == null) continue; const pI = gi2p[i]; cal[pI * bpp + (di >> 3)] |= 1 << (di & 7); } });
+    const b64c = (ta) => { const u = new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength); if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); };
+    const calRaw = new TextEncoder().encode(JSON.stringify({ d0: dayList[0][0], nd: nD, np: nP, w: nP < 65536 ? 2 : 4, p: b64c(nP < 65536 ? Uint16Array.from(gi2p) : gi2p), c: b64c(cal) }));
     for (const w of weeks) { const own = new Set(); for (const [, L] of w) for (const x of L) if (!Gset.has(x)) own.add(x);
       const oE = await encSet(own, w.map(([y, L]) => [y, L.filter((x) => !Gset.has(x))])), hv = [], pv = (x) => { x >>>= 0; while (x > 127) { hv.push((x & 127) | 128); x >>>= 7; } hv.push(x); };
-      pv(w.length); for (const [y, L] of w) { pv(y); const a = L.map((x) => gE.idxOf.get(x)).filter((v) => v != null).sort((p, q) => p - q); pv(a.length); let pp = 0; for (const v of a) { pv(v - pp); pp = v; } }
+      pv(0); /* plus de listes des courses communes : le calendrier (morceau « c ») les donne */
       const wr = new Uint8Array(hv.length + oE.raw.length); wr.set(hv); wr.set(oE.raw, hv.length); raws.push(wr); }
+    raws.push(calRaw); /* dernier morceau : calendrier des courses communes */
     let enc = 'br'; const cz = []; for (const r of raws) { const pk = await packEngine(r); enc = pk.enc; cz.push(pk.b); }
     const tot = cz.reduce((a, c) => a + c.length, 0), file = new Uint8Array(tot), offs = []; { let o = 0; for (const c of cz) { file.set(c, o); offs.push([o, c.length]); o += c.length; } }
     const dF = await sha7(file), HF = [...dF.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), keyF = `idx/${f.id}/o/${HF}.json`; used.add(keyF);
     if (!have.has(keyF)) { RTB[HF] = file.length; have.add(keyF); wb += file.length; written++; await B.put(keyF, file, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } }); }
-    PACKS[HF] = { enc, b: offs[0], g: offs[1], w: offs.slice(2), nG: Gset.size };
+    PACKS[HF] = { enc, b: offs[0], g: offs[1], c: offs[offs.length - 1], w: offs.slice(2, offs.length - 1), nG: Gset.size };
     weeks.forEach((w, k) => { for (const [y] of w) RT[y] = HF + '@' + k; });
   }
   // Déploiement étalé (Réglages : sur 1 à 7 jours) : l'ancien fichier du moteur reste valable pour les jours qu'il couvre ;
