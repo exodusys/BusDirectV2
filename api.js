@@ -599,6 +599,8 @@ async function planChain(env, q, first, t00) {
     return null; };
   const tryChain = async (seq, tStart = t00) => { let cur = A, t = tStart; const legs = [];
     for (let i = 0; i + 1 < seq.length; i++) { const h = await hop(seq[i], seq[i + 1], cur, t); if (!h) { why.push(seq.map((x) => x.id.slice(0, 14)).join('>') + ' : pas de passage ' + (i + 1)); return null; } legs.push(...h.legs); cur = h.gw; t = h.t; }
+    if (km(cur, B) < 0.5) { /* la gare de passage est déjà l'arrivée : fini (marche si besoin) */ if (km(cur, B) > 0.03) legs.push(walkLeg(cur, B, t - 10 * 60e3)); if (!legs.length) return null;
+      const st = legs[0].startTime, en = legs.at(-1).endTime; return { duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: legs.filter((l) => l.mode !== 'WALK').length - 1, legs, chain: seq.map((x) => x.id), via: cur.name }; }
     const b = await sub(`${cur.lat},${cur.lon}`, `${B.lat},${B.lon}`, t, seq.at(-1).id); if (!b) { why.push(seq.map((x) => x.id.slice(0, 14)).join('>') + ' : pas de trajet final depuis ' + cur.name); return null; }
     legs.push(...b.legs.filter((l, i) => !(i === 0 && l.mode === 'WALK' && l.distance < 60)));
     const st = legs[0].startTime, en = legs.at(-1).endTime;
