@@ -413,6 +413,7 @@ function tilesAround(I, p, radiusM) {
   return out.slice(0, 25);
 }
 const inBox = (I, p, m) => !I.bbox || (p.lat > I.bbox[0] - m && p.lat < I.bbox[2] + m && p.lon > I.bbox[1] - m && p.lon < I.bbox[3] + m);
+let ONLY = null; // trajet entre deux réseaux : calcul limité à une seule source à la fois (un seul moteur en mémoire)
 let ACTIVE = null; // sources qui ont des courses le jour cherché (ex. horaire 2026 vs 2027)
 async function nearStops(env, p, radiusM, max = 20) {
   const out = [];
@@ -545,6 +546,7 @@ async function plan(env, q) {
     if (fresh.length) { const ft = fresh.at(-1).legs.find((l) => l.mode !== 'WALK'); t = +new Date(ft.scheduledStartTime || ft.startTime) + 60e3; }
     else { const dg = j.debug || {}; t = dg.nextDep && dg.nextDep > t ? dg.nextDep - 60e3 : !dg.skip ? t + 3600e3 : t + 2 * 3600e3; } // créneau vide : on repart du prochain départ réel (sans sauter les départs des 2 h suivantes) // créneau vide : on repart du prochain départ réel // rien dans ce créneau : +2 h, ou +6 h si aucune course n'arrive à destination dans les 6 h (nuit)
   }
+  if (!its.length && !ONLY && first.debug && (!first.debug.dests || !first.debug.origins)) { try { const ch = await planChain(env, q, first, t00); if (ch) return json(ch); } catch (e) { first.debug.chainErr = String(e && e.message || e); } finally { ONLY = null; } }
   if (!its.length) return planOld(env, q, first);
   const tz = (await infos(env))[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t00);
   its.sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
@@ -553,6 +555,30 @@ async function plan(env, q) {
   if (its.every((x) => x.nextDay)) first.nextDay = true;
   const last = first.itineraries.at(-1); first.nextPageCursor = iso(+new Date(last.legs.find((l) => l.mode !== 'WALK').scheduledStartTime) + 60e3);
   return json(first);
+}
+// Trajet entre deux réseaux (ex. Suisse → Eurostar) : deux calculs l'un après l'autre, un seul moteur en mémoire à la fois.
+// Gare de passage = arrêt de la source d'arrivée le plus proche du départ ET proche (≤ 5 km) d'un arrêt de la source de départ.
+async function planChain(env, q, first, t00) {
+  const A = first.from, B = first.to; if (!A || !B || !isFinite(A.lat) || !isFinite(B.lat)) return null;
+  const all = await infos(env), y = (x) => localYmd(x.tz, t00), live = all.filter((x) => x.rt && (x.rt[y(x)] || x.rt[addDays(y(x), 1)]) && !supersededToday(all, x));
+  const FO = live.filter((x) => inBox(x, A, 0.05)), FD = live.filter((x) => inBox(x, B, 0.05));
+  const sub = async (from, to, tt, only) => { ONLY = only; const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('fromPlace', from); q2.set('toPlace', to); q2.set('time', new Date(tt).toISOString()); q2.set('want', '1');
+    const j = await (await plan(env, q2)).json().catch(() => null); return j && j.itineraries && j.itineraries.length ? j.itineraries[0] : null; };
+  for (const fD of FD) for (const fO of FO) { if (fD.id === fO.id) continue;
+    ONLY = fD.id; await engineLoad(env, t00, [B]); const ED = ENG.get(fD.id); if (!ED || !ED.X) continue;
+    const gws = ED.X.s.map((s, g) => ({ g, name: s[1], lat: +s[2], lon: +s[3] })).filter((p) => isFinite(p.lat) && p.lat && inBox(fO, p, 0.05)).sort((a, b) => km(A, a) - km(A, b)).slice(0, 4);
+    for (const gw of gws) {
+      ONLY = fO.id; await engineLoad(env, t00, [A, gw]); const near = (await nearStops(env, gw, 5000, 1))[0]; if (!near) continue;
+      const via = { name: near.s[1], lat: +near.s[2], lon: +near.s[3] };
+      const a = await sub(`${A.lat},${A.lon}`, `${via.lat},${via.lon}`, t00, fO.id); if (!a) continue;
+      const tA = +new Date(a.endTime), w = km(via, gw) > 0.05 ? walkLeg(via, gw, tA) : null, tB = (w ? +new Date(w.endTime) : tA) + 10 * 60e3; // 10 min de marge à la gare de passage
+      const b = await sub(`${gw.lat},${gw.lon}`, `${B.lat},${B.lon}`, tB, fD.id); if (!b) continue;
+      const legs = [...a.legs, ...(w ? [w] : []), ...b.legs.filter((l, i) => !(i === 0 && l.mode === 'WALK' && l.distance < 60))];
+      const st = legs[0].startTime, en = legs.at(-1).endTime;
+      const it = { duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: legs.filter((l) => l.mode !== 'WALK').length - 1, legs, chain: [fO.id, fD.id] };
+      return { ...first, itineraries: [it], debug: { ...first.debug, chain: fO.id + ' → ' + gw.name + ' → ' + fD.id } };
+    } }
+  return null;
 }
 async function planOld(env, q, j) {
   // aucun trajet sur 36 h : message « pas d'horaire » si aucune source ne couvre la date
@@ -583,7 +609,7 @@ async function planAt(env, q) {
 
   { const all = await infos(env), tz = all[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t0), d1 = addDays(d0, 1);
     const ok = await Promise.all(all.map(async (x) => (x.rt && (x.rt[d0] || x.rt[d1])) || (await dayBits(env, x, d0).catch(() => null)) || (await dayBits(env, x, d1).catch(() => null))));
-    ACTIVE = new Set(oneFeedPerDay(all.filter((x, i) => ok[i]), (x) => (x.rt && x.rt[d0] ? d0 : d1)).map((x) => x.id)); if (!ACTIVE.size) ACTIVE = null; }
+    ACTIVE = new Set(oneFeedPerDay(all.filter((x, i) => ok[i]), (x) => (x.rt && x.rt[d0] ? d0 : d1)).map((x) => x.id)); if (!ACTIVE.size) ACTIVE = null; if (ONLY) ACTIVE = new Set([ONLY]); }
   if (from.ref && ACTIVE && !ACTIVE.has(from.ref.I.id)) delete from.ref; // arrêt d'un horaire inactif : on prend l'arrêt équivalent de l'horaire actif
   if (to.ref && ACTIVE && !ACTIVE.has(to.ref.I.id)) delete to.ref;
   const NR = [250, 500, 750, 1000].includes(+q.get('nearR')) ? +q.get('nearR') : 500; // rayon des arrêts proches : ~700 m (départ et arrivée)
@@ -960,7 +986,7 @@ function supersededToday(all, x) { if (typeof window === 'undefined') return fal
 async function engineLoad(env, t, pts) { // seulement les sources (pays/régions) qui couvrent les points donnés
   const P = (pts || []).filter((p) => p && isFinite(p.lat) && isFinite(p.lon));
   if (P.length) { const Z = zonesFor(P), PH = typeof window !== 'undefined'; for (const x of await infos(env)) { const s = (!PH && ZSET.get(x.id)) || new Set(); for (const z of Z) s.add(z); if (s.size > 40) { s.clear(); for (const z of Z) s.add(z); } ZSET.set(x.id, s); } } // téléphone : régions du trajet en cours seulement (avant : celles de toutes les recherches précédentes s'ajoutaient)
-  const ALLI = await infos(env); await Promise.all(oneFeedPerDay(ALLI.filter((x) => x.rt && x.rt[localYmd(x.tz, t)] && !supersededToday(ALLI, x) && (!P.length || P.some((p) => inBox(x, p, 0.05)))), (x) => localYmd(x.tz, t)).map((x) => rtData(env, x, localYmd(x.tz, t)).catch((e) => { ENGERR = x.id + ' : ' + (e && e.message || e); return null; }))); }
+  const ALLI = await infos(env); await Promise.all(oneFeedPerDay(ALLI.filter((x) => (!ONLY || x.id === ONLY) && x.rt && x.rt[localYmd(x.tz, t)] && !supersededToday(ALLI, x) && (!P.length || P.some((p) => inBox(x, p, 0.05)))), (x) => localYmd(x.tz, t)).map((x) => rtData(env, x, localYmd(x.tz, t)).catch((e) => { ENGERR = x.id + ' : ' + (e && e.message || e); return null; }))); }
 // Départs d'un arrêt calculés depuis le moteur (lignes qui passent à l'arrêt + courses qui roulent ce jour-là)
 async function engineDeps(env, ref, t0, t1, withLast) {
   if (ref.s && isFinite(+ref.s[2])) zoneAdd(ref.I, +ref.s[2], +ref.s[3]); // région de l'arrêt (moteur découpé)
