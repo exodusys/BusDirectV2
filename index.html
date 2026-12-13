@@ -191,7 +191,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-13-reg280'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-13-reg281'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -2697,9 +2697,17 @@ function drawItinerary(it){
       l._shpTried=1; const u=`${API}/v1/legshape?trip=${encodeURIComponent(l.tripId)}&alat=${l.from.lat}&alon=${l.from.lon}&blat=${l.to.lat}&blon=${l.to.lon}`;
       fetch(u).then(r=>r.json()).then(g=>{ if(g&&g.points&&g.points!==l.legGeometry?.points){ l.legGeometry=g; if(mapIt===it&&$('#mapView')?.classList.contains('open')) drawItinerary(it) } }).catch(()=>{}) }
     if(!walk) co=clipLegToPlatforms(co,l);
-    if(!walk&&co&&co[0]) l._lineStart=co[0];
+    if(!walk&&co&&co[0]){ l._lineStart=co[0]; l._lineEnd=co[co.length-1] }
     feats.push({type:'Feature',properties:{idx,walk,dev:0,color},geometry:{type:'LineString',coordinates:co}});
   });
+  /* correspondance dans la même gare (pas d'étape à pied) : chemin à pied entre les deux quais */
+  it.legs.forEach((l,idx)=>{ const n=it.legs[idx+1]; if(!n||l.mode==='WALK'||n.mode==='WALK') return;
+    const a=l._lineEnd||(l.to?.lon!=null?[+l.to.lon,+l.to.lat]:null), b=n._lineStart||(n.from?.lon!=null?[+n.from.lon,+n.from.lat]:null); if(!a||!b) return;
+    const dm=Math.hypot((a[0]-b[0])*Math.cos(b[1]*Math.PI/180),a[1]-b[1])*111320; if(dm<15||dm>1500) return;
+    const wk='q'+a[0].toFixed(5)+','+a[1].toFixed(5)+'>'+b[0].toFixed(5)+','+b[1].toFixed(5); let co=[a,b];
+    if(legWalkGeo.has(wk)){ const g=legWalkGeo.get(wk); if(g) co=g }
+    else{ legWalkGeo.set(wk,null); walkRouteOSM(a,{lon:b[0],lat:b[1]}).then(g=>{ if(g&&g.length>1){ legWalkGeo.set(wk,g); if(mapIt===it&&$('#mapView')?.classList.contains('open')) drawItinerary(it) } }).catch(()=>{}) }
+    feats.push({type:'Feature',properties:{idx,walk:1,dev:0,color:'#0a84ff',xfer:1},geometry:{type:'LineString',coordinates:co}}) });
   const src={type:'FeatureCollection',features:feats}; routeLinesLL=feats.map(f=>f.geometry.coordinates);
   if(mlMap.getSource('route')) mlMap.getSource('route').setData(src);
   else{
