@@ -546,7 +546,7 @@ async function plan(env, q) {
     if (fresh.length) { const ft = fresh.at(-1).legs.find((l) => l.mode !== 'WALK'); t = +new Date(ft.scheduledStartTime || ft.startTime) + 60e3; }
     else { const dg = j.debug || {}; t = dg.nextDep && dg.nextDep > t ? dg.nextDep - 60e3 : !dg.skip ? t + 3600e3 : t + 2 * 3600e3; } // créneau vide : on repart du prochain départ réel (sans sauter les départs des 2 h suivantes) // créneau vide : on repart du prochain départ réel // rien dans ce créneau : +2 h, ou +6 h si aucune course n'arrive à destination dans les 6 h (nuit)
   }
-  if (!its.length && !ONLY && first.debug && (!first.debug.dests || !first.debug.origins)) { try { const ch = await planChain(env, q, first, t00); if (ch) return json(ch); } catch (e) { first.debug.chainErr = String(e && e.message || e); } finally { ONLY = null; } }
+  if (!its.length && !ONLY && first.debug && (!first.debug.dests || !first.debug.origins)) { first.debug.chain = 'essai'; try { const ch = await planChain(env, q, first, t00); if (ch) return json(ch); } catch (e) { first.debug.chainErr = String(e && e.message || e); } finally { ONLY = null; } }
   if (!its.length) return planOld(env, q, first);
   const tz = (await infos(env))[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t00);
   its.sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
@@ -559,20 +559,23 @@ async function plan(env, q) {
 // Trajet entre deux réseaux (ex. Suisse → Eurostar) : deux calculs l'un après l'autre, un seul moteur en mémoire à la fois.
 // Gare de passage = arrêt de la source d'arrivée le plus proche du départ ET proche (≤ 5 km) d'un arrêt de la source de départ.
 async function planChain(env, q, first, t00) {
-  const A = first.from, B = first.to; if (!A || !B || !isFinite(A.lat) || !isFinite(B.lat)) return null;
-  const all = await infos(env), y = (x) => localYmd(x.tz, t00), live = all.filter((x) => x.rt && (x.rt[y(x)] || x.rt[addDays(y(x), 1)]) && !supersededToday(all, x));
-  const FO = live.filter((x) => inBox(x, A, 0.05)), FD = live.filter((x) => inBox(x, B, 0.05));
+  const why = first.debug.chainWhy = [], at = (v) => { const m = /@?(-?\d+\.\d+),\s*(-?\d+\.\d+)\s*$/.exec(String(v || '')); return m ? { lat: +m[1], lon: +m[2] } : null; };
+  const A = first.from && isFinite(first.from.lat) ? first.from : at(q.get('fromPlace')), B = first.to && isFinite(first.to.lat) ? first.to : at(q.get('toPlace'));
+  if (!A || !B) { why.push('position inconnue ' + (A ? '' : 'départ ') + (B ? '' : 'arrivée')); return null; }
+  const all = await infos(env), y = (x) => localYmd(x.tz, t00), live = all.filter((x) => !supersededToday(all, x));
+  const FO = live.filter((x) => inBox(x, A, 0.05)), FD = live.filter((x) => inBox(x, B, 0.05) && !FO.includes(x));
+  why.push('départ:' + FO.map((x) => x.id).join('+'), 'arrivée:' + (FD.map((x) => x.id + (x.rt && (x.rt[y(x)] || x.rt[addDays(y(x), 1)]) ? '' : '(pas de moteur ce jour)')).join('+') || 'aucune source'));
   const sub = async (from, to, tt, only) => { ONLY = only; const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('fromPlace', from); q2.set('toPlace', to); q2.set('time', new Date(tt).toISOString()); q2.set('want', '1');
     const j = await (await plan(env, q2)).json().catch(() => null); return j && j.itineraries && j.itineraries.length ? j.itineraries[0] : null; };
   for (const fD of FD) for (const fO of FO) { if (fD.id === fO.id) continue;
-    ONLY = fD.id; await engineLoad(env, t00, [B]); const ED = ENG.get(fD.id); if (!ED || !ED.X) continue;
-    const gws = ED.X.s.map((s, g) => ({ g, name: s[1], lat: +s[2], lon: +s[3] })).filter((p) => isFinite(p.lat) && p.lat && inBox(fO, p, 0.05)).sort((a, b) => km(A, a) - km(A, b)).slice(0, 4);
+    ONLY = fD.id; await engineLoad(env, t00, [B]); const ED = ENG.get(fD.id); if (!ED || !ED.X) { why.push(fD.id + ' : moteur non chargé'); continue; }
+    const gws = ED.X.s.map((s, g) => ({ g, name: s[1], lat: +s[2], lon: +s[3] })).filter((p) => isFinite(p.lat) && p.lat && inBox(fO, p, 0.05)).sort((a, b) => km(A, a) - km(A, b)).slice(0, 4); why.push('gares:' + (gws.map((g) => g.name).join('|') || 'aucune dans la zone de ' + fO.id));
     for (const gw of gws) {
-      ONLY = fO.id; await engineLoad(env, t00, [A, gw]); const near = (await nearStops(env, gw, 5000, 1))[0]; if (!near) continue;
+      ONLY = fO.id; await engineLoad(env, t00, [A, gw]); const near = (await nearStops(env, gw, 5000, 1))[0]; if (!near) { why.push(gw.name + ' : aucun arrêt ' + fO.id + ' à 5 km'); continue; }
       const via = { name: near.s[1], lat: +near.s[2], lon: +near.s[3] };
-      const a = await sub(`${A.lat},${A.lon}`, `${via.lat},${via.lon}`, t00, fO.id); if (!a) continue;
+      const a = await sub(`${A.lat},${A.lon}`, `${via.lat},${via.lon}`, t00, fO.id); if (!a) { why.push('pas de trajet jusqu’à ' + via.name); continue; }
       const tA = +new Date(a.endTime), w = km(via, gw) > 0.05 ? walkLeg(via, gw, tA) : null, tB = (w ? +new Date(w.endTime) : tA) + 10 * 60e3; // 10 min de marge à la gare de passage
-      const b = await sub(`${gw.lat},${gw.lon}`, `${B.lat},${B.lon}`, tB, fD.id); if (!b) continue;
+      const b = await sub(`${gw.lat},${gw.lon}`, `${B.lat},${B.lon}`, tB, fD.id); if (!b) { why.push('pas de trajet ' + gw.name + ' → arrivée'); continue; }
       const legs = [...a.legs, ...(w ? [w] : []), ...b.legs.filter((l, i) => !(i === 0 && l.mode === 'WALK' && l.distance < 60))];
       const st = legs[0].startTime, en = legs.at(-1).endTime;
       const it = { duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: legs.filter((l) => l.mode !== 'WALK').length - 1, legs, chain: [fO.id, fD.id] };
