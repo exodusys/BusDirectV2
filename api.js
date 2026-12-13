@@ -277,7 +277,10 @@ async function geoShape(env, I, rtype, pts) {
     const pack = await shEngine(env, cc, Math.floor(a[1] * 2) + '_' + Math.floor(a[0] * 2)); // région de l'arrêt de départ du tronçon
     let enc = pack && shLookup(pack, h, a);
     if (!enc) { /* retour identique à l'aller : seul l'aller est stocké (dans la région de l'autre arrêt), lu à l'envers */ const hr = fnv(k + b[0].toFixed(5) + ',' + b[1].toFixed(5) + ';' + a[0].toFixed(5) + ',' + a[1].toFixed(5)), pb = await shEngine(env, cc, Math.floor(b[1] * 2) + '_' + Math.floor(b[0] * 2)), er = pb && shLookup(pb, hr, b); if (er) enc = er.slice().reverse(); }
-    if (enc) { out.push(...trimSeg(enc, a, b)); any = true; mem.shHit = (mem.shHit || 0) + 1; } else { out.push(a, b); mem.shMiss = (mem.shMiss || 0) + 1; } // tracé posé sur la route (sinon ligne droite entre arrêts)
+    if (enc) { const sg = trimSeg(enc, a, b), dm0 = (p, q) => Math.hypot((p[0] - q[0]) * Math.cos(q[1] * Math.PI / 180), p[1] - q[1]) * 111320;
+      /* tracé calculé sur la carte d'un seul pays : il s'arrête à la frontière → on rejoint l'arrêt (sinon la ligne s'arrête « n'importe où ») */
+      if (sg.length && dm0(sg[0], a) > 200) sg.unshift(a); if (sg.length && dm0(sg[sg.length - 1], b) > 200) sg.push(b);
+      out.push(...sg); any = true; mem.shHit = (mem.shHit || 0) + 1; } else { out.push(a, b); mem.shMiss = (mem.shMiss || 0) + 1; } // tracé posé sur la route (sinon ligne droite entre arrêts)
   }
   if (!any) return null;
   // retire les allers-retours (arrêt accroché à une petite rue voisine : « bras » en T vers une impasse)
