@@ -548,7 +548,7 @@ async function plan(env, q) {
   }
   const fid = (v) => { const m = /^([^|@,]+)\|/.exec(String(v || '')); return m ? m[1] : null; }, otherFeed = (v) => { const id = fid(v); return id && !String(first.debug?.eng || '').split(',').includes(id); };
   // réseaux combinés seulement si l'arrêt de départ ou d'arrivée appartient à une source qui n'est pas celle du moteur chargé (sinon : calcul normal, rien de plus)
-  if (!its.length && !ONLY && first.debug && (!first.debug.dests || !first.debug.origins) && (otherFeed(q.get('toPlace')) || otherFeed(q.get('fromPlace')))) { first.debug.chain = 'essai'; try { const ch = await planChain(env, q, first, t00); if (ch) return json(ch); } catch (e) { first.debug.chainErr = String(e && e.message || e); } finally { ONLY = null; } }
+  if (!its.length && !ONLY && first.debug && (!first.debug.dests || !first.debug.origins) && (otherFeed(q.get('toPlace')) || otherFeed(q.get('fromPlace')) || (first.from && first.to && isFinite(first.from.lat) && isFinite(first.to.lat) && km(first.from, first.to) > 50))) { /* ou trajet de plus de 50 km sans arrêt trouvé (autre pays) */ first.debug.chain = 'essai'; try { const ch = await planChain(env, q, first, t00); if (ch) return json(ch); } catch (e) { first.debug.chainErr = String(e && e.message || e); } finally { ONLY = null; } }
   if (!its.length) return planOld(env, q, first);
   const tz = (await infos(env))[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t00);
   its.sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
