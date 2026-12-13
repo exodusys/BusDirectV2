@@ -562,7 +562,7 @@ async function planChain(env, q, first, t00) {
   const why = first.debug.chainWhy = [], at = (v) => { const m = /@?(-?\d+\.\d+),\s*(-?\d+\.\d+)\s*$/.exec(String(v || '')); return m ? { lat: +m[1], lon: +m[2] } : null; };
   const A = first.from && isFinite(first.from.lat) ? first.from : at(q.get('fromPlace')), B = first.to && isFinite(first.to.lat) ? first.to : at(q.get('toPlace'));
   if (!A || !B) { why.push('position inconnue ' + (A ? '' : 'départ ') + (B ? '' : 'arrivée')); return null; }
-  const all = await infos(env), y = (x) => localYmd(x.tz, t00), live = all.filter((x) => !supersededToday(all, x));
+  const all = await infos(env), y = (x) => localYmd(x.tz, t00), live = all.filter((x) => !all.some((o) => o !== x && feedFam(o) === feedFam(x) && o.rt && x.rt && Math.min(...Object.keys(o.rt).map(Number)) <= y(x) && Math.min(...Object.keys(o.rt).map(Number)) > Math.min(...Object.keys(x.rt).map(Number))));
   const idOf = (v) => { const m = /^([^|@,]+)\|/.exec(String(v || '')); return m ? m[1] : null; }, oId = idOf(q.get('fromPlace')), dId = idOf(q.get('toPlace'));
   // source de l'arrêt choisi d'abord (ex. arrêt Eurostar), puis les sources dont la zone contient le point
   // la plus petite zone d'abord (réseau local avant les réseaux européens) ; la source de l'arrêt d'arrivée n'est jamais prise pour le départ
@@ -1001,7 +1001,7 @@ function engineNear(D, p, radiusM) {
 // même horaire, autre année (ex. ch-otd-gtfs-2026 / -2027) : seulement ces sources se remplacent, pas deux réseaux différents du même pays (Eurostar / FlixBus)
 const feedFam = (x) => (x.country || '') + ':' + String(x.id || '').replace(/[-_]?20\d\d(?!\d)/g, '');
 function oneFeedPerDay(list, ymdOf) { if (typeof window === 'undefined') return list;
-  const by = new Map(); for (const x of list) { const k = feedFam(x); (by.get(k) || by.set(k, []).get(k)).push(x); }
+  const by = new Map(); for (const x of list) { const k = x.country || ''; (by.get(k) || by.set(k, []).get(k)).push(x); }
   const out = []; for (const L of by.values()) { if (L.length < 2) { out.push(...L); continue; }
     const first = (x) => Math.min(...Object.keys(x.rt || {}).map(Number)), y = ymdOf(L[0]);
     // le plus récent qui a déjà commencé ce jour-là (ex. 13.12 : 2027 remplace 2026, même si 2026 a encore quelques courses jusqu'au 18.12)
@@ -1009,7 +1009,7 @@ function oneFeedPerDay(list, ymdOf) { if (typeof window === 'undefined') return 
   return out; }
 function supersededToday(all, x) { if (typeof window === 'undefined') return false; /* téléphone : un seul moteur par pays, celui retenu pour la date réelle d'aujourd'hui (évite de charger 2026 et 2027 ensemble après minuit) */
   const fst = (o) => Math.min(...Object.keys(o.rt || {}).map(Number)), today = localYmd(x.tz, Date.now());
-  return all.some((o) => o !== x && o.id !== x.id && feedFam(o) === feedFam(x) && o.rt && fst(o) <= today && fst(o) > fst(x)); }
+  return all.some((o) => o !== x && o.id !== x.id && (o.country || '') === (x.country || '') && o.rt && fst(o) <= today && fst(o) > fst(x)); }
 async function engineLoad(env, t, pts) { // seulement les sources (pays/régions) qui couvrent les points donnés
   const P = (pts || []).filter((p) => p && isFinite(p.lat) && isFinite(p.lon));
   if (P.length) { const Z = zonesFor(P), PH = typeof window !== 'undefined'; for (const x of await infos(env)) { const s = (!PH && ZSET.get(x.id)) || new Set(); for (const z of Z) s.add(z); if (s.size > 40) { s.clear(); for (const z of Z) s.add(z); } ZSET.set(x.id, s); } } // téléphone : régions du trajet en cours seulement (avant : celles de toutes les recherches précédentes s'ajoutaient)
