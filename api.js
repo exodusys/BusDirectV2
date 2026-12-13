@@ -317,6 +317,26 @@ async function legShapeEp(env, q) {
   const g = await legShape(env, I, tr, r, B, i0, i1);
   return json(g ? { points: encPoly(g), precision: 6 } : {});
 }
+// Correspondance : si la course continue vers un arrêt plus proche du prochain départ et que la correspondance reste possible,
+// on descend à cet arrêt (moins de marche). Ex. bus jusqu'à « ancienne poste » au lieu de « Les Pièces » + 6 min à pied.
+async function nearerAlight(env, it) {
+  const L = it.legs; if (!L || L.length < 2) return it; let changed = false;
+  for (let k = 0; k < L.length; k++) { const a = L[k]; if (!a || a.mode === 'WALK' || !a.tripId) continue;
+    let n = k + 1; while (n < L.length && L[n].mode === 'WALK') n++; const N = L[n]; if (!N || !N.from) continue;
+    const [fid, tiS, ymdS] = String(a.tripId).split('|'), I = (await infos(env)).find((x) => x.id === fid); if (!I || !ymdS) continue;
+    const T0 = await trip(env, I, +tiS).catch(() => null); if (!T0) continue; const { tr, B } = T0, st = tr[4], base = dayBase(I.tz, +ymdS);
+    const P = (j) => ({ lat: B.s[st[j][0]][2], lon: B.s[st[j][0]][3] }), near = (p, from) => { let bi = -1, bd = Infinity; for (let j = from; j < st.length; j++) { const d = km(P(j), p); if (d < bd) { bd = d; bi = j; } } return bi; };
+    const i0 = near(a.from, 0), i1 = near(a.to, i0 + 1); if (i0 < 0 || i1 <= i0) continue;
+    const dep = +new Date(N.startTime), cur = km(a.to, N.from); let best = -1, bd = cur - 0.05; // au moins 50 m de marche en moins
+    for (let j = i1 + 1; j < st.length; j++) { const d = km(P(j), N.from), arr = base + st[j][1] * 1000 + (+new Date(a.endTime) - (base + st[i1][1] * 1000)); // même retard que l'arrêt prévu
+      if (d < bd && arr + walkSec(d * 1000) * 1000 + 60e3 <= dep) { bd = d; best = j; } }
+    if (best < 0) continue;
+    const nl = await transitLeg(env, I, +tiS, +ymdS, i0, best).catch(() => null); if (!nl) continue;
+    const mid = L.slice(k + 1, n).filter((l) => l.mode === 'WALK'), w = bd > 0.03 ? walkLeg({ ...nl.to }, { ...N.from }, +new Date(nl.endTime)) : null;
+    L.splice(k, n - k, nl, ...(w ? [w] : [])); changed = true; void mid; }
+  if (changed) { const st0 = L[0].startTime, en = L.at(-1).endTime; it.duration = Math.round((new Date(en) - new Date(st0)) / 1000); }
+  return it;
+}
 async function transitLeg(env, I, ti, ymd, i0, i1) {
   const T0 = await trip(env, I, ti); if (!T0) return null; const { tr, B } = T0, st = tr[4], base = dayBase(I.tz, ymd);
   const live = applyRt(rtFor(await realtime(env, I.country), tr, st, base, B), st, base, B);
@@ -559,6 +579,7 @@ async function plan(env, q) {
   // trajet « dominé » retiré : un autre part plus tard et arrive aussi tôt (ex. 14:04→17:23 quand 14:34→17:23 existe)
   { const S = (x) => +new Date(x.startTime), E = (x) => +new Date(x.endTime);
     its = its.filter((x) => !its.some((y) => y !== x && S(y) >= S(x) && E(y) <= E(x) && (S(y) > S(x) || E(y) < E(x)))); }
+  try { for (const x of its.slice(0, 8)) await nearerAlight(env, x); } catch {}
   if (!its.length) return planOld(env, q, first);
   const tz = (await infos(env))[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t00);
   its.sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
