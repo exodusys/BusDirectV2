@@ -174,6 +174,25 @@ async function osmColors(cc) {
   console.log(`${cc} : ${rows.length} couleurs de lignes (OpenStreetMap)`);
   return rows.length;
 }
+// Couleurs des lignes de TOUTE l'Europe (bus, tram, métro, train…) : via l'API Overpass (aucune carte OSM téléchargée),
+// seules les relations « route » avec une couleur sont gardées → geo/EU/colors.json (un seul petit fichier, lu par tous les téléphones)
+async function europeColors(B, prog) {
+  const seen = new Map(), dec = (v) => v.replace(/%([0-9a-f]+)%/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))), all = Object.keys(GEOFABRIK); let k = 0;
+  for (const cc of all) { k++; prog(Math.round(k / all.length * 95), `couleurs Europe : ${cc} (${k}/${all.length})`);
+    // Overpass API : seulement les étiquettes des lignes ayant une couleur (quelques Ko–Mo par pays), aucune carte téléchargée
+    const q = `[out:json][timeout:600];area["ISO3166-1"="${cc === 'UK' ? 'GB' : cc}"][admin_level=2]->.a;rel(area.a)[type=route][route~"^(bus|trolleybus|tram|subway|train|light_rail|monorail|ferry|funicular|aerialway)$"][~"^colou?r$"~"."];out tags;`;
+    for (let essai = 0; essai < 3; essai++) { try {
+      const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'BusDirect-indexer' }, body: 'data=' + encodeURIComponent(q) });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      for (const el of (await r.json()).elements || []) { const t = el.tags || {}, col = t.colour || t.color; if (!t.ref || !col) continue;
+        const row = [t.ref, t.network || '', t.operator || '', t.route, col, t['colour:text'] || t.text_colour || '', cc]; seen.set(row.slice(0, 4).join('|') + '|' + col + '|' + cc, row); }
+      break; } catch (e) { console.error(`couleurs Europe ${cc} (essai ${essai + 1}) : ${e.message}`); await new Promise((r) => setTimeout(r, 30000 * (essai + 1))); } }
+    await new Promise((r) => setTimeout(r, 5000)); } // politesse envers le serveur Overpass
+  const rows = [...seen.values()], z = await gzipA(JSON.stringify(rows));
+  await B.put('geo/EU/colors.json', z, { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
+  console.log(`Europe : ${rows.length} couleurs de lignes (OpenStreetMap), ${(z.length / 1e6).toFixed(2)} Mo`);
+  return { rows: rows.length, bytes: z.length };
+}
 function centroid(geo) {
   if (!geo) return null;
   if (geo.type === 'Point') return geo.coordinates;
@@ -326,7 +345,7 @@ export async function main(B) {
   await env.CFG.put('geo_last', String(Date.now())).catch(() => {});
   await env.CFG.put('geo_job', '{}');
   const fromFeeds = (await getConfig(env)).map((f) => String(f.country || '').toUpperCase());
-  const wanted = [...new Set(cfg.countries ? cfg.countries : fromFeeds)].filter((c) => GEOFABRIK[c]);
+  const wanted = [...new Set([...(cfg.countries ? cfg.countries : fromFeeds), ...(cfg.europeColors ? ['EU'] : [])])].filter((c) => GEOFABRIK[c] || c === 'EU'); /* EU : couleurs des lignes de toute l'Europe */
   const list = (job.only ? job.only.filter((c) => wanted.includes(c)) : wanted);
   const idxObj = await B.get('geo/index.json'), index = idxObj ? await idxObj.json() : { countries: {} };
   const st = { running: true, startedAt: new Date().toISOString(), countries: list, done: [], errors: {} };
@@ -351,6 +370,9 @@ export async function main(B) {
     st.cpct = 0; st.cstep = 'démarrage';
     await status(`${cc} : préparation (${st.done.length + 1}/${list.length})`, cc);
     TYPES = new Set((cfg.types && cfg.types[cc]) || GEO_DEFAULT);
+    if (cc === 'EU') { try { const n = await europeColors(B, (p, w) => PROG(p, w)); index.countries.EU = { at: new Date().toISOString(), colors: n.rows, sizes: { colors: n.bytes }, types: ['colors'] };
+        await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } }); st.done.push(cc); st.cpct = 100; }
+      catch (e) { console.error('EU couleurs : ' + e.message); st.errors[cc] = 'couleurs Europe : ' + e.message; } continue; }
     try {
       if (cc === 'CH' || cc === 'LI') { if (TYPES.has('addr')) await swisstopo(cc, cc === 'CH' ? SWISSTOPO_CSV : SWISSTOPO_LI); await osm(cc, false); }
       else await osm(cc, true);
