@@ -218,6 +218,21 @@ const H = {
     }
 
     // Espace utilisé dans R2 (total, par type, par source)
+    // Supprimer tout de suite les anciens fichiers moteur (étalement + orphelins) de toutes les sources
+    if (p === '/storage/clean' && req.method === 'POST') {
+      if (!(await authed(req, env))) return json({ error: 'non autorisé' }, 401);
+      const B = env.BUCKET, H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Object.values(v)), F = (h) => String(h).split('@')[0].replace(/~.*$/, '');
+      let n = 0, bytes = 0;
+      for (const f of (await getConfig(env)).filter((x) => x.kind === 'static')) {
+        const mo = await B.get(`idx/${f.id}/meta.json`).catch(() => null); if (!mo) continue; const m = await mo.json().catch(() => null); if (!m) continue;
+        const cur = new Set([...Object.values(m.rt || {}).flatMap(H), ...(m.rtBase ? [m.rtBase] : [])].map(F)), del = [];
+        let cursor; do { const l = await B.list({ prefix: `idx/${f.id}/o/`, cursor, limit: 1000 }); for (const o of l.objects) { const h = F(o.key.slice(`idx/${f.id}/o/`.length).replace(/\.json$/, '')); if (!cur.has(h)) { del.push(o.key); bytes += o.size; } } cursor = l.truncated ? l.cursor : null; } while (cursor);
+        if (m.rtPrev && Object.keys(m.rtPrev).length || (m.rtPacks && Object.keys(m.rtPacks).some((k) => !cur.has(k)))) { m.rtPrev = {}; if (m.rtPacks) for (const k of Object.keys(m.rtPacks)) if (!cur.has(k)) delete m.rtPacks[k];
+          await B.put(`idx/${f.id}/meta.json`, JSON.stringify(m), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } }); } // meta d'abord (plus aucun téléphone ne vise les anciens)…
+        for (let i = 0; i < del.length; i += 1000) await B.delete(del.slice(i, i + 1000)); n += del.length; } // …puis suppression
+      try { await B.delete('cfg/storage_cache'); } catch {}
+      return json({ ok: true, deleted: n, bytes });
+    }
     if (p === '/storage') {
       // Résultat mis en cache 15 min (lister des dizaines de milliers de tuiles dépasse les limites gratuites)
       let c = null;
@@ -323,7 +338,7 @@ const H = {
         if (b.rtBlock != null) { const x = +b.rtBlock; if (!(x >= 1 && x <= 402)) return json({ error: 'fréquence du moteur invalide' }, 400); cur.rtBlock = Math.round(x); }
         if (b.rtDays != null) { const x = +b.rtDays; if (!(x === 0 || (x >= 1 && x <= 400))) return json({ error: 'nombre de jours invalide' }, 400); cur.rtDays = Math.round(x); }
         let rtSet = 0; // intervalle général des GTFS-RT : appliqué à toutes les sources temps réel installées
-        if (b.rtGapAll != null) { const g = Math.round(+b.rtGapAll); if (!(g >= 10 && g <= 3600)) return json({ error: 'rafraîchissement entre 10 et 3600 secondes' }, 400); cur.rtGapAll = g;
+        if (b.rtGapAll != null) { const g = Math.round(+b.rtGapAll); if (!(g >= 10 && g <= 86400)) return json({ error: 'rafraîchissement entre 10 s et 24 h' }, 400); cur.rtGapAll = g;
           const cfg = await getConfig(env); for (const f of cfg) if (f.kind === 'rt') { f.rtGap = g; rtSet++; } await env.CFG.put('feeds', JSON.stringify(cfg)); }
         await env.CFG.put('settings', JSON.stringify(cur));
         // moteur rapide modifié : toutes les sources sont refaites tout de suite (sans attendre la prochaine vérification)
@@ -558,7 +573,7 @@ const H = {
       const id = decodeURIComponent(p.slice(7)), patch = await req.json(), cfg = await getConfig(env), f = cfg.find((x) => x.id === id);
       if (!f) return json({ error: 'introuvable' }, 404);
       for (const k of ['name', 'url', 'headers', 'license', 'attribution', 'country', 'network', 'city', 'modes', 'needsKey', 'authInfo', 'authType', 'authName', 'authPrefix']) if (k in patch) f[k] = patch[k];
-      if ('rtGap' in patch) { const g = Math.round(+patch.rtGap); if (!(g >= 10 && g <= 3600)) return json({ error: 'rafraîchissement entre 10 et 3600 secondes' }, 400); f.rtGap = g; }
+      if ('rtGap' in patch) { const g = Math.round(+patch.rtGap); if (!(g >= 10 && g <= 86400)) return json({ error: 'rafraîchissement entre 10 s et 24 h' }, 400); f.rtGap = g; }
       await env.CFG.put('feeds', JSON.stringify(cfg));
       return json({ ok: true, feed: f });
     }
