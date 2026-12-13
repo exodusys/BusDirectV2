@@ -137,7 +137,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
    let ttl=TTL, w0=0; try{ ttl=Math.max(TTL,+localStorage.getItem('bd_ttl')||0); w0=+localStorage.getItem('bd_win0')||0;
      if(!w0||Date.now()-w0>=ttl){ w0=Date.now(); localStorage.setItem('bd_win0',String(w0)) } }catch{}
    if(old&&(isB||at>=w0)) return old;
-   try{ const r=await F(u,o); if(r.ok&&c){ const b=await r.clone().blob(); if(/meta\.json/.test(u)) b.text().then(t=>{ const d=+JSON.parse(t).rtb; if(d>0) localStorage.setItem('bd_ttl',String(Math.max(2,d)*864e5)) }).catch(()=>{}); c.put(k,new Response(b,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); if(isB) prune(c) } if(!r.ok&&old) return old; return r }
+   try{ const r=await F(u,o); if(r.ok&&c){ const b=await r.clone().blob(); if(/meta\.json/.test(u)) b.text().then(t=>{ const d=+JSON.parse(t).rtb; if(d>0) localStorage.setItem('bd_ttl',String(Math.max(2,d)*864e5)) }).catch(()=>{}); c.put(k,new Response(b,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); if(isB) prune(c) } else if(r.status===404&&c&&!isB){ /* fichier absent (ex. pays non préparé : geo/FR/manifest.json) : l'absence est aussi gardée pour la période */ c.put(k,new Response('',{status:404,headers:{'X-BD-At':String(Date.now())}})).catch(()=>{}) } if(!r.ok&&old) return old; return r }
    catch(e){ if(old) return old; throw e } }
  let prT=0; async function prune(c){ if(Date.now()-prT<60e3) return; prT=Date.now(); try{ const ks=(await c.keys()).filter(q=>RB.test(q.url)); if(ks.length<=40) return; /* au plus 40 fichiers adresses (les plus anciens supprimés) */
    const L=await Promise.all(ks.map(async q=>[q,+((await c.match(q))?.headers.get('X-BD-At')||0)])); L.sort((a,b)=>a[1]-b[1]); for(const [q] of L.slice(0,L.length-40)) await c.delete(q) }catch{} }
@@ -197,7 +197,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-13-reg290'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-13-reg291'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
