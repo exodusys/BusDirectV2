@@ -546,7 +546,9 @@ async function plan(env, q) {
     if (fresh.length) { const ft = fresh.at(-1).legs.find((l) => l.mode !== 'WALK'); t = +new Date(ft.scheduledStartTime || ft.startTime) + 60e3; }
     else { const dg = j.debug || {}; t = dg.nextDep && dg.nextDep > t ? dg.nextDep - 60e3 : !dg.skip ? t + 3600e3 : t + 2 * 3600e3; } // créneau vide : on repart du prochain départ réel (sans sauter les départs des 2 h suivantes) // créneau vide : on repart du prochain départ réel // rien dans ce créneau : +2 h, ou +6 h si aucune course n'arrive à destination dans les 6 h (nuit)
   }
-  if (!its.length && !ONLY && first.debug && (!first.debug.dests || !first.debug.origins)) { first.debug.chain = 'essai'; try { const ch = await planChain(env, q, first, t00); if (ch) return json(ch); } catch (e) { first.debug.chainErr = String(e && e.message || e); } finally { ONLY = null; } }
+  const fid = (v) => { const m = /^([^|@,]+)\|/.exec(String(v || '')); return m ? m[1] : null; }, otherFeed = (v) => { const id = fid(v); return id && !String(first.debug?.eng || '').split(',').includes(id); };
+  // réseaux combinés seulement si l'arrêt de départ ou d'arrivée appartient à une source qui n'est pas celle du moteur chargé (sinon : calcul normal, rien de plus)
+  if (!its.length && !ONLY && first.debug && (!first.debug.dests || !first.debug.origins) && (otherFeed(q.get('toPlace')) || otherFeed(q.get('fromPlace')))) { first.debug.chain = 'essai'; try { const ch = await planChain(env, q, first, t00); if (ch) return json(ch); } catch (e) { first.debug.chainErr = String(e && e.message || e); } finally { ONLY = null; } }
   if (!its.length) return planOld(env, q, first);
   const tz = (await infos(env))[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t00);
   its.sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
@@ -581,7 +583,7 @@ async function planChain(env, q, first, t00) {
     if (!gws) { ONLY = fN.id; await engineLoad(env, t, [cur]); const E = ENG.get(fN.id); if (!E || !E.X) { why.push(fN.id + ' : moteur non chargé'); return null; }
       gws = E.X.s.map((s) => ({ name: s[1], lat: +s[2], lon: +s[3] })).filter((p) => isFinite(p.lat) && p.lat && inBox(fP, p, 0.05)).sort((x, y) => km(cur, x) + km(x, B) - km(cur, y) - km(y, B)).slice(0, 3); // gares sur le chemin de l'arrivée (moins de détour)
       gwCache.set(fP.id + '>' + fN.id + '@' + cur.lat.toFixed(2) + ',' + cur.lon.toFixed(2), gws); }
-    for (const gw of gws) { if (Date.now() - T0 > 90e3) return null;
+    for (const gw of gws) { if (Date.now() - T0 > 45e3) return null;
       ONLY = fP.id; await engineLoad(env, t, [cur, gw]); const near = (await nearStops(env, gw, 5000, 1))[0]; if (!near) continue;
       const via = { name: near.s[1], lat: +near.s[2], lon: +near.s[3] }, a = km(cur, via) < 0.05 ? null : await sub(`${cur.lat},${cur.lon}`, `${via.lat},${via.lon}`, t, fP.id);
       if (km(cur, via) >= 0.05 && !a) continue;
@@ -601,7 +603,7 @@ async function planChain(env, q, first, t00) {
     if (path.length > 1 && goal.has(last.id)) { seqs.push(path); continue; } if (path.length >= 6) continue;
     for (const n of live) if (!path.includes(n) && touch(last, n) && !(FO.includes(n) && path.length > 0 && !goal.has(n))) Q.push([...path, n]); }
   why.push('chaînes:' + seqs.length);
-  for (const seq of seqs) { if (Date.now() - T0 > 90e3) { why.push('temps dépassé'); break; }
+  for (const seq of seqs) { if (Date.now() - T0 > 45e3) { why.push('temps dépassé'); break; }
     const it = await tryChain(seq); if (it) return { ...first, itineraries: [it], debug: { ...first.debug, chain: it.chain.join(' → ') } }; }
   return null;
 }
@@ -1013,7 +1015,11 @@ function supersededToday(all, x) { if (typeof window === 'undefined') return fal
 async function engineLoad(env, t, pts) { // seulement les sources (pays/régions) qui couvrent les points donnés
   const P = (pts || []).filter((p) => p && isFinite(p.lat) && isFinite(p.lon));
   if (P.length) { const Z = zonesFor(P), PH = typeof window !== 'undefined'; for (const x of await infos(env)) { const s = (!PH && ZSET.get(x.id)) || new Set(); for (const z of Z) s.add(z); if (s.size > 40) { s.clear(); for (const z of Z) s.add(z); } ZSET.set(x.id, s); } } // téléphone : régions du trajet en cours seulement (avant : celles de toutes les recherches précédentes s'ajoutaient)
-  const ALLI = await infos(env); await Promise.all(oneFeedPerDay(ALLI.filter((x) => (!ONLY || x.id === ONLY) && x.rt && x.rt[localYmd(x.tz, t)] && !supersededToday(ALLI, x) && (!P.length || P.some((p) => inBox(x, p, 0.05)))), (x) => localYmd(x.tz, t)).map((x) => rtData(env, x, localYmd(x.tz, t)).catch((e) => { ENGERR = x.id + ' : ' + (e && e.message || e); return null; }))); }
+  const ALLI = await infos(env); let L = ONLY ? ALLI.filter((x) => x.id === ONLY && x.rt && x.rt[localYmd(x.tz, t)]) // réseaux combinés : la source demandée, même si un autre réseau du même pays existe
+    : oneFeedPerDay(ALLI.filter((x) => x.rt && x.rt[localYmd(x.tz, t)] && !supersededToday(ALLI, x) && (!P.length || P.some((p) => inBox(x, p, 0.05)))), (x) => localYmd(x.tz, t));
+  // téléphone (un seul moteur en mémoire) : la source la plus locale qui couvre le point de départ (ex. Suisse plutôt que France ou FlixBus pour Genève)
+  if (typeof window !== 'undefined' && L.length > 1 && P.length) { const ar = (x) => (x.bbox ? (x.bbox[2] - x.bbox[0]) * (x.bbox[3] - x.bbox[1]) : 1e9), c0 = L.filter((x) => inBox(x, P[0], 0.05)); L = [(c0.length ? c0 : L).sort((a, b) => ar(a) - ar(b))[0]]; }
+  await Promise.all(L.map((x) => rtData(env, x, localYmd(x.tz, t)).catch((e) => { ENGERR = x.id + ' : ' + (e && e.message || e); return null; }))); }
 // Départs d'un arrêt calculés depuis le moteur (lignes qui passent à l'arrêt + courses qui roulent ce jour-là)
 async function engineDeps(env, ref, t0, t1, withLast) {
   if (ref.s && isFinite(+ref.s[2])) zoneAdd(ref.I, +ref.s[2], +ref.s[3]); // région de l'arrêt (moteur découpé)
