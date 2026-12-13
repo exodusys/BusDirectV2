@@ -191,7 +191,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-13-reg281'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-13-reg282'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -800,7 +800,7 @@ async function nextDepartures(dest,from,onMore){
         if(!(lt.to?.stopId===origDest.id||nmD(lt.to?.name)===nmD(origDest.name))) return it;
         const k=L.lastIndexOf(lt), legs=L.slice(0,k+1); return {...it,legs,endTime:lt.endTime,duration:it.duration!=null&&it.startTime?Math.round((Date.parse(lt.endTime)-Date.parse(it.startTime))/1000):it.duration} }) }
     if(from&&from.name) l=l.map(it=>{ const w=it.legs?.[0]; if(w&&w.mode==='WALK'&&/^start$/i.test(w.from?.name||'')) return {...it,legs:[{...w,from:{...w.from,name:from.name}},...it.legs.slice(1)]}; return it });
-    return l };
+    return l.map(addXferWalks) };
   // 5 calculs en même temps : l'heure demandée et +30, +60, +90, +120 min (trajets 1 à 5)
   let par=null; if(onMore&&!window.__nearOff){ const t0=+(planTime||new Date()); par=[45].map(m=>plan(dest,new Date(t0+m*60e3),null,from,true,true).catch(()=>null)); par.run=(window.__parRun=(window.__parRun||0)+1) }
   const d=await plan(dest,planTime,null,from,true);    
@@ -2530,6 +2530,15 @@ function walkLegEnds(it,idx){ const l=it.legs[idx], pvL=it.legs[idx-1], nxL=it.l
   const ppF=pvL&&pvL.mode!=='WALK'?(walkPinPoint(pvL.to,pvL,l.from,'end')):null, ppT=nxL&&nxL.mode!=='WALK'?(walkPinPoint(nxL.from,nxL,l.to,'start')):null;
   return {fromP:ppF?{...l.from,lat:ppF.lat,lon:ppF.lon}:l.from, toP:ppT?{...l.to,lat:ppT.lat,lon:ppT.lon}:l.to, pinF:!!ppF, pinT:!!ppT} }
 function pinEnds(co,fromP,toP,pinF,pinT){ if(!co||co.length<2||(!pinF&&!pinT))return co; const c=co.slice(); if(pinF)c[0]=[fromP.lon,fromP.lat]; if(pinT)c[c.length-1]=[toP.lon,toP.lat]; return c }
+/* correspondance sans étape à pied (même gare, autre voie) : on ajoute la marche entre les deux quais, affichée partout (liste, barre, carte) */
+function addXferWalks(it){ const L=it&&it.legs; if(!L||L.length<2) return it; const out=[];
+  for(let i=0;i<L.length;i++){ const a=L[i], b=L[i+1]; out.push(a); if(!b||a.mode==='WALK'||b.mode==='WALK') continue;
+    const A=a.to, B=b.from; if(A?.lat==null||B?.lat==null) continue;
+    const m=Math.hypot((A.lon-B.lon)*Math.cos(B.lat*Math.PI/180),A.lat-B.lat)*111320, tA=String(A.track||A.platformCode||''), tB=String(B.track||B.platformCode||'');
+    if(m<15&&tA===tB) continue;
+    const d=Math.max(60,Math.round(Math.max(m,40)*1.3/1.2)), t0=Date.parse(a.endTime);
+    out.push({mode:'WALK',xfer:1,from:{...A},to:{...B},startTime:a.endTime,endTime:new Date(Math.min(t0+d*1000,Date.parse(b.startTime)||Infinity)).toISOString(),duration:d,distance:Math.round(Math.max(m,40)*1.3)}); }
+  return out.length===L.length?it:{...it,legs:out} }
 function legCoords(l){
   if(l._coords) return l._coords;
   const g=l.legGeometry; if(g&&g.points){for(const p of [g.precision,6,5,7].filter(Boolean)){const c=decodePoly(g.points,p);if(c.length&&Math.abs(c[0][1]-l.from.lat)<.05)return c}}
@@ -2700,14 +2709,6 @@ function drawItinerary(it){
     if(!walk&&co&&co[0]){ l._lineStart=co[0]; l._lineEnd=co[co.length-1] }
     feats.push({type:'Feature',properties:{idx,walk,dev:0,color},geometry:{type:'LineString',coordinates:co}});
   });
-  /* correspondance dans la même gare (pas d'étape à pied) : chemin à pied entre les deux quais */
-  it.legs.forEach((l,idx)=>{ const n=it.legs[idx+1]; if(!n||l.mode==='WALK'||n.mode==='WALK') return;
-    const a=l._lineEnd||(l.to?.lon!=null?[+l.to.lon,+l.to.lat]:null), b=n._lineStart||(n.from?.lon!=null?[+n.from.lon,+n.from.lat]:null); if(!a||!b) return;
-    const dm=Math.hypot((a[0]-b[0])*Math.cos(b[1]*Math.PI/180),a[1]-b[1])*111320; if(dm<15||dm>1500) return;
-    const wk='q'+a[0].toFixed(5)+','+a[1].toFixed(5)+'>'+b[0].toFixed(5)+','+b[1].toFixed(5); let co=[a,b];
-    if(legWalkGeo.has(wk)){ const g=legWalkGeo.get(wk); if(g) co=g }
-    else{ legWalkGeo.set(wk,null); walkRouteOSM(a,{lon:b[0],lat:b[1]}).then(g=>{ if(g&&g.length>1){ legWalkGeo.set(wk,g); if(mapIt===it&&$('#mapView')?.classList.contains('open')) drawItinerary(it) } }).catch(()=>{}) }
-    feats.push({type:'Feature',properties:{idx,walk:1,dev:0,color:'#0a84ff',xfer:1},geometry:{type:'LineString',coordinates:co}}) });
   const src={type:'FeatureCollection',features:feats}; routeLinesLL=feats.map(f=>f.geometry.coordinates);
   if(mlMap.getSource('route')) mlMap.getSource('route').setData(src);
   else{
