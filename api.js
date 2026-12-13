@@ -545,7 +545,7 @@ async function plan(env, q) {
     // un créneau suivant n'est gardé que s'il touche le précédent (aucun départ sauté entre les deux)
     let got = [...(j.itineraries || [])];
     for (let w = 1; w < js.length; w++) { const lastS = Math.max(0, ...got.map((x) => +new Date(x.legs.find((l) => l.mode !== 'WALK')?.scheduledStartTime || x.startTime)));
-      if (!js[w] || js[w].error || lastS < t + w * ST - 60e3) break; got.push(...(js[w].itineraries || [])); }
+      if (!js[w] || js[w].error) break; got.push(...(js[w].itineraries || [])); } // créneaux suivants toujours gardés (avant : jetés s'ils ne touchaient pas le précédent → 14:34 manquant)
     const fresh = got.filter((x, i) => got.findIndex((y) => y.startTime === x.startTime && y.endTime === x.endTime) === i && !its.some((y) => y.startTime === x.startTime && y.endTime === x.endTime))
       .sort((x, y) => new Date(x.startTime) - new Date(y.startTime));
     its.push(...fresh);
@@ -556,6 +556,9 @@ async function plan(env, q) {
   const fid = (v) => { const m = /^([^|@,]+)\|/.exec(String(v || '')); return m ? m[1] : null; }, otherFeed = (v) => { const id = fid(v); return id && !String(first.debug?.eng || '').split(',').includes(id); };
   // réseaux combinés seulement si l'arrêt de départ ou d'arrivée appartient à une source qui n'est pas celle du moteur chargé (sinon : calcul normal, rien de plus)
   if (!its.length && !ONLY && !q.get('par') && !q.get('_sub') && first.debug && (!first.debug.dests || !first.debug.origins || !String(first.debug.dF || '').split(',').some((x) => x && String(first.debug.oF || '').split(',').includes(x))) && /* aussi : arrêts d'arrivée trouvés seulement dans une autre source que le départ (ex. Suisse → SNCF) */ (otherFeed(q.get('toPlace')) || otherFeed(q.get('fromPlace')) || (first.from && first.to && isFinite(first.from.lat) && isFinite(first.to.lat) && km(first.from, first.to) > 50))) { /* ou trajet de plus de 50 km sans arrêt trouvé (autre pays) */ first.debug.chain = 'essai'; let done; CHAINP = new Promise((r) => (done = r)); try { const ch = await planChain(env, q, first, t00); if (ch) return json(ch); } catch (e) { first.debug.chainErr = String(e && e.message || e); } finally { ONLY = null; CHAINP = null; done(); } }
+  // trajet « dominé » retiré : un autre part plus tard et arrive aussi tôt (ex. 14:04→17:23 quand 14:34→17:23 existe)
+  { const S = (x) => +new Date(x.startTime), E = (x) => +new Date(x.endTime);
+    its = its.filter((x) => !its.some((y) => y !== x && S(y) >= S(x) && E(y) <= E(x) && (S(y) > S(x) || E(y) < E(x)))); }
   if (!its.length) return planOld(env, q, first);
   const tz = (await infos(env))[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t00);
   its.sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
