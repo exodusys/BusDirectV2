@@ -131,7 +131,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
   RJ=/\/(geo\/EU\/colors\.json|geo\/index\.json|geo\/[^/?]+\/manifest\.json|idx\/[^/?]+\/meta\.json|pub\/feeds\.json)(\?|$)/, RB=/\/geo\/[A-Z]{2}\/o\/[0-9a-f]+\.bin(\?|$)/;
  const norm=u=>u.replace(/([?&])t=\d+&?/,'$1').replace(/([?&])cors=1&?/,'$1').replace(/[?&]$/,'');
  // La durée du Cache Storage téléphone est exactement celle du réglage Sources « Durée téléchargée par téléphone » (meta.rtb, en jours).
- const phoneCacheTtl=()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:DEFAULT_TTL }catch{ return DEFAULT_TTL } };
+ const phoneCacheTtl=()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:DEFAULT_TTL }catch{ return DEFAULT_TTL } }; window.bdPhoneTtl=phoneCacheTtl;
  async function get(u,o,k,isB){ let c=null; try{ c=self.caches&&await caches.open(CN) }catch{}
    const old=c&&await c.match(k).catch(()=>null), at=old&&+old.headers.get('X-BD-At')||0, ttl=phoneCacheTtl();
    // Tous les éléments persistants, y compris les fichiers immuables .bin, suivent la même durée réglée dans Sources.
@@ -216,11 +216,10 @@ const R2_IMMUTABLE=k=>/\/o\/[0-9a-f]{8,}\.(json|bin)$/.test(k);
 let r2CacheP=null; const r2Cache=()=>r2CacheP||(r2CacheP=(self.caches?caches.open('bd-r2-v1'):Promise.resolve(null)).catch(()=>null));
 async function r2fetch(k){
   if(R2_IMMUTABLE(k)){ const c=await r2Cache(); if(c){ const hit=await c.match(k).catch(()=>null);
-    const ttl=(()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:2*864e5 }catch{ return 2*864e5 } })();
+    const ttl=phoneCacheTtl();
     const at=hit&&+(hit.headers.get('X-BD-At')||0);
     if(hit&&at&&Date.now()-at<ttl) return hit;
     if(hit) await c.delete(k).catch(()=>{});
-    (window.__prof||(window.__prof={n:0,ms:0})).net=((window.__prof.net)||0)+1;
     const r=await r2fetchNet(k); if(!r||!r.ok) return r;
     // le navigateur décompresse les fichiers reçus : on les recompresse (gzip) avant de les garder → cache 3 à 6 fois plus petit.
     // L'app reconnaît les fichiers compressés et les décompresse à la lecture.
@@ -752,18 +751,18 @@ function localApi(){
     // Fichiers d'horaires gardés EN MÉMOIRE (déjà lus) : plus de relecture du cache du téléphone ni de décompression à chaque calcul
     const MEM=new Map(), MEMSZ=new Map(), MEMMAX=60e6; let memTot=0; const memPut=(k,v)=>{ MEM.set(k,v); v.then(x=>{ const n=x?x.buf.byteLength:0; MEMSZ.set(k,n); memTot+=n; while(memTot>MEMMAX&&MEM.size>1){ const o=MEM.keys().next().value; memTot-=MEMSZ.get(o)||0; MEMSZ.delete(o); MEM.delete(o) } }).catch(()=>{}) }; // 60 Mo max
     const wrap=(buf,meta)=>({ json:async()=>JSON.parse(new TextDecoder().decode(buf)), text:async()=>new TextDecoder().decode(buf), arrayBuffer:async()=>buf.slice(0), httpEtag:meta.etag, customMetadata:{ at:meta.at } });
-    const get=async(k)=>{ const P=window.__prof||(window.__prof={n:0,ms:0}); P.n++;
-      if(R2_IMMUTABLE(k)){ let m=MEM.get(k); if(m){ MEM.delete(k); MEM.set(k,m); P.mem=(P.mem||0)+1; const v=await m; return v?wrap(v.buf,v.meta):null }
-        const p=(async()=>{ const t=performance.now(); const r=await r2fetch(k); P.ms+=performance.now()-t; if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
+    const get=async(k)=>{
+      if(R2_IMMUTABLE(k)){ let m=MEM.get(k); if(m){ MEM.delete(k); MEM.set(k,m); const v=await m; return v?wrap(v.buf,v.meta):null }
+        const p=(async()=>{ const r=await r2fetch(k); if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
           let buf=await r.arrayBuffer(), u=new Uint8Array(buf); if(u[0]===0x1f&&u[1]===0x8b) buf=await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); /* décompressé une seule fois */
           return { buf, meta:{ etag:r.headers.get('ETag'), at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } })();
         memPut(k,p); try{ const v=await p; return v?wrap(v.buf,v.meta):null }catch(e){ MEM.delete(k); throw e } }
-      const t=performance.now(); const r=await r2fetch(k); P.ms+=performance.now()-t; if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
+      const r=await r2fetch(k); if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
       return { json:()=>r.json(), text:()=>r.text(), arrayBuffer:()=>r.arrayBuffer(), body:r.body, httpEtag:r.headers.get('ETag'),
         customMetadata:{ at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } };
     /* lecture partielle (HTTP Range) d'un morceau du fichier unique de 6 mois ; gardée dans le téléphone (contenu fixe : nom = empreinte) */
     const range=async(k,off,len)=>{ const ck='https://bd-range.local/'+k+'?'+off+'-'+len; let c=null; try{ c=await r2Cache() }catch{}
-      if(c){ const hit=await c.match(ck).catch(()=>null), ttl=(()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:2*864e5 }catch{ return 2*864e5 } })(), at=hit&&+(hit.headers.get('X-BD-At')||0);
+      if(c){ const hit=await c.match(ck).catch(()=>null), ttl=(window.bdPhoneTtl?window.bdPhoneTtl():2*864e5), at=hit&&+(hit.headers.get('X-BD-At')||0);
         if(hit&&at&&Date.now()-at<ttl) return new Uint8Array(await hit.arrayBuffer());
         if(hit) await c.delete(ck).catch(()=>{}); }
       window.bdCrumb&&bdCrumb('lecture partielle '+k.split('/').pop()+' ('+Math.round(len/1024)+' Ko)');
@@ -825,7 +824,7 @@ window.fetch=async(u,o={})=>{
   return f0(u,o);
 };
 async function nextDepartures(dest,from,onMore){
-  const origDest=dest; if(!window.__nearOff){ window.__prof={n:0,ms:0,net:0}; window.__pt0=performance.now(); window.__pt1=0 }
+  const origDest=dest; if(!window.__nearOff){ }
   dest=await nearestStop(dest);
   const addFW=(origDest.type!=='STOP'&&dest!==origDest&&dest.type==='STOP'&&nearOn());
   const fwP=addFW?finalWalkFor(origDest,dest):null;
@@ -856,7 +855,6 @@ async function nextDepartures(dest,from,onMore){
     window.__nearOff=true; try{ return await nextDepartures(origDest,from,onMore) } finally{ window.__nearOff=false } }
   all=nearestBoard(all);
   const out=await fin(cleanList(all)); out._cur=curs;
-  if(!window.__pt1&&out.length){ window.__pt1=performance.now(); showProf(true) }
   { const pk=(selFrom?.uid||'me')+'>'+selDest?.uid; walkOnlyFor(d,origDest,from).then(w=>{ if(pk!==(selFrom?.uid||'me')+'>'+selDest?.uid) return; const had=!!walkIt; walkIt=w; if((w||had)&&listOpen()) renderJourneyList() }).catch(()=>{}) }    
   return out;
 }
@@ -870,7 +868,6 @@ function nearestBoard(its){
   return (its||[]).filter(it=>{ const k=key(it); if(!k) return true; return bName(first(it).from?.name)===best.get(k).s });
 }
 // Mesure temporaire de la vitesse (ligne grise sous la liste)
-function showProf(){} // mesure de vitesse retirée
 let walkIt=null;
 async function walkOnlyFor(d,dest,from){
   const isW=x=>x&&x.legs&&x.legs.length&&x.legs.every(l=>l.mode==='WALK');
@@ -1164,12 +1161,11 @@ async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdC
     /* pas de liste gardée en mémoire : chaque ouverture d'un parcours repart d'une recherche neuve (5 parcours) */
     const reqDest=selDest, reqFrom=selFrom;
     const data=await nextDepartures(selDest,selFrom,more=>{ if(gen!==jGen||selDest!==reqDest||selFrom!==reqFrom) return;
-      prefetchColors(more); lastJourneys=nearestBoard(mergeRefresh(lastJourneys,more)); renderJourneyList(); try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
+      lastJourneys=nearestBoard(mergeRefresh(lastJourneys,more)); renderJourneyList(); try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
     try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:data}))}catch{}
     if(gen!==jGen) return;    
     if(selDest!==reqDest||selFrom!==reqFrom){ if(first&&!lastJourneys.length) box.innerHTML=''; return }    
     lastPlanPos=usedPos;
-    if(first&&loadedFor!==pairKey) await colorsBeforeRender(data); else prefetchColors(data);
     if(first||!listCur) listCur=data._cur||null;    
     lastJourneys=nearestBoard(mergeRefresh(lastJourneys,data)); loadedFor=pairKey; // liste gardée + nouvelle : même ligne et direction → seulement l'arrêt le plus proche
     if(!data.length){ const nd=window.__noData;
@@ -1407,7 +1403,6 @@ async function loadPastJourneys(){
     const add=pastReserve.slice(-5); pastReserve=pastReserve.slice(0,-5);
     await new Promise(r=>setTimeout(r,Math.max(0,150-(Date.now()-t0))));
     if(add.length){
-      await colorsBeforeRender(add);
       const anchor=document.querySelector('#journeys > .jr'), top0=anchor?anchor.getBoundingClientRect().top:0;
       pastFloor=+new Date(firstTransit(add[0]).startTime)-60000;
       lastJourneys=add.concat(lastJourneys); shown+=add.length;
@@ -1478,7 +1473,7 @@ async function loadMoreJourneys(){
       .sort((a,b)=>new Date((firstTransit(a)||a.legs?.[0]||a).startTime)-new Date((firstTransit(b)||b.legs?.[0]||b).startTime));
     if(add.length&&selDest.type!=='STOP'&&dest!==selDest&&dest.type==='STOP'&&nearOn()){ const fw=await finalWalkFor(selDest,dest); add.splice(0,add.length,...withFinalWalk(add,selDest,dest,fw)) }
     await new Promise(r=>setTimeout(r,Math.max(0,150-(Date.now()-t0b))));
-    if(add.length){ await colorsBeforeRender(add); lastJourneys=lastJourneys.concat(add); shown+=5; appending=true; renderJourneyList(); appending=false; animNew() }
+    if(add.length){ lastJourneys=lastJourneys.concat(add); shown+=5; appending=true; renderJourneyList(); appending=false; animNew() }
     else if(sen) sen.remove();
   }catch{} finally{ moreBusy=false; $('#more')?.classList.remove('busy') }
 }
@@ -1497,11 +1492,8 @@ function osmSave(){try{localStorage.setItem('bd_osmc',JSON.stringify(OSMC))}catc
 function osmWant(){}
 const norm2=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');
  
-function prefetchColors(list){} // couleurs : fichiers GTFS uniquement (plus de recherche OpenStreetMap)
  
-/* Couleurs des lignes : demandées dès l'arrivée des parcours ; l'affichage attend (au plus 1,2 s) les requêtes déjà en cours. */
-async function colorsBeforeRender(){}
-/* Cache des données : tout ce qui est gardé pendant une durée (couleurs des lignes, trajets à pied, quais, trottoirs, positions de quais…).
+/* Cache données
    Les destinations, parcours suivis et réglages ne sont jamais touchés. */
 const CACHE_KEY_RE=/^bd_(osmc|osm_stops_v\d+|stop_tracks_v\d+|walk_v\d+|planv|cantonCache)$/;
 function cacheKeys(){ const out=[]; try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(CACHE_KEY_RE.test(k)) out.push(k) } }catch{} return out }
@@ -1575,7 +1567,7 @@ function resetCalls(){ if(!confirm('Remettre à zéro le compteur des appels ré
   try{ ['bd_calls','bd_calls_m','bd_calls_w'].forEach(k=>{ const v=JSON.parse(localStorage.getItem(k)||'null'); if(v){ v.w={}; v.r={}; localStorage.setItem(k,JSON.stringify(v)) } }) }catch{}
   updateCacheInfo() }
 function clearDataCache(){
-  if(!confirm('Vider le cache ? Les fichiers d'horaires, adresses et temps réel seront effacés. Après le vide, seuls les fichiers nécessaires aux parcours enregistrés (destinations + suivis) et à ta position sont retéléchargés — rien d'autre. Les trajets à pied sont recalculés. Tes destinations, parcours suivis et réglages sont conservés.'))return;
+  if(!confirm("Vider le cache ? Les fichiers d'horaires, adresses et temps réel seront effacés. Après le vide, seuls les fichiers nécessaires aux parcours enregistrés (destinations + suivis) et à ta position sont retéléchargés — rien d'autre. Les trajets à pied sont recalculés. Tes destinations, parcours suivis et réglages sont conservés."))return;
   cacheKeys().forEach(k=>{ try{localStorage.removeItem(k)}catch{} });
   // fichiers téléchargés de Cloudflare : seulement les caches de BusDirect (le site exodusys.github.io héberge aussi d'autres apps)
   try{ if(self.caches) caches.keys().then(ns=>Promise.all(ns.filter(n=>/^bd[-_]/i.test(n)).map(n=>caches.delete(n)))).then(()=>{ r2CacheP=null; updateCacheInfo();
@@ -1590,7 +1582,7 @@ function clearDataCache(){
   try{ for(const k of Object.keys(tripCache)) delete tripCache[k] }catch{}
   try{ for(const k of Object.keys(OSM_STOP_CACHE)) delete OSM_STOP_CACHE[k] }catch{}
   try{ for(const k of Object.keys(stopTrackMem)) delete stopTrackMem[k] }catch{}
-  try{ for(const k of Object.keys(walkPersist)) delete walkPersist[k] }catch{}
+  
   try{ osmWalkCache.clear(); osmAreas.length=0; walkPrefetched.clear(); osmCardTried.clear(); knownStopPlatforms.clear(); legWalkGeo.clear() }catch{}
   try{ planVersion=null }catch{}
   try{ refreshColorsUI() }catch{}
@@ -2659,7 +2651,7 @@ async function openMap(it,walkLeg){ window.bdCrumb&&bdCrumb('ouverture de la car
   boardStop=boardOf(mapIt); prefetchWalkAreas([mapIt],true);
   updateMapAlert(mapIt);
   $('#mapSteps')?.classList.remove('ready'); document.querySelector('#mapView .map-ctrl')?.classList.remove('ready');
-  try{ osmWalkCache.clear(); legWalkGeo.clear(); walkPrefetched.clear(); for(const k of Object.keys(walkPersist)) delete walkPersist[k]; localStorage.removeItem(WALK_LS) }catch{}   // marches recalculées à chaque affichage de la carte
+  try{ osmWalkCache.clear(); legWalkGeo.clear(); walkPrefetched.clear() }catch{}   // marches recalculées à chaque affichage de la carte
   $('#mapView').classList.add('open');
   renderWalkCardInstant(mapIt);
   const ft=firstTransit(mapIt);
@@ -3711,18 +3703,13 @@ function osmWalkGraph(els,me,stop,strict){ window.bdCrumb&&bdCrumb('graphe piét
   { const cr=kmDist(me,[stop.lon,stop.lat]); if(len>(cr<0.5?cr*3+0.15:cr*2+0.06)) return null }
   return res;
 }
-const WALK_LS='bd_walk_v4', walkPersist=(()=>{try{return JSON.parse(localStorage.getItem(WALK_LS)||'{}')}catch{return {}}})();
 const walkKey=(me,stop)=>me[0].toFixed(4)+','+me[1].toFixed(4)+'>'+stop.lon.toFixed(5)+','+stop.lat.toFixed(5)+'|f5';
-function walkPersistGet(k){ return null }   // les marches ne sont plus gardées en mémoire longue durée
-function walkPersistSet(k,g){ return; if(!g||g.length<2||g.length>400)return; walkPersist[k]={t:Date.now(),g:g.map(c=>[+c[0].toFixed(6),+c[1].toFixed(6)])};
-  try{ const ks=Object.keys(walkPersist); if(ks.length>120) ks.sort((a,b)=>walkPersist[a].t-walkPersist[b].t).slice(0,30).forEach(x=>delete walkPersist[x]); localStorage.setItem(WALK_LS,JSON.stringify(walkPersist)) }catch{} }
 function walkRouteQuick(me,stop){ // synchrone : cache de trajets, puis zones OSM déjà en mémoire
   try{ if(kmDist(me,[stop.lon,stop.lat])>2.5) return null;
     const k=walkKey(me,stop); if(osmWalkCache.get(k)) return osmWalkCache.get(k);
-    const pg=walkPersistGet(k); if(pg){ osmWalkCache.set(k,pg); return pg }
-    for(const strict of [true,false]){ const pad0=strict?0.002:0.003, need=[Math.min(me[1],stop.lat)-pad0,Math.min(me[0],stop.lon)-pad0,Math.max(me[1],stop.lat)+pad0,Math.max(me[0],stop.lon)+pad0];
+        for(const strict of [true,false]){ const pad0=strict?0.002:0.003, need=[Math.min(me[1],stop.lat)-pad0,Math.min(me[0],stop.lon)-pad0,Math.max(me[1],stop.lat)+pad0,Math.max(me[0],stop.lon)+pad0];
       const a=osmAreas.find(a=>a.data&&a.strict===strict&&a.b[0]<=need[0]&&a.b[1]<=need[1]&&a.b[2]>=need[2]&&a.b[3]>=need[3]); if(!a)continue;
-      const res=osmWalkGraph(a.data,me,stop,true)||(strict?null:osmWalkGraph(a.data,me,stop,false)); if(res){ osmWalkCache.set(k,res); walkPersistSet(k,res); return res } }
+      const res=osmWalkGraph(a.data,me,stop,true)||(strict?null:osmWalkGraph(a.data,me,stop,false)); if(res){ osmWalkCache.set(k,res); return res } }
     return null;
   }catch{ return null } }
 const walkPrefetched=new Set();
@@ -3763,8 +3750,7 @@ function walkRouteOSM(me,stop,free){ const k=walkKey(me,stop)+(free?'|x':''); if
 async function walkRouteOSM0(me,stop,free){ window.bdCrumb&&bdCrumb('calcul du chemin à pied');
   const crow=kmDist(me,[stop.lon,stop.lat]); if(crow>2.5||(!free&&crow<0.05)||crow<0.003) return null; /* free = correspondance en gare : aucune limite de distance ni de détour */ // moins de 50 m : ligne directe (évite les crochets inutiles)
   const k=walkKey(me,stop)+(free?'|x':''); if(osmWalkCache.has(k)) return osmWalkCache.get(k);
-  const pg=walkPersistGet(k); if(pg){ osmWalkCache.set(k,pg); return pg }
-  // 1) données légères (trottoirs / chemins piétons uniquement) ; 2) tout le réseau, seulement si le niveau 1 ne suffit pas
+    // 1) données légères (trottoirs / chemins piétons uniquement) ; 2) tout le réseau, seulement si le niveau 1 ne suffit pas
   let res=null;
   const els1=await osmWalkArea(me,stop,true);
   // plusieurs essais (trottoirs seuls, puis toutes les rues) : on garde le chemin le plus court, sans détour
@@ -3777,7 +3763,7 @@ async function walkRouteOSM0(me,stop,free){ window.bdCrumb&&bdCrumb('calcul du c
   const maxL=crow<0.5?crow*3+0.15:crow*1.6+0.04;
   if(cands.length&&(free||plen(cands[0][0])<=maxL)){ res=cands[0][0]; usedEls=cands[0][1] }
   if(res){ try{ walkFeatMem.set(walkKey(me,stop),walkFeatures(usedEls,res)) }catch{} if(walkFeatMem.size>200) walkFeatMem.delete(walkFeatMem.keys().next().value) }
-  osmWalkCache.set(k,res); if(res) walkPersistSet(k,res); return res;
+  osmWalkCache.set(k,res); return res;
 }
 async function walkRoute(me,stop){ // marche : vrai chemin (zones « Chemins à pied » d'Adresses & lieux), sinon ligne directe vers l'arrêt
   try{ const r=await walkRouteOSM(me,stop); if(r) return r }catch{}
