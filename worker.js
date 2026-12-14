@@ -111,18 +111,28 @@ const H = {
     // Fichiers d'index et copies GTFS-RT transmis tels quels (le calcul des trajets se fait dans le téléphone)
     if (p.startsWith('/r2/')) {
       const key = decodeURIComponent(p.slice(4));
-      if (!/^(idx\/[^/]+\/.+\.json|rt\/[^/]+\.pb|geo\/(index|[A-Z]{2}\/manifest|[A-Z]{2}\/colors|[A-Z]{2}\/o\/[0-9a-f]+)\.json|geo\/[A-Z]{2}\/o\/[0-9a-f]+\.bin)$/.test(key) || key.includes('..')) return json({ error: 'interdit' }, 403);
+      if (!/^(idx\/[^/]+\/.+\.json|rt\/[^/]+\.pb|pub\/feeds\.json|geo\/(index|[A-Z]{2}\/manifest|[A-Z]{2}\/colors|[A-Z]{2}\/o\/[0-9a-f]+)\.json|geo\/[A-Z]{2}\/o\/[0-9a-f]+\.bin)$/.test(key) || key.includes('..')) return json({ error: 'interdit' }, 403);
+      const versioned = /^(idx\/[^/]+\/(o\/|[a-z0-9]+\/(t|b|c|sh)\/)|geo\/[A-Z]{2}\/o\/)/.test(key);
+      const isRT = key.startsWith('rt/');
+      const maxAge = versioned ? 604800 : isRT ? 10 : 300;
+      // Cache de périphérie : une réponse cachee ne déclenche aucune lecture R2.
+      const edge = caches.default;
+      const edgeKey = new Request(new URL('/__bd_edge/' + encodeURIComponent(key), url.origin), { method: 'GET' });
+      const cached = await edge.match(edgeKey);
+      if (cached) return new Response(cached.body, { status: cached.status, headers: cached.headers });
+      const B = env.PUB || env.BUCKET;
       const inm = req.headers.get('If-None-Match');
-      const obj = await env.BUCKET.get(key, inm ? { onlyIf: { etagDoesNotMatch: inm.replace(/^W\//, '').replace(/"/g, '') } } : undefined);
+      const obj = await B.get(key, inm ? { onlyIf: { etagDoesNotMatch: inm.replace(/^W\//, '').replace(/"/g, '') } } : undefined);
       if (!obj) return json({ error: 'introuvable' }, 404);
-      if (!('body' in obj) || !obj.body) return new Response(null, { status: 304, headers: { ...CORS, ETag: obj.httpEtag } }); // inchangé (meta.json)
-      const versioned = /^(idx\/[^/]+\/(o\/|[a-z0-9]+\/(t|b|c|sh)\/)|geo\/[A-Z]{2}\/o\/)/.test(key); // contenu jamais modifié (nouveau dossier à chaque indexation)
-      const br = obj.httpMetadata?.contentEncoding === 'br'; // moteur en Brotli : envoyé tel quel, décompressé par le navigateur
-      return new Response(obj.body, { ...(br ? { encodeBody: 'manual' } : {}), headers: { ...CORS, ...(br ? { 'Content-Encoding': 'br' } : {}), 'Access-Control-Expose-Headers': 'X-At, ETag',
-        'Content-Type': key.endsWith('.pb') ? 'application/x-protobuf' : 'application/json', ETag: obj.httpEtag,
-        'Cache-Control': versioned ? 'public, max-age=604800, immutable' : key.startsWith('rt/') ? 'public, max-age=10' : 'public, max-age=60',
-        'X-At': obj.customMetadata?.at || '' } });
+      if (!('body' in obj) || !obj.body) return new Response(null, { status: 304, headers: { ...CORS, ETag: obj.httpEtag } });
+      const br = obj.httpMetadata?.contentEncoding === 'br';
+      const response = new Response(obj.body, { ...(br ? { encodeBody: 'manual' } : {}), headers: { ...CORS, ...(br ? { 'Content-Encoding': 'br' } : {}), 'Access-Control-Expose-Headers': 'X-At, ETag',
+        'Content-Type': key.endsWith('.pb') ? 'application/x-protobuf' : key.endsWith('.bin') ? 'application/octet-stream' : 'application/json', ETag: obj.httpEtag,
+        'Cache-Control': 'public, max-age=' + maxAge + (versioned ? ', immutable' : ''), 'X-At': obj.customMetadata?.at || '' } });
+      ctx.waitUntil(edge.put(edgeKey, response.clone()));
+      return response;
     }
+
     // Moteurs publiés (page Déploiement) : horaires (une source installée = un moteur) et adresses & lieux (un pays = un moteur)
     if (p === '/engines' && req.method === 'GET') {
       const out = [], feeds = (await getConfig(env)).filter((f) => f.kind === 'static');
@@ -191,30 +201,31 @@ const H = {
       });
     }
 
-    // GTFS-RT : proxy avec cache court (20 s)
+    // GTFS-RT : cache de lecture de l'index à 10 s. La fréquence de récupération
+    // des flux fournisseurs reste pilotée par « Intervalle pour toutes les sources temps réel ».
     if (p.startsWith('/rt/')) {
       const id = p.slice(4).replace(/\.pb$/, '');
-      // Copie R2 rafraîchie toutes les 30 s par le cron : le site d'origine n'est pas appelé
+      const edge = caches.default;
+      const edgeHit = await edge.match(req);
+      if (edgeHit) return edgeHit;
+      const cacheResponse = (response) => {
+        ctx.waitUntil(edge.put(req, response.clone()));
+        return response;
+      };
       const c = await rtCached(env, id);
-      if (c) return new Response(c.obj.body, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=15', 'X-BusDirect-Age': String(Math.round((Date.now() - c.at) / 1000)) } });
+      if (c) return cacheResponse(new Response(c.obj.body, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=10', 'X-BusDirect-Age': String(Math.round((Date.now() - c.at) / 1000)) } }));
       const cfgAll = await getConfig(env), f = cfgAll.find((x) => x.id === id && x.kind === 'rt');
       if (!f) return json({ error: 'introuvable' }, 404);
       if (await isPolled(env, cfgAll, id)) {
-        // Flux suivi par le cron : copie jusqu'à 30 min plutôt qu'un appel direct qui épuiserait le quota
+        // Source suivie par le cron : ne jamais contourner l'intervalle choisi dans Sources.
         const old = await rtCached(env, id, 30 * 60e3);
-        if (old) return new Response(old.obj.body, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=15', 'X-BusDirect-Age': String(Math.round((Date.now() - old.at) / 1000)) } });
+        if (old) return cacheResponse(new Response(old.obj.body, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=10', 'X-BusDirect-Age': String(Math.round((Date.now() - old.at) / 1000)) } }));
         return json({ error: 'flux pas encore copié par le cron (patiente une minute)' }, 503);
       }
-      // Secours (flux pas encore copié, ou au-delà de la limite de flux suivis) : appel direct avec cache court
-      const cache = caches.default;
-      let r = await cache.match(req);
-      if (!r) {
-        const [ru, rh] = withAuth(f);
-        const up = await fetch(ru, { headers: rh });
-        r = new Response(up.body, { status: up.status, headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=20', 'X-BusDirect-Age': 'direct' } });
-        ctx.waitUntil(cache.put(req, r.clone()));
-      }
-      return r;
+      // Secours pour les flux non suivis par le cron : cache Edge de 10 s.
+      const [ru, rh] = withAuth(f);
+      const up = await fetch(ru, { headers: rh });
+      return cacheResponse(new Response(up.body, { status: up.status, headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=10', 'X-BusDirect-Age': 'direct' } }));
     }
 
     // Espace utilisé dans R2 (total, par type, par source)

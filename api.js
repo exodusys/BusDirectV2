@@ -100,7 +100,7 @@ const on = (bits, si) => !!bits && !!(bits[si >> 3] & (1 << (si & 7)));
 const rtInflight = new Map();
 async function realtime(env, cc) {
   const key = cc || '', c = mem.rt.get(key), age = c ? Date.now() - c.at : Infinity;
-  if (age < (typeof window !== 'undefined' ? 90e3 : 30e3)) return c.data; // téléphone : flux temps réel relu toutes les 90 s (chaque lecture recrée toutes les courses en mémoire)
+  if (age < (10e3)) return c.data; // téléphone et Worker : index temps réel gardé 10 secondes ; l'intervalle réel des sources est réglé dans Sources
   let p = rtInflight.get(key);
   if (!p) { p = realtimeLoad(env, cc).finally(() => rtInflight.delete(key)); rtInflight.set(key, p); }
   if (c && age < 5 * 60e3) return c.data; // ancienne copie tout de suite, la nouvelle arrive pour la prochaine liste

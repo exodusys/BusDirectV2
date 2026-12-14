@@ -127,17 +127,17 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
    - listes (feeds.json, meta.json, geo/index.json, manifest.json) : relues au plus toutes les 6 h (copie gardée si pas de réseau) (copie gardée si pas de réseau)
    - fichiers adresses & lieux (geo/<pays>/o/<n°>.bin, nom = contenu) : gardés jusqu'à une nouvelle version
    - demandes simultanées du même fichier : une seule demande réseau */
-(()=>{ const F=window.fetch.bind(window), INF=new Map(), TTL=6*3600e3, CN='bd-small',
+(()=>{ const F=window.fetch.bind(window), INF=new Map(), DEFAULT_TTL=2*864e5, CN='bd-small',
   RJ=/\/(geo\/EU\/colors\.json|geo\/index\.json|geo\/[^/?]+\/manifest\.json|idx\/[^/?]+\/meta\.json|pub\/feeds\.json)(\?|$)/, RB=/\/geo\/[A-Z]{2}\/o\/[0-9a-f]+\.bin(\?|$)/;
  const norm=u=>u.replace(/([?&])t=\d+&?/,'$1').replace(/([?&])cors=1&?/,'$1').replace(/[?&]$/,'');
+ // La durée du Cache Storage téléphone est exactement celle du réglage Sources « Durée téléchargée par téléphone » (meta.rtb, en jours).
+ const phoneCacheTtl=()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:DEFAULT_TTL }catch{ return DEFAULT_TTL } };
  async function get(u,o,k,isB){ let c=null; try{ c=self.caches&&await caches.open(CN) }catch{}
-   const old=c&&await c.match(k).catch(()=>null), at=old&&+old.headers.get('X-BD-At')||0;
-   /* gardé pendant la « durée téléchargée par téléphone » (réglage Sources, lue dans meta.json : rtb jours), au moins 6 h */
-   /* une seule période pour tous ces fichiers : elle commence au premier fichier téléchargé et n'est pas prolongée par les suivants */
-   let ttl=TTL, w0=0; try{ ttl=Math.max(TTL,+localStorage.getItem('bd_ttl')||0); w0=+localStorage.getItem('bd_win0')||0;
-     if(!w0||Date.now()-w0>=ttl){ w0=Date.now(); localStorage.setItem('bd_win0',String(w0)) } }catch{}
-   if(old&&(isB||at>=w0)) return old;
-   try{ const r=await F(u,o); if(r.ok&&c){ const b=await r.clone().blob(); if(/meta\.json/.test(u)) b.text().then(t=>{ const d=+JSON.parse(t).rtb; if(d>0) localStorage.setItem('bd_ttl',String(Math.max(2,d)*864e5)) }).catch(()=>{}); c.put(k,new Response(b,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); if(isB) prune(c) } else if(r.status===404&&c&&!isB){ /* fichier absent (ex. pays non préparé : geo/FR/manifest.json) : l'absence est aussi gardée pour la période */ c.put(k,new Response('',{status:404,headers:{'X-BD-At':String(Date.now())}})).catch(()=>{}) } if(!r.ok&&old) return old; return r }
+   const old=c&&await c.match(k).catch(()=>null), at=old&&+old.headers.get('X-BD-At')||0, ttl=phoneCacheTtl();
+   // Tous les éléments persistants, y compris les fichiers immuables .bin, suivent la même durée réglée dans Sources.
+   const fresh=!!(old&&at&&Date.now()-at<ttl);
+   if(fresh) return old;
+   try{ const r=await F(u,o); if(r.ok&&c){ const b=await r.clone().blob(); if(/meta\.json/.test(u)) b.text().then(t=>{ const d=+JSON.parse(t).rtb; if(d>0) localStorage.setItem('bd_ttl',String(Math.max(2,d)*864e5)) }).catch(()=>{}); c.put(k,new Response(b,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); if(isB) prune(c) } else if(r.status===404&&c&&!isB){ /* l'absence est conservée pendant la durée configurée */ c.put(k,new Response('',{status:404,headers:{'X-BD-At':String(Date.now())}})).catch(()=>{}) } if(!r.ok&&old) return old; return r }
    catch(e){ if(old) return old; throw e } }
  let prT=0; async function prune(c){ if(Date.now()-prT<60e3) return; prT=Date.now(); try{ const ks=(await c.keys()).filter(q=>RB.test(q.url)); if(ks.length<=40) return; /* au plus 40 fichiers adresses (les plus anciens supprimés) */
    const L=await Promise.all(ks.map(async q=>[q,+((await c.match(q))?.headers.get('X-BD-At')||0)])); L.sort((a,b)=>a[1]-b[1]); for(const [q] of L.slice(0,L.length-40)) await c.delete(q) }catch{} }
@@ -197,7 +197,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
 // Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
 const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-13-reg293'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD='2026-12-14-cache3'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
 let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
@@ -213,10 +213,15 @@ let r2Active=0; const r2Wait=[];
 const r2Slot=()=>new Promise(r=>{ if(r2Active<24){ r2Active++; r() } else r2Wait.push(r) });
 const r2Free=()=>{ const n=r2Wait.shift(); if(n) n(); else r2Active-- };
 // Fichiers d'index « o/<empreinte> » : leur contenu ne change jamais → gardés dans le téléphone d'une session à l'autre
-const R2_IMMUTABLE=k=>/\/o\/[0-9a-f]{8,}\.json$/.test(k);
+const R2_IMMUTABLE=k=>/\/o\/[0-9a-f]{8,}\.(json|bin)$/.test(k);
 let r2CacheP=null; const r2Cache=()=>r2CacheP||(r2CacheP=(self.caches?caches.open('bd-r2-v1'):Promise.resolve(null)).catch(()=>null));
 async function r2fetch(k){
-  if(R2_IMMUTABLE(k)){ const c=await r2Cache(); if(c){ const hit=await c.match(k).catch(()=>null); if(hit) return hit; (window.__prof||(window.__prof={n:0,ms:0})).net=((window.__prof.net)||0)+1;
+  if(R2_IMMUTABLE(k)){ const c=await r2Cache(); if(c){ const hit=await c.match(k).catch(()=>null);
+    const ttl=(()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:2*864e5 }catch{ return 2*864e5 } })();
+    const at=hit&&+(hit.headers.get('X-BD-At')||0);
+    if(hit&&at&&Date.now()-at<ttl) return hit;
+    if(hit) await c.delete(k).catch(()=>{});
+    (window.__prof||(window.__prof={n:0,ms:0})).net=((window.__prof.net)||0)+1;
     const r=await r2fetchNet(k); if(!r||!r.ok) return r;
     // le navigateur décompresse les fichiers reçus : on les recompresse (gzip) avant de les garder → cache 3 à 6 fois plus petit.
     // L'app reconnaît les fichiers compressés et les décompresse à la lecture.
@@ -227,16 +232,17 @@ async function r2fetch(k){
   return r2fetchNet(k);
 }
 async function r2fetchNet(k){
-  if(!R2_PUBLIC) return f0(r2viaWorker(k));
+  // Toujours passer par le Worker : son cache de périphérie évite les lectures R2 répétées.
   let lastErr;
   for(let a=0;a<4;a++){
     await r2Slot();
-    try{ const mut=!R2_IMMUTABLE(k); /* fichiers qui changent (meta.json, listes) : jamais une copie gardée par Safari ou Cloudflare */
-      const r=await f0(r2url(k)+(mut?'&t='+Math.floor(Date.now()/60e3):''),mut?{mode:'cors',credentials:'omit',cache:'no-store'}:{mode:'cors',credentials:'omit'}); if(r.status===429||r.status>=500){ lastErr=new Error('HTTP '+r.status) } else return r }
-    catch(e){ lastErr=e } finally{ r2Free() }
+    try{
+      const r=await f0(r2viaWorker(k),{mode:'cors',credentials:'omit',cache:'default'});
+      if(r.status===429||r.status>=500) lastErr=new Error('HTTP '+r.status); else return r;
+    } catch(e){ lastErr=e } finally{ r2Free() }
     await new Promise(r=>setTimeout(r,400*(a+1)*(a+1)));
   }
-  throw new Error('compartiment public R2 injoignable ('+(lastErr&&lastErr.message)+') : règle CORS absente ou limite de débit de l’adresse r2.dev');
+  throw new Error('Worker/R2 injoignable ('+(lastErr&&lastErr.message)+')');
 }
 
 const PLAN_VERSIONS = ['v5','v4','v3','v2','v1'];
@@ -738,7 +744,9 @@ function localApi(){
         customMetadata:{ at:r.headers.get('X-At')||r.headers.get('x-amz-meta-at')||String(Date.parse(r.headers.get('Last-Modified')||'')||'') } } };
     /* lecture partielle (HTTP Range) d'un morceau du fichier unique de 6 mois ; gardée dans le téléphone (contenu fixe : nom = empreinte) */
     const range=async(k,off,len)=>{ const ck='https://bd-range.local/'+k+'?'+off+'-'+len; let c=null; try{ c=await r2Cache() }catch{}
-      if(c){ const hit=await c.match(ck).catch(()=>null); if(hit) return new Uint8Array(await hit.arrayBuffer()) }
+      if(c){ const hit=await c.match(ck).catch(()=>null), ttl=(()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:2*864e5 }catch{ return 2*864e5 } })(), at=hit&&+(hit.headers.get('X-BD-At')||0);
+        if(hit&&at&&Date.now()-at<ttl) return new Uint8Array(await hit.arrayBuffer());
+        if(hit) await c.delete(ck).catch(()=>{}); }
       window.bdCrumb&&bdCrumb('lecture partielle '+k.split('/').pop()+' ('+Math.round(len/1024)+' Ko)');
       const r=await f0(r2url(k),{mode:'cors',credentials:'omit',headers:{Range:'bytes='+off+'-'+(off+len-1)}}); if(!r.ok) throw new Error('R2 '+r.status);
       let u=new Uint8Array(await r.arrayBuffer()); if(r.status===200&&u.length>len) u=u.slice(off,off+len); /* serveur sans Range : on découpe */

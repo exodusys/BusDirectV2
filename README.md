@@ -49,3 +49,16 @@ Chaque requête de l'app ne lit que quelques petits fichiers dans R2, au lieu de
 - `c/<mois>.json` : calendrier des services, en bits.
 
 Les sources indexées dans un ancien format sont réindexées automatiquement au prochain passage de l'indexeur, sans nouveau téléchargement.
+
+
+## Cache R2 à trois niveaux (2026-12-14)
+
+1. **Téléphone (Cache Storage)** : les fichiers d'index immuables (`idx/.../o/<hash>.json`) et les blocs géographiques immuables (`geo/.../o/<hash>.bin`) sont conservés localement. Les listes et manifestes restent soumis à leur fenêtre de rafraîchissement locale (au moins 6 h, selon le réglage de conservation).
+2. **Cloudflare Edge Cache** : les lectures de données passent désormais par `/r2/` du Worker. Les fichiers versionnés sont cacheables 7 jours (`immutable`), les manifestes/listes 5 minutes et les copies GTFS-RT 10 secondes côté index ; la récupération auprès des fournisseurs suit le réglage global « Intervalle pour toutes les sources temps réel ». Le cache Edge évite les lectures R2 répétées entre utilisateurs d'un même point de présence.
+3. **R2** : source de vérité ; sollicitée en cas de cache Edge manquant/expiré ou de nouvelle version. L’index temps réel est gardé 10 secondes sur le téléphone et au niveau Edge. La fréquence d’interrogation de chaque fournisseur est définie par le réglage global des sources (de 10 secondes à 24 heures).
+
+Après déploiement, vérifier que les fichiers publics `idx/`, `geo/`, `rt/` et `pub/` sont bien présents dans le bucket lié au binding `PUB`. Le Worker doit être redéployé avec le `wrangler.toml` existant.
+
+
+## Durée du cache persistant sur le téléphone
+Le Cache Storage local (listes, manifestes, fichiers immuables et morceaux HTTP Range du fichier horaire unique) utilise maintenant exactement la durée du réglage Sources « Durée téléchargée par téléphone (morceau du fichier unique) ». La valeur est lue depuis `meta.rtb` (en jours) et mémorisée localement. À expiration, le téléphone recharge le fichier ; en cas d'échec réseau, l'ancienne copie reste disponible comme secours. La valeur minimale du réglage est de 2 jours.
