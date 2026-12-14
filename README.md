@@ -51,11 +51,11 @@ Chaque requête de l'app ne lit que quelques petits fichiers dans R2, au lieu de
 Les sources indexées dans un ancien format sont réindexées automatiquement au prochain passage de l'indexeur, sans nouveau téléchargement.
 
 
-## Cache R2 à trois niveaux (2026-12-14)
+## Cache R2 à deux niveaux (2026-12-14)
 
 1. **Téléphone (Cache Storage)** : les fichiers d'index immuables (`idx/.../o/<hash>.json`) et les blocs géographiques immuables (`geo/.../o/<hash>.bin`) sont conservés localement. Les listes et manifestes restent soumis à leur fenêtre de rafraîchissement locale (au moins 6 h, selon le réglage de conservation).
-2. **Cloudflare Edge Cache** : les lectures de données passent désormais par `/r2/` du Worker. Les fichiers versionnés sont cacheables 7 jours (`immutable`), les manifestes/listes 5 minutes et les copies GTFS-RT 10 secondes côté index ; la récupération auprès des fournisseurs suit le réglage global « Intervalle pour toutes les sources temps réel ». Le cache Edge évite les lectures R2 répétées entre utilisateurs d'un même point de présence.
-3. **R2** : source de vérité ; sollicitée en cas de cache Edge manquant/expiré ou de nouvelle version. L’index temps réel est gardé 10 secondes sur le téléphone et au niveau Edge. La fréquence d’interrogation de chaque fournisseur est définie par le réglage global des sources (de 10 secondes à 24 heures).
+2. **Compartiment public** : les lectures de données (`idx/`, `geo/`, `rt/`, `pub/`) se font directement sur le compartiment public (`PUBLIC_URL`, par exemple `https://pub-….r2.dev`), sans passer par le Worker — la limite de 100 000 requêtes par jour n'est donc pas consommée, et aucun repli sur `/r2/` n'est fait en cas d'échec. Le cache HTTP du téléphone est piloté par les en-têtes posés à l'indexation : fichiers versionnés un an (`immutable`), manifestes et listes 5 minutes, copies GTFS-RT 10 secondes ; l'index temps réel est aussi gardé 10 secondes en mémoire. La fréquence d'interrogation de chaque fournisseur suit le réglage global des sources (de 10 secondes à 24 heures).
+3. **R2** : source de vérité, sollicitée quand le téléphone n'a pas de copie valide. Conséquence du choix : contrairement à un passage par `/r2/` du Worker, il n'y a pas de cache Edge partagé entre utilisateurs d'un même point de présence, et l'adresse `r2.dev` limite le débit (d'où les nouvelles tentatives espacées côté app). La règle CORS du compartiment public doit autoriser l'origine de la page, sans quoi les lectures échouent avec une erreur visible.
 
 Après déploiement, vérifier que les fichiers publics `idx/`, `geo/`, `rt/` et `pub/` sont bien présents dans le bucket lié au binding `PUB`. Le Worker doit être redéployé avec le `wrangler.toml` existant.
 
