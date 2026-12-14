@@ -1507,9 +1507,11 @@ export async function usedIndex(env) {
 // et temps réel en arrière-plan → la première recherche n'attend presque plus le réseau
 // libère toute la mémoire du moteur (appelé quand la page se ferme ou se recharge : Safari libère ainsi l'ancienne page avant de charger la nouvelle)
 export function releaseMem() { try { XMEM.clear(); BASEMEM.clear(); PACKMEM.clear(); rtMem.clear(); ENG.clear(); ENGDAYS.clear(); mem.rt.clear(); } catch {} }
-export async function warmLight(env, lat, lon) { // préchargement à l'ouverture : seulement le moteur du jour et le temps réel (plus de fichiers d'arrêts/départs par zone)
+export async function warmLight(env, lat, lon, pts) { // préchargement à l'ouverture : seulement le moteur du jour pour les points des parcours enregistrés + position
   const I = await infos(env);
-  await engineLoad(env, Date.now(), isFinite(lat) && isFinite(lon) ? [{ lat, lon }] : null); // seulement le pays où tu es
+  const P = Array.isArray(pts) && pts.length ? pts.filter(p => p && isFinite(p.lat) && isFinite(p.lon))
+    : (isFinite(lat) && isFinite(lon) ? [{ lat: +lat, lon: +lon }] : null);
+  await engineLoad(env, Date.now(), P); // uniquement les sources qui couvrent ces points
   [...new Set(I.map((x) => x.country))].forEach((cc) => realtime(env, cc).catch(() => {}));
 }
 // Moteur rapide : retélécharge l'horaire du jour de chaque source (après « Vider le cache »)
@@ -1523,9 +1525,11 @@ export async function engineInfo(env) {
     const zw = ZSET.get(x.id), zk = typeof v === 'object' ? Object.keys(v).filter((z) => !zw || zw.has(z)) : null, h = typeof v === 'object' ? (zk.length ? v[zk[0]] : Object.values(v)[0]) : v;
     const days = Object.keys(x.rt).filter((k) => JSON.stringify(x.rt[k]) === JSON.stringify(v)).map(Number).sort(); return { id: x.id, name: x.name, y, h, fut, key: `idx/${x.id}/o/${h}.json`, d0: days[0], d1: days[days.length - 1], built: x.built, zones: zk ? zk.length : 0, zonesAll: zk ? Object.keys(v).length : 0 }; })(x)) }));
 }
-export async function warmEngine(env, reset, lat, lon) { // après « Vider » : seulement le moteur du pays où tu es
-  if (reset) { rtMem.clear(); mem.infos.clear(); ENG.clear(); }
-  await engineLoad(env, Date.now(), isFinite(lat) && isFinite(lon) ? [{ lat, lon }] : null);
+export async function warmEngine(env, reset, lat, lon, pts) { // après « Vider » : uniquement les fichiers liés aux parcours enregistrés + position
+  if (reset) { rtMem.clear(); mem.infos.clear(); ENG.clear(); ENGDAYS.clear(); PACKMEM.clear(); BASEMEM.clear(); XMEM.clear(); }
+  const P = Array.isArray(pts) && pts.length ? pts.filter(p => p && isFinite(p.lat) && isFinite(p.lon))
+    : (isFinite(lat) && isFinite(lon) ? [{ lat: +lat, lon: +lon }] : null);
+  await engineLoad(env, Date.now(), P); // rien d'autre : pas de téléchargement global
 }
 export async function warm(env) {
   const I = await infos(env);
