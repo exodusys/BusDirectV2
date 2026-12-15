@@ -1,79 +1,52 @@
-# BusDirect sur Cloudflare – installation automatique
+# BusDirect sans Worker — R2 + GitHub Actions
 
-Worker : https://busdirectv2.zdhmch4gnb-2ab.workers.dev
+Il n'y a **plus de Worker Cloudflare du tout** : ni pour l'app, ni en arrière-plan.
 
-## Mise en place
+- **App** (`index.html` + `api.js`) : lit les données directement sur le compartiment R2 public, calcule les trajets dans le téléphone.
+- **GitHub Actions** : indexation GTFS (chaque heure), adresses & lieux (chaque semaine), copie des flux temps réel + publication des listes + ménage (toutes les 5 minutes, minimum GitHub).
+- **Page Sources** (`sources.html` + `admin.js`) : parle directement à R2 avec des requêtes signées (clés saisies dans les réglages, gardées sur l'appareil) et déclenche les workflows GitHub avec un jeton GitHub.
+- **R2** : compartiment privé `busdirect-gtfs` (configuration `cfg/`, GTFS `gtfs/`) et compartiment public `busdirect-public` (`idx/`, `geo/`, `rt/`, `pub/`, lus par l'app).
 
-1. Remplace dans ton dépôt GitHub les fichiers `worker.js`, `refresh.js`, `api.js`, `auth.js`, `gtfs.js`, `rt.js`, `wrangler.toml`, ainsi que les dossiers `indexer/` et `.github/workflows/`, puis fais un commit. Cloudflare redéploie tout seul.
-2. Mets `index.html` et `sources.html` sur ton hébergement (GitHub Pages, par exemple).
-3. Ouvre `sources.html`, charge un catalogue, coche des sources et clique sur « Mettre à jour sur Cloudflare ».
+## Migration depuis la version avec Worker
 
-Rien d'autre à configurer :
-- La configuration est rangée dans le bucket R2 `busdirect-gtfs` : aucun espace KV à créer.
-- Le jeton d'administration est créé par `sources.html` et enregistré par le Worker à la première synchronisation. Pour le changer : supprime l'objet `cfg/admin_token` dans R2, ou définis un secret `ADMIN_TOKEN`.
-- L'URL du Worker est déjà inscrite dans `index.html` et `sources.html`.
+1. Remplace les fichiers du dépôt par ceux de ce zip, **supprime `worker.js` et `wrangler.toml` du dépôt**, puis commit. Vérifie que les deux workflows existent dans `.github/workflows/` : `busdirect-index.yml` et `busdirect-rt.yml` (depuis un iPhone, les dossiers commençant par un point ne partent pas : crée-les à la main sur GitHub, *Add file → Create new file*, en collant le contenu de `workflow-busdirect-index.yml` et du nouveau workflow temps réel).
+2. **Secrets GitHub** (Settings → Secrets and variables → Actions) : `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (déjà là si l'indexation tournait). La clé R2 doit avoir *Object Read & Write* sur **les deux** compartiments. Variable du dépôt : `R2_PUBLIC_BUCKET` = `busdirect-public`.
+3. **Règle CORS des deux compartiments R2** (Cloudflare → R2 → compartiment → Settings → CORS policy) : autoriser l'origine de la page Sources (et de l'app pour le public), méthodes `GET, PUT, DELETE, HEAD`, en-têtes `Authorization, Content-Type, x-amz-*`, en-têtes exposés `ETag, Content-Length`. Sans cela, la page Sources ne peut pas écrire dans R2 depuis le navigateur.
+4. Ouvre `sources.html`, onglet Catalogues → Réglages : saisis le compte R2, la clé et le secret R2 (les mêmes que les secrets GitHub), le dépôt GitHub et un jeton GitHub *fine-grained* avec la permission **Actions : Read and write** sur ce dépôt. Enregistre.
+5. Lance une fois **Actions → BusDirect – temps réel → Run workflow** et **BusDirect – indexation GTFS → Run workflow** pour vérifier, puis supprime le Worker dans Cloudflare (Workers & Pages → busdirectv2 → Settings → Delete). Rien ne l'appelle plus.
+
+## Temps réel : cadence
+
+Le workflow temps réel tourne **toutes les 5 minutes** (minimum GitHub, avec des retards possibles aux heures chargées). Les réglages d'intervalle inférieurs à 5 minutes sont donc ramenés à ~5 minutes en pratique. Si le dépôt est **public** (minutes Actions illimitées), crée la variable du dépôt `RT_LOOP_SECONDS` = `270` : chaque exécution boucle alors des relevés toutes les 30 secondes pendant 4 min 30, ce qui rétablit un temps réel à 30 secondes presque en continu. Sur un dépôt privé, ne mets pas cette variable (minutes facturées).
+
+Les clés API des fournisseurs (temps réel ou GTFS) restent dans la configuration privée `cfg/feeds` de R2, lue par GitHub Actions ; elles ne sont jamais publiées (`pub/feeds.json` et `pub/start.json` les excluent). Le test d'une clé depuis la page Sources peut échouer à cause du CORS du fournisseur : la clé est alors enregistrée quand même et vérifiée au prochain relevé GitHub, qui signale l'erreur dans l'onglet Installées.
+
+## Lectures groupées, tout en direct sur R2
+
+Le compartiment public ne sert qu'un objet par demande : le regroupement se fait par des **fichiers préfabriqués** :
+
+1. **Démarrage groupé** — relu toutes les 5 minutes par le téléphone (il annonce les nouveautés), `pub/start.json` réunit listes des sources, recherche d'arrêts, `meta.json` de chaque source, index des pays, manifestes adresses & lieux et couleurs Europe. **1 demande** à l'ouverture au lieu d'une dizaine. Republié par GitHub Actions (et par la page Sources après un changement) seulement quand quelque chose a changé ; absent, l'app lit chaque fichier directement.
+2. **Moteur combiné par période** — l'indexeur écrit un fichier par période (base + courses communes + calendrier + période), annoncé dans `meta.rtPacks[].one`. **1 demande** au lieu de 4 lectures par plages, gardée dans le cache du téléphone. Le fichier unique reste en secours. Contrepartie : base/communes/calendrier dupliqués dans chaque période sur R2. Les index publiés avant ce fichier sont rattrapés automatiquement par GitHub Actions (`indexer/combine.mjs`, à chaque publication) : pas de réindexation à lancer.
+3. **Temps réel groupé** — `rt/all.pb` réunit toutes les copies GTFS-RT, réécrit quand un flux change. **1 demande par cycle** au lieu d'une par flux ; les copies individuelles restent en secours.
+4. **Adresses & lieux** — manifestes dans le fichier de démarrage ; moteurs géographiques immuables directs, gardés dans le téléphone.
+
+Résultat typique : **1 démarrage + 1 moteur + 1 temps réel par cycle**, tout en direct sur R2, **0 demande Worker** (le compteur de Paramètres → Données ne montre plus que R2).
+
+## Cache téléphone
+
+Fichiers immuables (`idx/.../o/<hash>.json`, moteur combiné compris, `geo/.../o/<hash>.bin`) gardés dans le Cache Storage ; fichier de démarrage, listes et manifestes soumis à la fenêtre de rafraîchissement locale (réglage Sources « Durée téléchargée par téléphone », minimum 2 jours, lue depuis `meta.rtb`). À expiration, relecture directe sur R2 ; en cas d'échec réseau, l'ancienne copie reste disponible.
+
+## Consommation (facultatif)
+
+L'onglet Consommation de la page Sources lit `pub/usage.json`, publié par le workflow temps réel si l'identifiant de compte Cloudflare et un jeton *Account Analytics : Read* sont enregistrés dans cet onglet (ou en secrets GitHub `CF_ACCOUNT_ID` + `CF_ANALYTICS_TOKEN`). Sans Worker, seules les opérations R2 comptent.
 
 ## Limites
 
 - Une correspondance au maximum, y compris entre deux fichiers GTFS différents.
 - Marche à pied estimée à vol d'oiseau +30 %.
 - La détection du véhicule (« Où suis-je ? ») ne renvoie rien.
-- Les gros flux nationaux demandent le forfait Workers Paid : décommente `[limits]` dans `wrangler.toml`.
+- Certains catalogues/probes de la page Sources sont lus directement depuis le navigateur : un fournisseur qui refuse le CORS peut y échouer (l'installation par adresse et l'indexation GitHub, elles, ne sont pas concernées).
 
 ## Licence CC BY 4.0
 
-Elle impose d'afficher la source et la licence. Chaque trajet porte le champ `source`, et `/feeds` renvoie `attribution`.
-
-## Important depuis un iPhone
-
-iOS n'envoie pas les dossiers dont le nom commence par un point, comme `.github`. Une copie du workflow est donc fournie sous le nom `workflow-busdirect-index.yml`. Sur GitHub, ouvre **Add file → Create new file**, nomme le fichier `.github/workflows/busdirect-index.yml` et colle son contenu.
-
-## Indexation par GitHub Actions (forfait Workers gratuit)
-
-Le forfait gratuit de Cloudflare ne laisse pas assez de calcul au Worker pour indexer les GTFS. C'est donc GitHub Actions qui télécharge et indexe les sources, puis range le résultat dans R2. Le Worker se contente de répondre à l'app.
-
-1. **Clé d'accès R2** : dans Cloudflare, ouvre **R2 → Manage API tokens → Create API token**, avec la permission *Object Read & Write* sur le bucket `busdirect-gtfs`. Note l'*Access Key ID*, le *Secret Access Key* et ton *Account ID* (affiché sur la page R2).
-2. **Secrets GitHub** : dans ton dépôt, ouvre **Settings → Secrets and variables → Actions → New repository secret** et ajoute `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` et `R2_SECRET_ACCESS_KEY`.
-3. **Lancement** : le workflow « BusDirect – indexation GTFS » tourne chaque heure. Pour démarrer tout de suite : **Actions → BusDirect – indexation GTFS → Run workflow**.
-4. **Facultatif, démarrage immédiat** : crée un *fine-grained token* GitHub avec la permission *Contents: Read and write* sur ton dépôt, et ajoute-le comme secret `GH_TOKEN` du Worker dans Cloudflare. Le Worker lancera alors le workflow dès que tu installes une source.
-
-Avec le forfait Workers Paid, mets `INDEXER = "worker"` dans `wrangler.toml` pour indexer directement dans le Worker.
-
-## Index des horaires (format 3)
-
-Chaque requête de l'app ne lit que quelques petits fichiers dans R2, au lieu de l'index complet d'une source :
-
-- `idx/<source>/meta.json` : informations générales (quelques Ko) ;
-- `t/<dalle>.json` : arrêts et départs d'une zone d'environ 11 × 7 km ;
-- `b/<n>.json` : 64 courses avec leurs arrêts (détail d'un trajet) ;
-- `c/<mois>.json` : calendrier des services, en bits.
-
-Les sources indexées dans un ancien format sont réindexées automatiquement au prochain passage de l'indexeur, sans nouveau téléchargement.
-
-
-## Lectures groupées, rien par le Worker (2026-12-15)
-
-**Aucune demande de l'app ne passe par le Worker** : l'adresse du compartiment public est en dur dans `index.html`, le calcul des trajets se fait dans le téléphone (`api.js`), et il n'y a plus aucun repli vers le Worker (ni `/public`, ni `/pubcfg`, ni `/search`, ni `/feeds`, ni API serveur). Le regroupement se fait par des **fichiers préfabriqués dans le compartiment public**, lus directement sur R2 :
-
-1. **Démarrage groupé** — `pub/start.json` réunit en un seul fichier (gzip) tous les petits fichiers lus à l'ouverture : liste des sources, liste et fichiers de recherche d'arrêts, `meta.json` de chaque source, index des pays, manifestes adresses & lieux, couleurs Europe. Une seule demande au lieu d'une dizaine ; l'app sert ensuite ces fichiers depuis la mémoire. Il est réécrit par la même tâche de fond qui publiait déjà `pub/feeds.json` et `pub/search.json`, seulement quand quelque chose a changé. S'il n'existe pas encore, l'app lit chaque fichier directement sur R2 comme avant.
-2. **Moteur combiné par période** — l'indexeur écrit en plus du fichier unique un fichier par période (`idx/<source>/o/<empreinte>.json`, annoncé dans `meta.rtPacks[].one`) qui concatène base + courses communes + calendrier + période. Le téléphone le télécharge en **une demande** au lieu de 4 lectures par plages, et le garde dans son cache (nom = empreinte). Le fichier unique reste en secours (ancien index, déploiement étalé). Contrepartie : base/communes/calendrier sont dupliqués dans chaque période sur R2 (écrits une seule fois, seulement si l'empreinte est nouvelle).
-3. **Temps réel groupé** — `rt/all.pb` réunit toutes les copies GTFS-RT en un seul fichier, réécrit quand un flux change. L'app le lit directement sur R2 : **une demande par cycle** au lieu d'une par flux. Les copies individuelles `rt/<id>.pb` restent en secours.
-4. **Adresses & lieux** — les manifestes sont dans le fichier de démarrage ; les moteurs géographiques (base + région par pays) restent des fichiers immuables directs, gardés dans le téléphone.
-
-Résultat typique pour la visite de la capture (23 lectures) : **1 demande de démarrage + 1 demande moteur + les moteurs adresses non encore en cache + 1 demande temps réel par cycle**, toutes directes sur R2. Une seule demande pour toute la visite n'est pas possible sans télécharger d'un coup toutes les sources, tous les pays et un temps réel qui périme en 10 secondes.
-
-Le Worker ne garde que ses tâches de fond actuelles (copie des flux temps réel, publication des listes, page Sources) : aucune demande de l'app ne lui arrive, donc la limite de 100 000 requêtes par jour n'est pas consommée par l'usage. Supprimer aussi ces tâches de fond demanderait de déplacer la copie temps réel (GitHub Actions : 5 minutes minimum, clés à y stocker) et l'administration des sources.
-
-Déploiement, dans n'importe quel ordre (chaque regroupement s'active quand son producteur est à jour, sinon repli direct fichier par fichier) : `index.html` + `api.js` ensemble ; `worker.js` + `rtpoll.js` pour le démarrage et le temps réel groupés ; `gtfs.js` + réindexation pour le moteur combiné.
-
-## Cache R2 à deux niveaux (2026-12-14, adapté le 2026-12-15)
-
-1. **Téléphone (Cache Storage)** : les fichiers d'index immuables (`idx/.../o/<hash>.json`, moteur combiné compris) et les blocs géographiques immuables (`geo/.../o/<hash>.bin`) sont conservés localement. Le fichier de démarrage groupé et les listes/manifestes restent soumis à leur fenêtre de rafraîchissement locale (au moins 6 h, selon le réglage de conservation).
-2. **Compartiment public** : les lectures de données (`idx/`, `geo/`, `rt/`, `pub/`) se font directement sur le compartiment public, sans passer par le Worker. L'index temps réel est aussi gardé 10 secondes en mémoire. La fréquence d'interrogation de chaque fournisseur suit le réglage global des sources (de 10 secondes à 24 heures).
-3. **R2** : source de vérité, sollicitée quand le téléphone n'a pas de copie valide. L'adresse `r2.dev` limite le débit (d'où les nouvelles tentatives espacées côté app). La règle CORS du compartiment public doit autoriser l'origine de la page, sans quoi les lectures échouent avec une erreur visible.
-
-Après déploiement, vérifier que les fichiers publics `idx/`, `geo/`, `rt/` et `pub/` sont bien présents dans le bucket lié au binding `PUB`. Le Worker doit être redéployé avec le `wrangler.toml` existant.
-
-
-## Durée du cache persistant sur le téléphone
-Le Cache Storage local (listes, manifestes, fichiers immuables et morceaux HTTP Range du fichier horaire unique) utilise maintenant exactement la durée du réglage Sources « Durée téléchargée par téléphone (morceau du fichier unique) ». La valeur est lue depuis `meta.rtb` (en jours) et mémorisée localement. À expiration, le téléphone recharge le fichier ; en cas d'échec réseau, l'ancienne copie reste disponible comme secours. La valeur minimale du réglage est de 2 jours.
+Elle impose d'afficher la source et la licence. Chaque trajet porte le champ `source`, et la liste publique des sources renvoie `attribution`.

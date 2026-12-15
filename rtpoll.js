@@ -6,7 +6,7 @@
 import { getConfig } from './refresh.js';
 import { withAuth } from './auth.js';
 
-// Forfait gratuit : 50 sous-requêtes par exécution et 1 million d'écritures R2 par mois.
+// GitHub Actions toutes les 5 minutes (voir indexer/rt.mjs) : 1 million d'écritures R2 par mois gratuites.
 // 10 flux × 2 passages × 2 requêtes = 40 requêtes ; 10 × 2 × 43 200 min ≈ 864 000 écritures/mois.
 const RT_MAX = (env) => +env.RT_MAX || 10;
 export const RT_FRESH_MS = 120e3; // au-delà, la copie est considérée trop vieille
@@ -50,7 +50,7 @@ async function pass(env, feeds, state, t0 = Date.now(), first = true) {
 }
 
 // Copie groupée : « BDRT1\n », puis pour chaque flux [longueur d'en-tête u32le][en-tête JSON {id,at,len}][protobuf tel quel]
-async function buildRtBundle(env, feeds) {
+export async function buildRtBundle(env, feeds) {
   const enc = new TextEncoder(), chunks = [enc.encode('BDRT1\n')];
   for (const f of feeds) {
     const o = await env.BUCKET.get('rt/' + f.id + '.pb').catch(() => null);
@@ -84,10 +84,13 @@ export async function rtBundle(env, ids) {
   return out.size ? out : null;
 }
 
+export async function getRtFeeds(env) {
+  return (await getConfig(env)).filter((f) => f.kind === 'rt' && f.poll !== false).slice(0, RT_MAX(env));
+}
 export async function pollRt(env, { passes = 2, gap = 30e3 } = {}) {
   const all = (await getConfig(env)).filter((f) => f.kind === 'rt' && f.poll !== false);
   const feeds = all.slice(0, RT_MAX(env));
-  if (!feeds.length) return;
+  if (!feeds.length) return 0;
   const state = JSON.parse((await env.CFG.get('rt_state')) || '{}');
   const sig = (st) => JSON.stringify(feeds.map((f) => [f.id, st[f.id]?.err || null, st[f.id]?.backoff || 0]));
   const sig0 = sig(state);
@@ -107,9 +110,10 @@ export async function pollRt(env, { passes = 2, gap = 30e3 } = {}) {
   // L'état n'est réécrit que s'il a vraiment changé (erreur, pause, source ajoutée/retirée), sinon une fois par jour
   // (pour l'affichage dans sources.html). Les sources lentes suivent l'horloge : rien à mémoriser entre deux relevés.
   const lastW = state._?.w || 0, changed = sig(state) !== sig0;
-  if (!changed && Date.now() - lastW < 24 * 3600e3) return;
+  if (!changed && Date.now() - lastW < 24 * 3600e3) return rtChanged;
   state._ = { at: Date.now(), w: Date.now(), polled: feeds.length, skipped: all.length - feeds.length, max: RT_MAX(env) };
   await env.CFG.put('rt_state', JSON.stringify(state));
+  return rtChanged;
 }
 
 // Lecture de la copie R2 (null si absente ou trop vieille)

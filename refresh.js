@@ -1,5 +1,5 @@
 export const INDEX_FMT = 15; // format de l'index (changer ce nombre provoque une réindexation)
-// Logique de téléchargement / indexation, partagée par le Worker et par GitHub Actions.
+// Logique de téléchargement / indexation, exécutée par GitHub Actions.
 import { buildSearch, buildIndex } from './gtfs.js';
 import { withAuth } from './auth.js';
 
@@ -76,7 +76,7 @@ const progressOf = (env, f) => async (pct, step, w) => {
   if (!(await stillInstalled(env, f.id))) throw new Cancelled('source supprimée'); // arrêt immédiat
   await locked(async () => {
     const st = await getStatus(env), cur = st[f.id] || {};
-    st[f.id] = { ...cur, running: true, pct, step, at: cur.at || new Date().toISOString(), startedAt: pct <= 5 || !cur.running ? new Date().toISOString() : cur.startedAt, beat: new Date().toISOString(), by: env.INDEXER_RUN || 'worker', w: w || (pct < 75 ? undefined : cur.w) };
+    st[f.id] = { ...cur, running: true, pct, step, at: cur.at || new Date().toISOString(), startedAt: pct <= 5 || !cur.running ? new Date().toISOString() : cur.startedAt, beat: new Date().toISOString(), by: env.INDEXER_RUN || 'github', w: w || (pct < 75 ? undefined : cur.w) };
     await env.CFG.put('status', JSON.stringify(st));
   });
 };
@@ -183,7 +183,7 @@ async function refreshInner(env, f, force) {
 
 // Traitement par petits lots : quelques sources par exécution (limites de Cloudflare).
 // Le cron relance un lot chaque minute jusqu'à ce que tout soit à jour.
-// Taille du lot réglable avec la variable BATCH (wrangler.toml), 10 par défaut.
+// Taille du lot réglable avec la variable d'environnement BATCH, 10 par défaut.
 const MAX_RUN_MS = 50e3;
 // Fréquence de mise à jour automatique choisie dans sources.html (heures ; 0 = jamais). Défaut : chaque jour.
 export async function getSettings(env) { return { updateHours: 24, rtDays: 7, rtBlock: 1, rtSpread: 1, ...JSON.parse((await env.CFG.get('settings')) || '{}') }; }
@@ -218,7 +218,7 @@ export async function runBatch(env, opt = {}) {
   await env.CFG.put('lock', '0');
   await env.CFG.put('pending', JSON.stringify(left));
   const prev = JSON.parse((await env.CFG.get('lastRun')) || 'null');
-  await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res, remaining: Math.max(0, todo.length - done.length), batch: BATCH, by: opt.by || 'worker', prev: prev?.at || null }));
+  await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res, remaining: Math.max(0, todo.length - done.length), batch: BATCH, by: opt.by || 'github', prev: prev?.at || null }));
   return res;
 }
 // Efface peu à peu les index des sources supprimées (limites de Cloudflare)

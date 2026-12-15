@@ -114,13 +114,13 @@ async function sha7(u) { // empreinte : module natif sous Node (plus rapide), We
   if (typeof process !== 'undefined' && process.versions?.node) { crypto7 ||= await import('node:' + 'crypto'); return crypto7.createHash('sha1').update(GZ7).update(u).digest().subarray(0, 8); }
   return new Uint8Array(await crypto.subtle.digest('SHA-1', concat7(u))).subarray(0, 8);
 }
-// Moteur rapide : Brotli niveau max (≈ 20 % plus petit que gzip) quand l'indexation tourne sur GitHub (Node) ; gzip dans le Worker
+// Moteur rapide : Brotli niveau max (≈ 20 % plus petit que gzip) quand l'indexation tourne sur GitHub (Node) ; gzip sinon
 async function packEngine(raw) {
   if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); const Z = zlib7.constants;
     return new Promise((res, rej) => zlib7.brotliCompress(raw, { params: { [Z.BROTLI_PARAM_QUALITY]: 11, [Z.BROTLI_PARAM_LGWIN]: 24, [Z.BROTLI_PARAM_SIZE_HINT]: raw.length } }, (e, b) => (e ? rej(e) : res({ b: new Uint8Array(b.buffer, b.byteOffset, b.length), enc: 'br' })))); }
   return { b: await gzip7(raw), enc: 'gzip' };
 }
-// Fichiers d'index : Brotli niveau max sous Node (GitHub) ; gzip dans le Worker (Brotli n'y est pas disponible en compression)
+// Fichiers d'index : Brotli niveau max sous Node (GitHub) ; gzip sinon
 async function pack7(raw) {
   if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); const Z = zlib7.constants, u = typeof raw === 'string' ? new TextEncoder().encode(raw) : raw;
     return new Promise((res, rej) => zlib7.brotliCompress(u, { params: { [Z.BROTLI_PARAM_QUALITY]: 11, [Z.BROTLI_PARAM_LGWIN]: 24, [Z.BROTLI_PARAM_SIZE_HINT]: u.length } }, (e, b) => (e ? rej(e) : res({ b: new Uint8Array(b.buffer, b.byteOffset, b.length), enc: 'br' })))); }
@@ -463,7 +463,7 @@ async function buildIndexInner(B, f, progress) {
         // format compact (v2) : colonnes, noms d'arrêts sans doublons, identifiants de courses avec préfixe commun, dalle recalculée dans le téléphone
         const tHash = (s) => { let h1 = 0xdeadbeef, h2 = 0x41c6ce57; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); } h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909); h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909); return 4294967296 * (2097151 & h2) + (h1 >>> 0); }; /* identifiant de course → numéro (53 bits), le temps réel compare les numéros */
         /* colonnes binaires (base64) : numéros de course (40 bits), ligne, direction, tracé (absent s'il n'y en a aucun) ; arrêts : numéro de l'identifiant (32 bits) */
-        const b64 = (ta) => { const u = new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength); if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); }; /* Node (GitHub) ou Worker */
+        const b64 = (ta) => { const u = new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength); if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); }; /* Node (GitHub) ou navigateur */
         const col = (a) => { const mx = a.reduce((m, v) => Math.max(m, v), 0), T = mx < 65536 ? Uint16Array : Uint32Array; return { w: T.BYTES_PER_ELEMENT, b: b64(T.from(a)) }; };
         const nH = xt.map((x) => tHash(String(x[0]))), nlo = new Uint32Array(nH.length), nhi = new Uint8Array(nH.length); nH.forEach((v, i) => { const w = v % 1099511627776; nlo[i] = w % 4294967296; nhi[i] = Math.floor(w / 4294967296); });
         const shA = xt.map((x) => x[3]), anySh = shA.some((v) => v >= 0);
@@ -560,7 +560,7 @@ async function buildIndexInner(B, f, progress) {
   return { eng0: rtDays[0] || null, eng1: rtDays[rtDays.length - 1] || null, engBytes, cal0: calDays[0] || null, cal1: calDays[calDays.length - 1] || null, zipSize, shapes: shapes.filter(Boolean).length, written, unchanged: skipped, removed: gone.length, stops: stops.length, trips: trips.length, stopTimes: N, tiles: Object.keys(tiles).length, modes, agencies: Object.values(agencies).filter(Boolean).slice(0, 10) };
 }
 
-// Fichier de recherche des arrêts (lu directement par l'app, sans calcul dans le Worker) :
+// Fichier de recherche des arrêts (lu directement par l'app) :
 // un arrêt par nom (quais regroupés à moins de ~400 m), avec l'identifiant utilisé par l'API (feed|g|tuile).
 export async function buildSearch(B, f) {
   const key = 'gtfs/' + f.id + '.zip';

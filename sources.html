@@ -148,7 +148,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
           <ol style="margin:4px 0 10px 18px">
             <li>Ouvre <a href="https://dash.cloudflare.com" target="_blank" rel="noopener">dash.cloudflare.com</a> et connecte-toi.</li>
             <li>Regarde l’adresse de la page : <code>dash.cloudflare.com/<b>xxxxxxxx…</b>/…</code> — la longue suite de 32 lettres et chiffres juste après le premier « / » est ton identifiant de compte.</li>
-            <li>Autre façon : menu ☰ → <b>Workers &amp; Pages</b> → dans la colonne de droite (ou en bas sur téléphone), ligne <b>Account ID</b> → bouton copier.</li>
+            <li>Autre façon : menu ☰ → <b>R2</b> → dans la colonne de droite (ou en bas sur téléphone), ligne <b>Account ID</b> → bouton copier.</li>
             <li>Colle-le dans le premier champ ci-dessous.</li>
           </ol>
           <p><b>2️⃣ Jeton API (lecture des statistiques)</b></p>
@@ -161,7 +161,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
             <li>Laisse le reste tel quel → <b>Continuer vers le résumé</b> → <b>Créer le jeton</b>.</li>
             <li>Copie le jeton affiché (il n’est montré qu’<b>une seule fois</b>) et colle-le dans le deuxième champ ci-dessous.</li>
           </ol>
-          <p><b>3️⃣ Enregistrer</b> : appuie sur « Enregistrer ». Les deux valeurs sont gardées dans le compartiment privé et ne sont jamais réaffichées. Ce jeton ne peut que <b>lire</b> des statistiques : il ne permet de rien modifier.</p>
+          <p><b>3️⃣ Enregistrer</b> : appuie sur « Enregistrer ». Les deux valeurs sont gardées sur cet appareil et dans le compartiment privé (pour le calcul par GitHub Actions). Ce jeton ne peut que <b>lire</b> des statistiques : il ne permet de rien modifier.</p>
         </div>
       </div>
     </div>
@@ -198,20 +198,23 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
   <div id="catMain">
   <details id="settings">
     <summary>Réglages</summary>
-    <p class="meta">Worker Cloudflare. Le jeton est créé automatiquement : garde-le (il est lié à ce navigateur) pour pouvoir synchroniser depuis un autre appareil.</p>
-    <div class="row">
-      <input id="wurl" placeholder="https://busdirectv2.zdhmch4gnb-2ab.workers.dev" style="flex:1">
-      <input id="wtok" type="password" placeholder="Jeton">
+    <p class="meta">Sans Worker : cette page parle directement à R2 (clés ci-dessous, gardées sur cet appareil seulement) et déclenche GitHub Actions pour l'indexation. Les mêmes clés R2 que les secrets GitHub <code>R2_ACCOUNT_ID</code>, <code>R2_ACCESS_KEY_ID</code>, <code>R2_SECRET_ACCESS_KEY</code>.</p>
+    <input id="r2acc" placeholder="Compte R2 (Account ID, 32 caractères)" style="width:100%;margin:4px 0">
+    <input id="r2key" placeholder="Clé d'accès R2 (Access Key ID)" style="width:100%;margin:4px 0">
+    <input id="r2sec" type="password" placeholder="Secret R2 (Secret Access Key)" style="width:100%;margin:4px 0">
+    <div class="row" style="flex-wrap:wrap">
+      <input id="ghrepo" placeholder="Dépôt GitHub (ex. exodusys/BusDirectV2)" style="flex:1;min-width:180px">
+      <input id="ghtok" type="password" placeholder="Jeton GitHub (Actions : lecture/écriture)" style="flex:1;min-width:180px">
     </div>
-    <div class="row" style="margin-top:6px;flex-wrap:wrap"><button class="sm" type="button" id="tokShow">👁 Afficher le jeton</button><button class="sm" type="button" id="tokCopy">📋 Copier le jeton</button></div>
-    <p class="meta">📱 iPhone : l'app ajoutée à l'écran d'accueil a sa propre mémoire, séparée de Safari. Elle crée donc un autre jeton, que le Worker refuse. Copie le jeton dans Safari (bouton ci-dessus), colle-le ici dans l'app, puis appuie sur Enregistrer.</p>
+    <div class="row" style="margin-top:6px;flex-wrap:wrap"><button class="sm" type="button" id="tokShow">👁 Afficher les secrets</button></div>
+    <p class="meta">⚠️ Les compartiments R2 <code>busdirect-gtfs</code> et <code>busdirect-public</code> doivent autoriser cette page en CORS (méthodes GET, PUT, DELETE, HEAD ; en-têtes Authorization, Content-Type, x-amz-*) — voir le README. 📱 iPhone : l'app ajoutée à l'écran d'accueil a sa propre mémoire, séparée de Safari : ressaisis ces clés dans l'app.</p>
     <p class="meta">Clé API opentransportdata.swiss (gratuite, nécessaire pour le temps réel suisse) :</p>
     <input id="otdkey" style="width:100%" placeholder="eyJ…">
     <p class="meta">Clé API Transitland (gratuite sur transit.land) :</p>
     <input id="tlkey" style="width:100%" placeholder="apikey">
     <p class="meta">URL JSON du catalogue gtfs.zone :</p>
     <input id="gzurl" style="width:100%" placeholder="https://…/feeds.json">
-    <div class="row" style="margin-top:8px"><button id="wsave">Enregistrer</button><button id="wstat">État du Worker</button></div>
+    <div class="row" style="margin-top:8px"><button id="wsave">Enregistrer</button><button id="wstat">État des sources</button></div>
   </details>
   <details id="manual">
     <summary style="padding:10px 12px">➕ Ajouter une source manuellement</summary>
@@ -224,10 +227,8 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <h3 style="font-size:14px;margin:12px 0 4px">Depuis un fichier .zip de ton appareil</h3>
       <div class="row"><input id="mFile" type="file" accept=".zip,application/zip" style="flex:1;min-width:180px"><button class="pri" id="mUpload">Importer</button></div>
       <div class="pbar" id="mBar" style="display:none"><i style="width:0%"></i></div>
-      <div class="keybox" style="margin-top:8px"><b>📏 Limite : 100 Mo par fichier</b>
-        <div class="meta" style="margin-top:4px">Cette limite vient de Cloudflare : la taille maximale d’une requête envoyée à un Worker dépend du forfait du compte Cloudflare (Free et Pro : 100 Mo · Business : 200 Mo · Enterprise : 500 Mo, jusqu’à 5 Go). Au-delà, Cloudflare refuse l’envoi (erreur 413) avant même qu’il atteigne le Worker. Ce n’est pas une limite de R2 ni de BusDirect.</div>
-        <div class="meta" style="margin-top:4px">Fichier plus gros ? Ajoute-le <b>par adresse (URL)</b> : il est alors téléchargé directement par l’indexeur, sans cette limite.
-        <a href="https://developers.cloudflare.com/workers/platform/limits/" target="_blank" rel="noopener">Limites Cloudflare ↗</a></div></div>
+      <div class="keybox" style="margin-top:8px"><b>📏 Envoi direct vers R2</b>
+        <div class="meta" style="margin-top:4px">Le fichier est envoyé directement dans le compartiment R2 privé, sans passer par un serveur : plus de limite de 100 Mo. Pour les très gros fichiers, l’ajout <b>par adresse (URL)</b> reste plus rapide (téléchargement par l’indexeur GitHub).</div></div>
       <p class="meta" id="mMsg">Le fichier est envoyé sur Cloudflare R2 puis indexé comme les autres sources.</p>
     </div>
   </details>
@@ -243,9 +244,10 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
 <div id="bar">
   <span id="count">0 sélectionnée(s)</span>
   <button id="dl">Télécharger</button>
-  <button class="pri" id="sync">Installer sur Cloudflare</button>
+  <button class="pri" id="sync">Installer (R2 + GitHub)</button>
 </div>
 
+<script src="admin.js"></script>
 <script>
 const EU=['AL','AD','AT','BA','BE','BG','BY','CH','CY','CZ','DE','DK','EE','ES','FI','FR','GB','GR','HR','HU','IE','IS','IT','LI','LT','LU','LV','MC','MD','ME','MK','MT','NL','NO','PL','PT','RO','RS','SE','SI','SK','SM','UA','VA','XK'];
 // Conditions principales de chaque licence.
@@ -318,10 +320,10 @@ const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const SS=(k,v)=>{try{localStorage.setItem('bdsrc_'+k,v)}catch(e){}};
 const isApp=()=>{ try{ return navigator.standalone===true||matchMedia('(display-mode: standalone)').matches }catch(e){ return false } };
 const log=m=>{
-  if(/\b401\b|jeton/i.test(m)&&isApp()) m+='\n→ Mode app iPhone : cette app a sa propre mémoire et donc un autre jeton que Safari. Dans Safari, ouvre Réglages → « Copier le jeton », puis colle-le ici dans Réglages et appuie sur Enregistrer.';
+  if(/\b401\b|jeton/i.test(m)&&isApp()) m+='\n→ Mode app iPhone : cette app a sa propre mémoire, séparée de Safari. Ressaisis les clés R2 et le jeton GitHub dans les réglages de l’app.';
   { const t=new Date().toLocaleTimeString('fr-CH',{hour:'2-digit',minute:'2-digit',second:'2-digit'}); // messages gardés à l'écran (les 8 derniers)
     for(const id of ['geoMsg','useMsg']){ const e=$(id); if(!e) continue; const L=(e.dataset.l?JSON.parse(e.dataset.l):[]); L.push(t+' · '+m); while(L.length>8) L.shift(); e.dataset.l=JSON.stringify(L); e.textContent=L.join('\n') } }
-  if(/\b401\b/.test(m)&&!log.shown){log.shown=1;m+='\n→ Jeton refusé par le Worker. Ouvre « Réglages » et colle le bon jeton : la valeur du secret ADMIN_TOKEN si tu en as créé un dans Cloudflare, sinon le jeton du premier appareil qui a synchronisé. Pour repartir de zéro : supprime l’objet cfg/admin_token dans le bucket R2 busdirect-gtfs, puis réessaie.';}
+  if(/\b401\b|R2 40[13]/.test(m)&&!log.shown){log.shown=1;m+='\n→ Accès refusé : vérifie les clés R2 et le jeton GitHub dans les réglages, ainsi que la règle CORS des compartiments R2 (voir README).';}
   $('log').textContent+=m+'\n';$('log').scrollTop=1e9};
 const flag=cc=>/^[A-Z]{2}$/.test(cc)?String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65)):'🌐';
 const DN=(()=>{try{return new Intl.DisplayNames(['fr'],{type:'region'})}catch(e){return null}})();
@@ -330,14 +332,12 @@ const nrm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'')
 const safeId=s=>String(s).replace(/[^\w-]+/g,'_').slice(0,90);
 
 let feeds=[], sel=new Map(JSON.parse(LS('sel2')||'[]')), open=new Set();
-const DEF_WORKER='https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
-if(!LS('wurl'))SS('wurl',DEF_WORKER);
-// Jeton créé automatiquement la première fois (enregistré par le Worker à la première synchro)
-if(!LS('wtok'))SS('wtok',[...crypto.getRandomValues(new Uint8Array(24))].map(b=>b.toString(16).padStart(2,'0')).join(''));
-['wurl','wtok','gzurl','tlkey','otdkey'].forEach(k=>$(k).value=LS(k));
-$('tokShow').onclick=()=>{ const i=$('wtok'); i.type=i.type==='password'?'text':'password' };
-$('tokCopy').onclick=async()=>{ const v=$('wtok').value; try{ await navigator.clipboard.writeText(v); log('Jeton copié.') }catch(e){ const i=$('wtok'); i.type='text'; i.select(); log('Sélectionne le jeton affiché et copie-le.') } };
-$('wsave').onclick=()=>{['wurl','wtok','gzurl','tlkey','otdkey'].forEach(k=>SS(k,$(k).value.trim()));log('Réglages enregistrés.')};
+// Origine fictive : admin.js sert ces demandes localement (R2 direct + GitHub), aucun Worker
+SS('wurl','https://busdirect.local'); SS('wtok','local');
+if(!LS('ghrepo'))SS('ghrepo','exodusys/BusDirectV2');
+['r2acc','r2key','r2sec','ghrepo','ghtok','gzurl','tlkey','otdkey'].forEach(k=>$(k).value=LS(k));
+$('tokShow').onclick=()=>{ ['r2sec','ghtok'].forEach(id=>{ const i=$(id); i.type=i.type==='password'?'text':'password' }) };
+$('wsave').onclick=()=>{['r2acc','r2key','r2sec','ghrepo','ghtok','gzurl','tlkey','otdkey'].forEach(k=>SS(k,$(k).value.trim()));log('Réglages enregistrés.');loadInstalledSet()};
 $('countries').innerHTML=EU.map(c=>`<option value="${cname(c)}">`).join('');
 $('src').value=LS('src')||'all';
 
@@ -474,7 +474,7 @@ async function pumpSize(){
       .finally(()=>{sizeRun--;paintSize(f,el);try{SS('sizes',JSON.stringify(SIZES))}catch(e){}pumpSize()});
   }
 }
-/* shapes.txt disponible ? (le Worker lit seulement la fin du zip) — mémorisé dans le navigateur */
+/* shapes.txt disponible ? (lecture de la fin du zip) — mémorisé dans le navigateur */
 let SHP={}; try{SHP=JSON.parse(localStorage.getItem('bd_shapes')||'{}')}catch{}
 const shpQ=[];let shpRun=0;
 function paintShp(f,el){ if(!el)return; const v=SHP[f.url]; el.style.display=f.kind==='rt'?'none':'';
@@ -487,7 +487,7 @@ function pumpShp(){ const w=LS('wurl'); if(!w)return;
       .finally(()=>{shpRun--;paintShp(f,el);try{localStorage.setItem('bd_shapes',JSON.stringify(SHP))}catch{}pumpShp()}) } }
 function paintSize(f,el){if(!el)return;const [c,t]=sizeTag(f);el.className='tag '+c;el.textContent=t}
 
-// Passe par le Worker si possible (évite les blocages CORS)
+// Lecture directe du catalogue (repli local admin.js)
 async function getText(u){
   const w=LS('wurl');
   try{const r=await fetch(u,{cache:'no-store'});if(r.ok)return await r.text()}catch(e){}
@@ -922,14 +922,14 @@ $('dl').onclick=()=>{
 };
 $('sync').onclick=async()=>{
   const w=LS('wurl'),t=LS('wtok');
-  if(!w||!t)return log('Configure l’URL du Worker et le jeton dans les réglages.');
+  if(!w||!t)return log('Configure les clés R2 et le jeton GitHub dans les réglages.');
   const body=[...sel.values()].map(({id,name,country,url,kind,license,attribution,headers,network,city,modes,licenseUrl,key,authInfo,authType,authName,authPrefix})=>({id,name,country,url,kind,license,attribution,network,city,modes,licenseUrl,
     needsKey:!!key,authInfo:authInfo||keySite(url)?.url||'',authType:authType||keySite(url)?.type||'',authName:authName||keySite(url)?.name||'',authPrefix:authPrefix??keySite(url)?.prefix??'',...(headers?{headers}:{})}));
   const risky=body.map(f=>[f,licInfo(f.license)]).filter(([,i])=>i.com!==1||i.nd||i.sa);
   if(risky.length&&!confirm('Attention, '+risky.length+' source(s) ont des limites :\n'+risky.slice(0,8).map(([f,i])=>'• '+f.name+' — '+i.n+' : '+i.d).join('\n')+(risky.length>8?'\n…':'')+'\n\nContinuer ?'))return;
   const bad=0, keyed=[...sel.values()].filter(f=>f.key).length;
   if(bad&&!confirm(bad+' source(s) ne sont pas en CC BY 4.0. Continuer ?'))return;
-  if(keyed)log('⚠ '+keyed+' source(s) demandent une clé API : ajoute-la dans la configuration du Worker (champ headers).');
+  if(keyed)log('⚠ '+keyed+' source(s) demandent une clé API : ajoute-la avec le bouton clé de la source installée.');
   try{
     const r=await fetch(w+'/feeds',{method:'POST',headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify(body)});
     const j=await r.json().catch(()=>({}));
@@ -948,7 +948,7 @@ const mMsg=t=>{$('mMsg').textContent=t;log(t)};
 $('mAddUrl').onclick=async()=>{
   const m=manualMeta(), url=$('mUrl').value.trim(), w=LS('wurl'), t=LS('wtok');
   if(!/^https?:\/\//.test(url))return mMsg('Indique une adresse qui commence par https://');
-  if(!w||!t)return mMsg('Configure l’URL du Worker et le jeton dans les réglages.');
+  if(!w||!t)return mMsg('Configure les clés R2 et le jeton GitHub dans les réglages.');
   const f={...m,name:m.name||url.split('/').pop(),url,kind:$('mKind').value,id:safeId('man-'+(m.country||'xx')+'-'+(m.name||url)),attribution:m.network||m.name,modes:detectModes(m.name+' '+m.network)};
   try{
     const r=await fetch(w+'/feeds',{method:'POST',headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify([f])});
@@ -957,23 +957,16 @@ $('mAddUrl').onclick=async()=>{
     if(r.ok){$('mUrl').value='';loadInstalledSet()}
   }catch(e){mMsg('❌ '+e.message)}
 };
-$('mUpload').onclick=()=>{
-  const file=$('mFile').files[0], m=manualMeta(), w=LS('wurl'), t=LS('wtok');
+$('mUpload').onclick=async()=>{
+  const file=$('mFile').files[0], m=manualMeta();
   if(!file)return mMsg('Choisis d’abord un fichier .zip.');
-  if(file.size>100e6)return mMsg('Fichier trop gros ('+fmtMo(file.size)+') : Cloudflare limite les envois vers un Worker à 100 Mo (forfait Free/Pro). Ajoute-le plutôt par adresse (URL).');
-  if(!w||!t)return mMsg('Configure l’URL du Worker et le jeton dans les réglages.');
   const name=m.name||file.name.replace(/\.zip$/i,''), id=safeId('up-'+(m.country||'xx')+'-'+name);
-  const q=new URLSearchParams({...m,name,attribution:m.network||name});
-  const x=new XMLHttpRequest(), bar=$('mBar'), i=bar.querySelector('i');
-  bar.style.display='block';i.style.width='0%';mMsg('Envoi de '+file.name+' ('+fmtMo(file.size)+')…');
-  x.open('PUT',w+'/upload/'+encodeURIComponent(id)+'?'+q);
-  x.setRequestHeader('Authorization','Bearer '+t);x.setRequestHeader('Content-Type','application/zip');
-  x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(e.loaded/e.total*100);i.style.width=p+'%';$('mMsg').textContent='Envoi… '+p+' %'}};
-  x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch(e){}
-    if(x.status===200){i.style.width='100%';mMsg('✅ « '+name+' » importé ('+fmtMo(j.size)+'). Indexation en cours (onglet Installées).');$('mFile').value='';loadInstalledSet()}
-    else mMsg('❌ Erreur '+x.status+' : '+(j.error||'envoi refusé'))};
-  x.onerror=()=>mMsg('❌ Envoi interrompu (réseau).');
-  x.send(file);
+  const bar=$('mBar'), i=bar.querySelector('i');
+  bar.style.display='block';i.style.width='0%';mMsg('Envoi direct vers R2 de '+file.name+' ('+fmtMo(file.size)+')…');
+  try{
+    const j=await window.bdAdminUpload(file,id,{...m,name,attribution:m.network||name},p=>{i.style.width=Math.round(p*100)+'%';$('mMsg').textContent='Envoi… '+Math.round(p*100)+' %'});
+    i.style.width='100%';mMsg('✅ « '+name+' » importé ('+fmtMo(j.size)+'). Indexation en cours (onglet Installées).');$('mFile').value='';loadInstalledSet();
+  }catch(e){mMsg('❌ '+e.message)}
 };
 
 // ---------- Onglet « Installées » ----------
@@ -994,14 +987,12 @@ const useBar=(v,max)=>{ const p=Math.min(100,(v/max)*100); return `<div class="p
 async function loadUse(fresh){
   const el=$('useBody'); el.textContent='Chargement…';
   try{ const r=await fetch(LS('wurl')+'/usage'+(fresh?'?fresh=1':''),{cache:'no-store'});
-    if(r.status===404||r.status===405){ el.innerHTML='<span style="color:#e5484d">⚠️ Erreur '+r.status+' : le Worker en ligne est une ancienne version qui ne connaît pas encore cet onglet. Redéploie-le avec le dernier zip (<code>wrangler deploy</code> dans le dossier qui contient <code>wrangler.toml</code>), puis appuie sur 🔄 Actualiser.</span>'; return } const j=await r.json().catch(()=>({error:'réponse illisible ('+r.status+')'}));
+    const j=await r.json().catch(()=>({error:'réponse illisible ('+r.status+')'}));
     if(j.needCfg){ el.innerHTML='Renseigne d’abord l’identifiant de compte et le jeton API (champs ci-dessous, aide : ❓).'; if(!$('useAcc').value) $('useAcc').value=j.account||''; return }
     if(j.error){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(j.error)+'</span>'; log('Consommation : '+j.error); return }
-    if(!j.day||!j.month){ el.innerHTML='<span style="color:#e5484d">⚠️ Le Worker ne connaît pas encore cette fonction : redéploie-le (<code>wrangler deploy</code>) avec le dernier zip, puis appuie sur 🔄 Actualiser.</span>'; return }
+    if(!j.month){ el.innerHTML='Consommation pas encore publiée : elle est calculée par le workflow GitHub « temps réel » (toutes les 5 minutes) dès que l’identifiant de compte et le jeton sont enregistrés ci-dessous.'; return }
     const L=j.limits, b=Object.entries(j.buckets||{}).map(([n,x])=>`<li><b>${esc(n)}</b> : ${fmtB(x.size)} · ${fmtN(x.objects)} objets · A ${fmtN(x.a)} · B ${fmtN(x.b)}</li>`).join('');
-    el.innerHTML=`<p><b>Requêtes Worker — aujourd’hui</b> (du ${fmtD(j.day.from)} au ${fmtD(j.day.to)})<br>${fmtN(j.day.requests)} / ${fmtN(L.requestsDay)} par jour</p>${useBar(j.day.requests,L.requestsDay)}
-      <p><b>Requêtes Worker — ce mois</b> (du ${fmtD(j.month.from)} au ${fmtD(j.month.to)})<br>${fmtN(j.month.requests)}</p>
-      <p><b>Taille actuelle de R2</b><br>${fmtB(j.r2.size)} / 10 Go gratuits · ${fmtN(j.r2.objects)} objets</p>${useBar(j.r2.size,L.size)}
+    el.innerHTML=`<p><b>Taille actuelle de R2</b><br>${fmtB(j.r2.size)} / 10 Go gratuits · ${fmtN(j.r2.objects)} objets</p>${useBar(j.r2.size,L.size)}
       <p><b>Opérations classe A (écritures, listes) — ce mois</b> (du ${fmtD(j.month.from)} au ${fmtD(j.month.to)})<br>${fmtN(j.month.classA)} / ${fmtN(L.classA)} gratuites</p>${useBar(j.month.classA,L.classA)}
       <p><b>Opérations classe B (lectures) — ce mois</b> (du ${fmtD(j.month.from)} au ${fmtD(j.month.to)})<br>${fmtN(j.month.classB)} / ${fmtN(L.classB)} gratuites</p>${useBar(j.month.classB,L.classB)}
       ${(()=>{ // estimation du prix en cas de dépassement (tarifs R2 standard, en dollars US)
@@ -1016,7 +1007,7 @@ async function loadUse(fresh){
           Classe B : ${fmtN(oB)} en trop × 0,36 $ / million = <b>${$$(pB)}</b><br>
           Stockage : ${oS.toFixed(2).replace('.',',')} Go en trop × 0,015 $ / Go par mois = <b>${$$(pS)}</b><br>
           Total à ce jour : <b>${$$(tot)}</b> · projection fin du mois au rythme actuel : <b>${$$(ftot)}</b></p>
-          <p class="meta">Worker (forfait gratuit) : pas de facturation ; au-delà de 100 000 requêtes par jour, les requêtes suivantes échouent jusqu’à minuit UTC (le forfait payant coûte 5 $ par mois). Estimation indicative, hors taxes : la facture Cloudflare fait foi.</p>` })()}
+          <p class="meta">Aucun Worker : seules les opérations R2 comptent. Estimation indicative, hors taxes : la facture Cloudflare fait foi.</p>` })()}
       <p class="meta">Par compartiment :</p><ul class="meta" style="margin:4px 0 0 18px">${b}</ul>
       <p class="meta">Heures en UTC pour les périodes Cloudflare (le mois gratuit commence le 1er à 00:00 UTC) · mesure du ${fmtD(j.at)}, actualisée toutes les 5 min au plus. Les chiffres de Cloudflare peuvent avoir quelques minutes de retard.</p>`;
   }catch(e){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(e.message)+'</span>'; log('Consommation : '+e.message) } }
@@ -1026,7 +1017,7 @@ $('useTokShow').onclick=()=>{ const i=$('useTok'); i.type=i.type==='password'?'t
 $('useTokCopy').onclick=async()=>{ const v=$('useTok').value; if(!v){ log('Aucun jeton saisi.'); return } try{ await navigator.clipboard.writeText(v); log('Jeton API copié.') }catch(e){ const i=$('useTok'); i.type='text'; i.select(); log('Sélectionne le jeton affiché et copie-le.') } };
 $('useCfgBtn').onclick=()=>{ const c=$('useCfg'); c.style.display=c.style.display==='none'?'block':'none' };
 $('useSave').onclick=async()=>{ const r=await fetch(LS('wurl')+'/usage/cfg',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({account:$('useAcc').value,token:$('useTok').value})}).catch(e=>({ok:false,status:e.message}));
-  SS('cfacc',$('useAcc').value.trim()); SS('cftok',$('useTok').value.trim()); if(r.ok){ log('Identifiants Cloudflare enregistrés.'); loadUse(true) } else log(r.status===405||r.status===404?'Erreur '+r.status+' : redéploie d’abord le Worker avec le dernier zip (wrangler deploy).':r.status===401?'Jeton d’administration BusDirect manquant ou refusé : colle-le dans Réglages.':'Erreur '+r.status) };
+  SS('cfacc',$('useAcc').value.trim()); SS('cftok',$('useTok').value.trim()); if(r.ok){ log('Identifiants Cloudflare enregistrés.'); loadUse(true) } else log('Erreur '+r.status+' : vérifie les clés R2 dans les réglages (onglet Catalogues).') };
 // ---------- Onglet « Adresses & lieux » ----------
 const GEO_CC={EU:'Europe',CH:'Suisse',LI:'Liechtenstein',FR:'France',DE:'Allemagne',IT:'Italie',AT:'Autriche',BE:'Belgique',NL:'Pays-Bas',LU:'Luxembourg',ES:'Espagne',PT:'Portugal',GB:'Royaume-Uni',IE:'Irlande',DK:'Danemark',SE:'Suède',NO:'Norvège',FI:'Finlande',PL:'Pologne',CZ:'Tchéquie',SK:'Slovaquie',HU:'Hongrie',SI:'Slovénie',HR:'Croatie',RO:'Roumanie',BG:'Bulgarie',GR:'Grèce',EE:'Estonie',LV:'Lettonie',LT:'Lituanie',RS:'Serbie',BA:'Bosnie-Herzégovine',ME:'Monténégro',MK:'Macédoine du Nord',AL:'Albanie',XK:'Kosovo',UA:'Ukraine',MD:'Moldavie',IS:'Islande',MT:'Malte',CY:'Chypre',AD:'Andorre',MC:'Monaco'};
 const flagOf=cc=>String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65));
@@ -1052,7 +1043,7 @@ async function loadGeo(){
     if(run) geoLaunch=0;
     renderGeoCC();
     if(run||geoLaunch&&Date.now()-geoLaunch<6*60e3) gTimer=setTimeout(loadGeo,run?8000:10000);
-  }catch(e){ $('geoState').innerHTML='<b>État</b><div class="meta">⚠️ Worker injoignable : '+esc(e.message)+'</div>' }
+  }catch(e){ $('geoState').innerHTML='<b>État</b><div class="meta">⚠️ R2 injoignable : '+esc(e.message)+'</div>' }
 }
 const geoOpen=new Set();
 const fmtSz=b=>b>=1e9?(b/1e9).toFixed(2).replace('.',',')+' Go':b>=1e6?(b/1e6).toFixed(1).replace('.',',')+' Mo':Math.max(1,Math.round(b/1e3))+' Ko';
@@ -1127,7 +1118,7 @@ function renderStorage(){
   const el=$('stor'); let j=lastStor; if(!j)return;
   try{
     if(j&&j.busy){$('stor').innerHTML='<b>Stockage Cloudflare R2</b><div class="meta">⏳ R2 est occupé par l’indexation en cours. Le chiffre s’affichera quand elle ralentira.</div>';return}
-    if(!j||j.error||!j.per) throw new Error((j&&j.error)||'réponse vide du Worker (limite Cloudflare ?)');
+    if(!j||j.error||!j.per) throw new Error((j&&j.error)||'réponse vide de R2');
     // En direct : on remplace la part mesurée des sources en cours d'indexation par ce qu'elles ont déjà écrit
     let live=false; j={...j,by:{...j.by},per:{...j.per}};
     if(!j.exact) for(const f of inst){if(!f.stat?.running)continue;
@@ -1165,19 +1156,19 @@ async function loadGithub(){
   const el=$('ghRun'), w=LS('wurl'); if(!w)return;
   try{
     const j=await (await fetch(w+'/github',{cache:'no-store'})).json();
-    if(!j.configured){el.textContent='GitHub Actions : ajoute le secret GH_TOKEN au Worker pour voir et arrêter l’indexation d’ici.';return}
+    if(!j.configured){el.textContent='GitHub Actions : ajoute le jeton GitHub dans les réglages pour voir et arrêter l’indexation d’ici.';return}
     if(j.error){el.textContent='GitHub Actions : '+j.error;return}
     el.innerHTML=ghRunsHTML(j.runs); const g2=$('ghRunGeo'); if(g2) g2.innerHTML=el.innerHTML;
   }catch(e){el.textContent=''}
 }
 async function loadInst(){
   clearTimeout(iTimer);loadStorage();loadGithub();loadFreq();
-  const w=LS('wurl'); if(!w){$('iList').innerHTML='<p class="meta">Renseigne l’URL du Worker dans les réglages (onglet Catalogues).</p>';return}
+  const w=LS('wurl'); if(!w){$('iList').innerHTML='<p class="meta">Configure les clés R2 dans les réglages (onglet Catalogues).</p>';return}
   try{
-    let r; try{r=await fetch(w+'/feeds',{cache:'no-store'})}catch(e){throw new Error('le Worker ne répond pas (réseau ou limite Cloudflare dépassée). Réessaie dans un instant.')}
+    let r; try{r=await fetch(w+'/feeds',{cache:'no-store'})}catch(e){throw new Error('R2 ne répond pas (réseau ou clés/CORS). Réessaie dans un instant.')}
     const txt=await r.text(); let j;
-    try{j=JSON.parse(txt);if(j.error&&!j.feeds)throw new Error(j.error)}catch(e){if(j?.error)throw e;throw new Error(/hello world/i.test(txt)?'le Worker n’est pas encore déployé (il répond « Hello world »)':'réponse inattendue du Worker')}
-    inst=j.feeds||[]; window.INDEXER=j.indexer||'worker'; window.RTPOLL=j.rtPoll; renderStorage(); loadEngSizes();
+    try{j=JSON.parse(txt);if(j.error&&!j.feeds)throw new Error(j.error)}catch(e){if(j?.error)throw e;throw new Error('réponse inattendue de R2')}
+    inst=j.feeds||[]; window.INDEXER=j.indexer||'github'; window.RTPOLL=j.rtPoll; renderStorage(); loadEngSizes();
     const lr=j.lastRun, wait=inst.filter(f=>f.kind==='static'&&(f.queued||!f.stat)).length, err=inst.filter(f=>/^erreur/.test(f.stat?.status||'')).length;
     $('iSum').textContent=inst.length+' source(s) installée(s) · '+(wait?wait+' en attente (≈ '+Math.max(1,Math.ceil(wait/10))+' min) · ':'')+(err?err+' en erreur · ':'')+'dernier traitement : '+fmtDate(lr?.at);
     renderInst();
@@ -1192,15 +1183,15 @@ async function loadInst(){
       const part=run.reduce((a,f)=>a+frac(f),0);
       $('progRun').style.width=(part/tot*100)+'%';
       $('progTxt').textContent=Math.floor((ok+er+part)/tot*100)+' % · '+ok+' indexée(s)'+(er?' · '+er+' en erreur':'')+' sur '+tot+(left?' · encore '+left+(window.INDEXER==='github'?' (GitHub Actions, au plus tard dans l’heure)':' (≈ '+Math.max(1,Math.ceil(left/10))+' min)'):' · terminé ✅');
-      $('progNow').textContent=run.length?'En cours : '+run.map(f=>f.name+' — '+(f.stat.step||'')+' · '+Math.floor(frac(f)*100)+' %').join(' · '):(left?(window.INDEXER==='github'?'En attente de GitHub Actions : lance le workflow « BusDirect – indexation GTFS » pour démarrer tout de suite.':'En attente du prochain passage du Worker (chaque minute)…'):'');
+      $('progNow').textContent=run.length?'En cours : '+run.map(f=>f.name+' — '+(f.stat.step||'')+' · '+Math.floor(frac(f)*100)+' %').join(' · '):(left?'En attente de GitHub Actions : lance le workflow « BusDirect – indexation GTFS » pour démarrer tout de suite.':'');
     }
     // Rafraîchit tant qu'une source n'a pas fini d'être traitée
     if(wait||inst.some(f=>f.stat?.running))iTimer=setTimeout(loadInst,15000);
-  }catch(e){const p='<p class="meta">⚠️ Impossible de lire le Worker : '+e.message+' <button class="sm" onclick="loadInst()">Réessayer</button></p>';if(inst.length){$('iList').insertAdjacentHTML('afterbegin',p)}else $('iList').innerHTML=p}
+  }catch(e){const p='<p class="meta">⚠️ Impossible de lire R2 : '+e.message+' <button class="sm" onclick="loadInst()">Réessayer</button></p>';if(inst.length){$('iList').insertAdjacentHTML('afterbegin',p)}else $('iList').innerHTML=p}
 }
 function statusOf(f){
   if(f.kind==='rt')return ['st-ok','Flux temps réel relayé en direct'];
-  if(f.stat?.running&&(f.stat.beat?Date.now()-new Date(f.stat.beat)>10*60e3:Date.now()-new Date(f.stat.startedAt)>60*60e3))return ['st-err','Interrompue pendant « '+(f.stat.step||'')+' » ('+(f.stat.by==='github'?'exécution GitHub arrêtée ou expirée':f.stat.by==='worker'?'limite Cloudflare du Worker':'plus de nouvelles de l’indexeur')+') — nouvel essai automatique'];
+  if(f.stat?.running&&(f.stat.beat?Date.now()-new Date(f.stat.beat)>10*60e3:Date.now()-new Date(f.stat.startedAt)>60*60e3))return ['st-err','Interrompue pendant « '+(f.stat.step||'')+' » ('+(f.stat.by==='github'?'exécution GitHub arrêtée ou expirée':'plus de nouvelles de l’indexeur')+') — nouvel essai automatique'];
   if(f.stat?.running)return ['st-wait','⏳ '+(f.stat.step||'En cours')+' ('+(f.stat.pct||0)+' %)'];
   if(f.queued||!f.stat)return ['st-wait',window.INDEXER==='github'?'En file d’attente (indexation par GitHub Actions)…':'En file d’attente (environ 10 sources traitées par minute)…'];
   if(/^erreur/.test(f.stat.status))return ['st-err',f.stat.status];
@@ -1217,12 +1208,12 @@ let ENGB={}; // taille du moteur rapide par source (octets, compressé)
 async function loadEngSizes(){ try{ const j=await (await fetch(LS('wurl')+'/engines',{cache:'no-store'})).json(); ENGB={}; for(const e of j.engines||[]) if(e.kind==='gtfs') ENGB[e.id]=e.b||0; renderInst() }catch{} }
 const esc0=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
-// Autre année de la même source (ex. Horaire suisse 2026 → 2027) et nouvelle version d'un fichier daté : adresses testées par le Worker
+// Autre année de la même source (ex. Horaire suisse 2026 → 2027) et nouvelle version d'un fichier daté : adresses testées depuis le navigateur
 const PROBE=new Map(); // résultat gardé pendant la visite (pas de nouveau test à chaque affichage)
 function probe(key,body){ if(PROBE.has(key)) return PROBE.get(key); const w=LS('wurl'),t=LS('wtok');
   const p=(w&&t?fetch(w+'/probe',{method:'POST',headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify(body)}).then(r=>r.ok?r.json():null):Promise.resolve(null)).catch(()=>null);
   PROBE.set(key,p); return p }
-async function addFeed(nf,b,label){ const w=LS('wurl'),t=LS('wtok'); if(!w||!t){alert('Configure l’URL du Worker et le jeton dans les réglages.');return}
+async function addFeed(nf,b,label){ const w=LS('wurl'),t=LS('wtok'); if(!w||!t){alert('Configure les clés R2 et le jeton GitHub dans les réglages.');return}
   b.disabled=true;const old=b.textContent;b.textContent='⏳ '+label;
   try{ const r=await fetch(w+'/feeds',{method:'POST',headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify([nf])}); const j=await r.json().catch(()=>({}));
     if(r.ok){b.textContent='✅ '+label;PROBE.clear();loadInst()} else {b.disabled=false;b.textContent=old;alert('Erreur '+r.status+' : '+(j.error||''))} }
@@ -1423,7 +1414,7 @@ async function saveAuto(){ const v=+$('iAuto').value, d=+$('iVal').value, BK=Mat
 // les sélections ne s'enregistrent plus toutes seules : bouton « Sauvegarder et mettre à jour »
 $('iVal').onchange=()=>{ autoTxt() };
 $('iAuto').onchange=()=>{ autoTxt() };
-$('iSaveUpd').onclick=async()=>{ const b=$('iSaveUpd'); if(!LS('wurl')){ alert('Configure l’URL du Worker et le jeton dans les réglages.'); return }
+$('iSaveUpd').onclick=async()=>{ const b=$('iSaveUpd'); if(!LS('wurl')){ alert('Configure les clés R2 et le jeton GitHub dans les réglages.'); return }
   if(!confirm('Enregistrer ces réglages et mettre à jour toutes les sources installées ?'))return;
   b.disabled=true; b.textContent='⏳ Enregistrement…';
   try{ await saveAuto(); b.textContent='⏳ Lancement de la mise à jour…';
@@ -1448,7 +1439,7 @@ loadGAuto();
 $('iPubTest').onclick=async()=>{
   try{
     const j=await (await fetch(LS('wurl')+'/public',{cache:'no-store'})).json(), base=String(j.base||'').replace(/\/$/,'');
-    if(!base){ log('ℹ️ Aucun compartiment public configuré (PUBLIC_URL vide dans wrangler.toml) : l’app lit via le Worker.'); return }
+    if(!base){ log('ℹ️ Compartiment public introuvable.'); return }
     const id=(inst.find(f=>f.kind==='static')||{}).id, key=id?'idx/'+encodeURIComponent(id)+'/meta.json':'geo/index.json';
     const t0=Date.now(); let r;
     try{ r=await fetch(base+'/'+key+'?test='+Date.now(),{method:'HEAD',mode:'cors',cache:'no-store'}) }

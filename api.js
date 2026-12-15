@@ -47,7 +47,7 @@ async function info(env, id) {
 async function infos(env) { return (await Promise.all((await config(env)).filter((f) => f.kind === 'static').map((f) => info(env, f.id)))).filter(Boolean); }
 // Emplacement d'un fichier d'index : par empreinte de contenu (format 5) ou par dossier de version (formats 3-4)
 const fkey = (I, kind, name) => (I.h ? (I.h[kind]?.[name] ? `idx/${I.id}/o/${I.h[kind][name]}.json` : null) : `idx/${I.id}/${I.v}/${kind}/${name}.json`);
-// Plus de fichiers gardés en mémoire dans le téléphone que dans le Worker ; une seule requête par fichier même si plusieurs calculs le demandent
+// Fichiers gardés en mémoire dans le téléphone ; une seule requête par fichier même si plusieurs calculs le demandent
 const BIG = typeof window !== 'undefined' ? 0.6 : 1, inflight = new Map();
 // Dalles : mémoire limitée par la taille réelle des fichiers (une dalle de centre-ville peut peser plusieurs Mo)
 const TILE_BUDGET = typeof window !== 'undefined' ? 20e6 : 400e6, tileW = new Map(); let tileTotal = 0;
@@ -55,7 +55,7 @@ const TILE_BUDGET = typeof window !== 'undefined' ? 20e6 : 400e6, tileW = new Ma
 async function bytesOf(o) {
   let u = new Uint8Array(await o.arrayBuffer());
   if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
-  else if (o && o.httpMetadata && o.httpMetadata.contentEncoding === 'br') { try { u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('brotli'))).arrayBuffer()); } catch {} } // lecture directe dans R2 (Worker) d'un moteur en Brotli
+  else if (o && o.httpMetadata && o.httpMetadata.contentEncoding === 'br') { try { u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('brotli'))).arrayBuffer()); } catch {} } // lecture directe dans R2 d'un moteur en Brotli
   return u;
 }
 const textOf = async (o) => new TextDecoder().decode(await bytesOf(o));
@@ -100,7 +100,7 @@ const on = (bits, si) => !!bits && !!(bits[si >> 3] & (1 << (si & 7)));
 const rtInflight = new Map();
 async function realtime(env, cc) {
   const key = cc || '', c = mem.rt.get(key), age = c ? Date.now() - c.at : Infinity;
-  if (age < (10e3)) return c.data; // téléphone et Worker : index temps réel gardé 10 secondes ; l'intervalle réel des sources est réglé dans Sources
+  if (age < (10e3)) return c.data; // téléphone : index temps réel gardé 10 secondes ; l'intervalle réel des sources est réglé dans Sources
   let p = rtInflight.get(key);
   if (!p) { p = realtimeLoad(env, cc).finally(() => rtInflight.delete(key)); rtInflight.set(key, p); }
   if (c && age < 5 * 60e3) return c.data; // ancienne copie tout de suite, la nouvelle arrive pour la prochaine liste
