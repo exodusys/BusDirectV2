@@ -631,17 +631,42 @@ const H = {
   },
 };
 
-// Copie publique de la liste des sources (sans clés ni en-têtes privés) et de la liste des fichiers de recherche :
-// l'app les lit dans le compartiment public au lieu d'appeler /pubcfg et /search (moins de requêtes Worker).
-// Écrites seulement quand elles changent.
+// Copie publique de la liste des sources (sans clés ni en-têtes privés), de la liste des fichiers de
+// recherche, et du fichier de démarrage groupé pub/start.json : il réunit en UN fichier du compartiment
+// public tous les petits fichiers lus à l'ouverture (listes, meta.json et fichiers de recherche de chaque
+// source, index des pays, manifestes adresses & lieux, couleurs Europe). L'app le lit directement sur R2,
+// en une seule demande, sans passer par le Worker. Écrits seulement quand quelque chose a changé
+// (empreintes vérifiées par head, sans relire les contenus chaque minute).
 async function publishPub(env) {
   const [cfg, st] = await Promise.all([getConfig(env), getStatus(env)]);
-  const feeds = JSON.stringify(cfg.map(({ auth, headers, ...f }) => f));
-  const search = JSON.stringify(cfg.filter((f) => f.kind === 'static' && st[f.id]?.search).map((f) => ({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at })));
-  const sig = feeds.length + ':' + search.length + ':' + [...feeds + search].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0);
+  const feedsArr = cfg.map(({ auth, headers, ...f }) => f);
+  const searchArr = cfg.filter((f) => f.kind === 'static' && st[f.id]?.search).map((f) => ({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at }));
+  const feeds = JSON.stringify(feedsArr), search = JSON.stringify(searchArr);
+  const headKeys = [...cfg.filter((f) => f.kind === 'static').flatMap((f) => [`idx/${f.id}/meta.json`, `idx/${f.id}/search.json`]), 'geo/index.json'];
+  const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
+  const sig = [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
   if ((await env.CFG.get('pub_sig')) === sig) return;
+  const files = { 'pub/feeds.json': feedsArr, 'pub/search.json': searchArr };
+  const readJson = async (k) => { const o = await env.BUCKET.get(k).catch(() => null); return o ? gunzipJson(o).catch(() => null) : null; };
+  await Promise.all(cfg.filter((f) => f.kind === 'static').map(async (f) => {
+    const [meta, srch] = await Promise.all([readJson(`idx/${f.id}/meta.json`), readJson(`idx/${f.id}/search.json`)]);
+    if (meta) files[`idx/${f.id}/meta.json`] = meta;
+    if (srch) files[`idx/${f.id}/search.json`] = srch;
+  }));
+  const geoIndex = await readJson('geo/index.json');
+  if (geoIndex) {
+    files['geo/index.json'] = geoIndex;
+    await Promise.all(Object.keys(geoIndex.countries || {}).map(async (cc) => {
+      if (cc === 'EU') { const colors = await readJson('geo/EU/colors.json'); if (colors) files['geo/EU/colors.json'] = colors; return; }
+      const man = await readJson(`geo/${cc}/manifest.json`);
+      if (man) files[`geo/${cc}/manifest.json`] = man;
+    }));
+  }
+  const bundle = JSON.stringify({ v: 1, at: Date.now(), files });
+  const gz = await new Response(new Blob([bundle]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
   const o = { httpMetadata: { contentType: 'application/json', cacheControl: 'public, max-age=30' } };
   await env.BUCKET.put('pub/feeds.json', feeds, o); await env.BUCKET.put('pub/search.json', search, o);
+  await env.BUCKET.put('pub/start.json', gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } });
   await env.CFG.put('pub_sig', sig);
 }
 // geo/index.json est compressé (gzip) : décompression ici si besoin

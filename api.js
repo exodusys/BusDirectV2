@@ -1,4 +1,4 @@
-import { rtCached, isPolled } from './rtpoll.js';
+import { rtCached, isPolled, rtBundle, RT_FRESH_MS } from './rtpoll.js';
 // API (format de réponse type MOTIS), calculée à partir des GTFS / GTFS-RT
 // stockés sur Cloudflare. Index « fmt 3 » : chaque requête ne lit que quelques petits fichiers
 //   meta.json (quelques Ko) · t/<dalle>.json (arrêts + départs d'une zone) · b/<n>.json (256 courses) · c/<mois>.json (calendrier en bits)
@@ -110,7 +110,11 @@ async function realtimeLoad(env, cc) {
   const feeds = (await config(env)).filter((f) => f.kind === 'rt' && (!cc || !f.country || f.country === cc) && !/gtfs-sa|alert/i.test(f.url)).slice(0, 6);
   if (typeof window !== 'undefined') { // téléphone : seulement les retards des courses affichées (décodées à la demande, pas tout le pays)
     const IX = [];
-    await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), c = await rtCached(env, f.id, polled ? 10 * 60e3 : undefined);
+    const bundle = await rtBundle(env, feeds.map((f) => f.id)).catch(() => null); // une seule demande directe sur R2 pour tous les flux
+    await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), maxAge = polled ? 10 * 60e3 : RT_FRESH_MS;
+      const b = bundle && bundle.get(f.id);
+      if (b) { if (Date.now() - b.at <= maxAge) { if (window.bdCrumb) window.bdCrumb('temps réel groupé : index ' + f.id); IX.push(indexTripUpdates(b.buf)); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } return; }
+      const c = await rtCached(env, f.id, polled ? 10 * 60e3 : undefined); // copie groupée absente : anciens fichiers, toujours directs sur R2
       if (c) { if (window.bdCrumb) window.bdCrumb('temps réel : index ' + f.id); IX.push(indexTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } } catch (e) { if (window.bdLog) window.bdLog('temps réel : erreur ' + e.message); } }));
     const all = new Proxy({}, { get: (t, k) => { if (typeof k !== 'string' || k === '_byKey') return undefined; for (const x of IX) { const v = x.get(k); if (v) return v; } return undefined; },
       has: (t, k) => IX.some((x) => x.has(k)), ownKeys: () => [], getOwnPropertyDescriptor: () => undefined });
@@ -118,10 +122,13 @@ async function realtimeLoad(env, cc) {
     return all;
   }
   const all = {};
+  const bundle = await rtBundle(env, feeds.map((f) => f.id)).catch(() => null);
   await Promise.all(feeds.map(async (f) => {
     try {
       // Copie R2 tenue à jour toutes les 30 s par le cron ; appel direct seulement en secours
       const polled = await isPolled(env, await config(env), f.id);
+      const b = bundle && bundle.get(f.id);
+      if (b) { if (Date.now() - b.at <= (polled ? 10 * 60e3 : RT_FRESH_MS)) Object.assign(all, decodeTripUpdates(b.buf)); return; }
       const c = await rtCached(env, f.id, polled ? 10 * 60e3 : undefined);
       if (c) { if (typeof window !== 'undefined' && window.bdCrumb) window.bdCrumb('temps réel : ' + f.id); Object.assign(all, decodeTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); return; }
       if (polled) return; // jamais d'appel direct pour un flux suivi par le cron (quota du fournisseur)
@@ -995,7 +1002,7 @@ function zonesFor(P) { const z = new Set(), far = P.length > 1 && Math.max(...P.
   for (let i = 1; i < P.length; i++) { const a = P[i - 1], b = P[i], n = Math.ceil(Math.max(Math.abs(a.lat - b.lat), Math.abs(a.lon - b.lon)) / 0.1); for (let k = 1; k < n; k++) add(a.lat + (b.lat - a.lat) * k / n, a.lon + (b.lon - a.lon) * k / n); }
   return z; }
 function zoneAdd(I, la, lo) { const s = ZSET.get(I.id); if (!s) return; for (const z of zonesFor([{ lat: la, lon: lo }])) s.add(z); }
-function rtHashes(I) { const out = I.rtBase ? [I.rtBase] : []; for (const v of [...Object.values(I.rt || {}), ...Object.values(I.rtPrev || {})]) { if (typeof v === 'string') out.push(v); else if (v) out.push(...Object.values(v)); } return [...new Set(out)]; }
+function rtHashes(I) { const out = I.rtBase ? [I.rtBase] : []; for (const v of [...Object.values(I.rt || {}), ...Object.values(I.rtPrev || {})]) { if (typeof v === 'string') out.push(v.split('@')[0]); else if (v) out.push(...Object.values(v).map((h) => String(h).split('@')[0])); } for (const P of Object.values(I.rtPacks || {})) for (const o of P.one || []) if (o && o.h) out.push(o.h); return [...new Set(out)]; }
 // Assemble plusieurs régions en un seul horaire (mêmes numéros d'arrêts et de courses dans toutes les régions ; lignes en double gardées une fois)
 function rtMerge(L) {
   const nS = L[0].nS, keep = [], seen = new Set();
@@ -1136,7 +1143,30 @@ async function rtPackFile(env, I, h, ymd) {
   const [HF, ks] = String(h).split('@'), k = +ks, P = I.rtPacks && I.rtPacks[HF]; if (!P || !P.w[k]) { ENGERR = I.id + ' : morceau ' + h + ' absent du meta'; return null; }
   const CR = typeof window !== 'undefined' && window.bdCrumb ? window.bdCrumb : () => {};
   CR('moteur : fichier unique ' + HF + ', morceau ' + (k + 1) + '/' + P.w.length);
-  const [ub, ug, uw, uc] = await Promise.all([packPart(env, I, HF, 'b', P.b, P.enc), packPart(env, I, HF, 'g', P.g, P.enc), packPart(env, I, HF, 'w' + k, P.w[k], P.enc), P.c ? packPart(env, I, HF, 'c', P.c, P.enc) : null]);
+  // Fichier combiné de la période (base + communes + calendrier + période) : UNE demande directe sur R2
+  // au lieu de 4 lectures par plages. Secours : les plages du fichier unique (ancien index, étalement).
+  let parts = null;
+  const ONE = P.one && P.one[k];
+  if (ONE && ONE.h) {
+    const names = [['b', ONE.b], ['g', ONE.g], ['w' + k, ONE.w], ['c', ONE.c]];
+    if (names.every(([n]) => PACKMEM.has(I.id + '|' + HF + '|' + n))) {
+      parts = await Promise.all(names.map(([n]) => PACKMEM.get(I.id + '|' + HF + '|' + n)));
+    } else {
+      try {
+        const o = await env.BUCKET.get(`idx/${I.id}/o/${ONE.h}.json`);
+        if (!o) throw new Error('fichier combiné absent');
+        const all = new Uint8Array(await o.arrayBuffer());
+        parts = await Promise.all(names.map(async ([n, ol]) => {
+          if (!ol) return null;
+          const u = await unbr(all.subarray(ol[0], ol[0] + ol[1]), P.enc);
+          PACKMEM.set(I.id + '|' + HF + '|' + n, Promise.resolve(u));
+          return u;
+        }));
+      } catch (e) { parts = null; }
+    }
+  }
+  const [ub, ug, uw, uc] = parts ? [parts[0], parts[1], parts[2], parts[3]]
+    : await Promise.all([packPart(env, I, HF, 'b', P.b, P.enc), packPart(env, I, HF, 'g', P.g, P.enc), packPart(env, I, HF, 'w' + k, P.w[k], P.enc), P.c ? packPart(env, I, HF, 'c', P.c, P.enc) : null]);
   // base (arrêts, lignes, directions, changements)
   let BX = BASEMEM.get(I.id + '|' + HF); if (!BX) { const J = JSON.parse(new TextDecoder().decode(ub)), st = stopRows(J.s); let chg = null; if (J.c) { chg = new Int32Array(st.length); for (const [g, t] of Object.entries(J.c)) chg[+g] = t; } BX = { s: st, r: J.r, h: J.h, chg }; if (typeof window !== 'undefined') for (const x of [...BASEMEM.keys()]) if (!x.startsWith(I.id + '|' + HF)) BASEMEM.delete(x); BASEMEM.set(I.id + '|' + HF, BX); }
   // morceau de la semaine : liste des courses communes de chaque jour, puis les courses propres à la semaine

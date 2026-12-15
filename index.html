@@ -4,9 +4,9 @@
 (function(){ const K='bd_calls', KM='bd_calls_m', day=(()=>{ const d=new Date(), z=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()) })(), mon=day.slice(0,7); /* dates locales (pas UTC) */ let D,M; try{ D=JSON.parse(localStorage.getItem(K)||'null'); M=JSON.parse(localStorage.getItem(KM)||'null') }catch{} if(!D||D.day!==day) D={day,w:{},r:{}}; if(!M||M.mon!==mon) M={mon,w:{},r:{}}; const wk=(()=>{ const d=new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate()-((d.getDay()+6)%7)); const z=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()) })(); let W; try{ W=JSON.parse(localStorage.getItem('bd_calls_w')||'null') }catch{} if(!W||W.wk!==wk) W={wk,w:{},r:{}}; // semaine : du lundi au dimanche
   const S={w:{},r:{}, t0:Date.now()}; window.bdCalls={S,D,W,M};
   const cat=(u)=>{ let x; try{ x=new URL(u,location.href) }catch{ return null } const h=x.hostname, p=decodeURIComponent(x.pathname);
-    const r2k=(k)=>/^idx\/[^/]+\/meta\.json/.test(k)?'Index des horaires (meta.json)':/^idx\/[^/]+\/o\//.test(k)?'Moteur des horaires':/^idx\//.test(k)?'Autres fichiers d’horaires':/^geo\/index\.json/.test(k)?'Liste des pays (adresses)':/^geo\/[^/]+\/manifest/.test(k)?'Manifeste adresses & lieux':/^geo\/[^/]+\/o\/.*\.bin/.test(k)?'Moteur adresses & lieux':/^geo\//.test(k)?'Autres fichiers adresses':/^pub\//.test(k)?'Liste des sources (pub)':/^rt\//.test(k)?'Copies temps réel':/^cfg\//.test(k)?'Configuration':k.split('/')[0]||'autre';
+    const r2k=(k)=>k==='pub/start.json'?'Démarrage groupé (listes, index, manifestes)':k==='rt/all.pb'?'Temps réel groupé':/^idx\/[^/]+\/meta\.json/.test(k)?'Index des horaires (meta.json)':/^idx\/[^/]+\/o\//.test(k)?'Moteur des horaires':/^idx\//.test(k)?'Autres fichiers d’horaires':/^geo\/index\.json/.test(k)?'Liste des pays (adresses)':/^geo\/[^/]+\/manifest/.test(k)?'Manifeste adresses & lieux':/^geo\/[^/]+\/o\/.*\.bin/.test(k)?'Moteur adresses & lieux':/^geo\//.test(k)?'Autres fichiers adresses':/^pub\//.test(k)?'Liste des sources (pub)':/^rt\//.test(k)?'Copies temps réel':/^cfg\//.test(k)?'Configuration':k.split('/')[0]||'autre';
     if(/r2\.dev$/.test(h)||/r2\.cloudflarestorage/.test(h)) return ['r',r2k(p.replace(/^\//,''))];
-    if(/workers\.dev$/.test(h)||(typeof CF_WORKER!=='undefined'&&u.startsWith(CF_WORKER))){ if(p.startsWith('/r2/')) return ['r',r2k(p.slice(4))+' (via Worker)'];
+    if(/workers\.dev$/.test(h)){ if(p.startsWith('/r2/')) return ['r',r2k(p.slice(4))+' (via Worker)'];
       const seg='/'+(p.split('/')[1]||''); const L={'/plan':'Calcul de trajet (serveur)','/rt':'Temps réel','/realtime':'Temps réel','/search':'Recherche d’arrêts','/public':'Adresse R2 publique','/pubcfg':'Configuration publique','/geo':'Adresses & lieux (état)','/feeds':'Sources','/status':'État des sources','/stoptimes':'Horaires d’un arrêt','/trip':'Course','/probe':'Test d’adresse'};
       return ['w',(L[seg]||seg)] } return null };
   const add=(u)=>{ const c=cat(u); if(!c) return; const [k,n]=c; S[k][n]=(S[k][n]||0)+1; D[k][n]=(D[k][n]||0)+1; W[k][n]=(W[k][n]||0)+1; M[k][n]=(M[k][n]||0)+1; clearTimeout(add._t); add._t=setTimeout(()=>{ try{ localStorage.setItem(K,JSON.stringify(D)); localStorage.setItem(KM,JSON.stringify(M)); localStorage.setItem('bd_calls_w',JSON.stringify(W)) }catch{} },1500) };
@@ -128,7 +128,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
    - fichiers adresses & lieux (geo/<pays>/o/<n°>.bin, nom = contenu) : gardés jusqu'à une nouvelle version
    - demandes simultanées du même fichier : une seule demande réseau */
 (()=>{ const F=window.fetch.bind(window), INF=new Map(), DEFAULT_TTL=2*864e5, CN='bd-small',
-  RJ=/\/(geo\/EU\/colors\.json|geo\/index\.json|geo\/[^/?]+\/manifest\.json|idx\/[^/?]+\/meta\.json|pub\/feeds\.json)(\?|$)/, RB=/\/geo\/[A-Z]{2}\/o\/[0-9a-f]+\.bin(\?|$)/;
+  RJ=/\/(geo\/EU\/colors\.json|geo\/index\.json|geo\/[^/?]+\/manifest\.json|idx\/[^/?]+\/meta\.json|pub\/(feeds|start)\.json)(\?|$)/, RB=/\/geo\/[A-Z]{2}\/o\/[0-9a-f]+\.bin(\?|$)/;
  const norm=u=>u.replace(/([?&])t=\d+&?/,'$1').replace(/([?&])cors=1&?/,'$1').replace(/[?&]$/,'');
  // La durée du Cache Storage téléphone est exactement celle du réglage Sources « Durée téléchargée par téléphone » (meta.rtb, en jours).
  const phoneCacheTtl=()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:DEFAULT_TTL }catch{ return DEFAULT_TTL } }; window.bdPhoneTtl=phoneCacheTtl;
@@ -194,19 +194,21 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
 
 <script>
  
-// Toutes les données passent par le Worker Cloudflare (réglable via localStorage 'bd_cf_worker')
-const CF_WORKER = (()=>{try{return (localStorage.getItem('bd_cf_worker')||'').replace(/\/$/,'')}catch{return ''}})() || 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
-const API = CF_WORKER + '/api';
-const BD_BUILD='2026-12-14-pub1'; // version de la page (affichée dans les messages d'erreur)
-/* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public quand il est configuré
-   (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée). */
-let R2_PUBLIC=(()=>{try{return localStorage.getItem('bd_r2_public')||''}catch{return ''}})();
-if(!R2_PUBLIC) fetch(CF_WORKER+'/public').then(r=>r.ok?r.json():null).then(j=>{ if(j&&j.base!==undefined){ R2_PUBLIC=String(j.base||'').replace(/\/$/,''); try{localStorage.setItem('bd_r2_public',R2_PUBLIC)}catch{} } }).catch(()=>{});
+// RIEN ne passe par le Worker : toutes les données sont lues directement sur le compartiment R2 public,
+// et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
+// elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
+const API = 'https://busdirect.local/api';
+const BD_BUILD='2026-12-15-direct1'; // version de la page (affichée dans les messages d'erreur)
+/* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
+   (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
+   Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
+let R2_PUBLIC=(()=>{try{return (localStorage.getItem('bd_r2_public')||'').replace(/\/$/,'')}catch{return ''}})()
+  || 'https://pub-a30426a765f644d5abe4071160287a10.r2.dev';
 // « ?cors=1 » : nouvelle adresse de cache, pour ne pas réutiliser une réponse gardée par Safari avant l'ajout de la règle CORS
 const r2url=k0=>{ const [k,ver]=String(k0).split('#'); /* « fichier#version » : nouvelle adresse à chaque nouvelle version (le cache du téléphone ne sert jamais un ancien fichier) */
-  return (R2_PUBLIC?R2_PUBLIC+'/':CF_WORKER+'/r2/')+k.split('/').map(encodeURIComponent).join('/')+(R2_PUBLIC?'?cors=1'+(ver?'&v='+encodeURIComponent(ver):''):'') };
-/* Lecture d'un fichier R2 : uniquement le compartiment public quand il est configuré (jamais de repli sur le Worker,
-   pour ne pas consommer ses requêtes) ; une erreur s'affiche s'il est injoignable (ex. règle CORS absente). */
+  return R2_PUBLIC+'/'+k.split('/').map(encodeURIComponent).join('/')+'?cors=1'+(ver?'&v='+encodeURIComponent(ver):'') };
+/* Lecture d'un fichier R2 : uniquement le compartiment public, jamais le Worker ;
+   une erreur s'affiche s'il est injoignable (ex. règle CORS absente). */
 // Au plus 10 lectures simultanées (l'adresse r2.dev limite le débit) ; 3 nouvelles tentatives espacées en cas d'échec
 let r2Active=0; const r2Wait=[];
 const r2Slot=()=>new Promise(r=>{ if(r2Active<24){ r2Active++; r() } else r2Wait.push(r) });
@@ -216,7 +218,7 @@ const R2_IMMUTABLE=k=>/\/o\/[0-9a-f]{8,}\.(json|bin)$/.test(k);
 let r2CacheP=null; const r2Cache=()=>r2CacheP||(r2CacheP=(self.caches?caches.open('bd-r2-v1'):Promise.resolve(null)).catch(()=>null));
 async function r2fetch(k){
   if(R2_IMMUTABLE(k)){ const c=await r2Cache(); if(c){ const hit=await c.match(k).catch(()=>null);
-    const ttl=phoneCacheTtl();
+    const ttl=(window.bdPhoneTtl?window.bdPhoneTtl():2*864e5);
     const at=hit&&+(hit.headers.get('X-BD-At')||0);
     if(hit&&at&&Date.now()-at<ttl) return hit;
     if(hit) await c.delete(k).catch(()=>{});
@@ -229,8 +231,39 @@ async function r2fetch(k){
     return new Response(buf,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream'}}) } }
   return r2fetchNet(k);
 }
+/* Démarrage groupé : pub/start.json réunit en UN fichier du compartiment public tous les petits fichiers
+   lus à l'ouverture (liste des sources, liste et fichiers de recherche d'arrêts, meta.json de chaque source,
+   index des pays et manifestes adresses & lieux, couleurs Europe). Il est préparé à l'avance côté publication
+   (même tâche de fond qui écrivait déjà pub/feeds.json et pub/search.json) ; l'app le lit directement sur R2,
+   en une seule demande, puis sert ces fichiers depuis la mémoire. S'il n'existe pas encore, chaque fichier
+   est lu directement sur R2 comme avant. Aucune demande ne passe par le Worker dans les deux cas. */
+const BD_START_KEYS=/^(pub\/(feeds|search)\.json|idx\/[^/]+\/(meta|search)\.json|geo\/(index\.json|EU\/colors\.json|[^/]+\/manifest\.json))$/;
+let bdStart=null, bdStartP=null;
+function bdStartLoad(){
+  return bdStartP||=(async()=>{
+    try{
+      const r=await r2fetchDirect('pub/start.json');
+      if(!r||!r.ok) return null;
+      const j=await r.json();
+      if(!j||typeof j.files!=='object') return null;
+      bdStart=j;
+      for(const [k,v] of Object.entries(j.files)) if(/meta\.json$/.test(k)&&v&&+v.rtb>0){ try{ localStorage.setItem('bd_ttl',String(Math.max(2,+v.rtb)*864e5)) }catch{} break }
+      return j;
+    }catch{ return null }
+  })();
+}
 async function r2fetchNet(k){
-  // Lecture directe sur le compartiment public (r2url) : aucune requête Worker, donc la limite de 100 000 requêtes par jour n'est pas consommée.
+  if(BD_START_KEYS.test(k)){
+    const b=await Promise.race([bdStartLoad(),new Promise(r=>setTimeout(()=>r(null),8000))]).catch(()=>null);
+    const v=b&&b.files?b.files[k]:undefined;
+    if(v!==undefined) return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}});
+    if(b&&b.files&&!(k in b.files)&&/^(idx\/[^/]+\/(meta|search)\.json|geo\/[^/]+\/manifest\.json|geo\/EU\/colors\.json)$/.test(k))
+      return new Response(null,{status:404}); /* absent du fichier groupé = absent de R2, pas de demande en plus */
+  }
+  return r2fetchDirect(k);
+}
+async function r2fetchDirect(k){
+  // Lecture directe sur le compartiment public (r2url) : aucune requête Worker.
   // Aucun repli sur le Worker : si le fichier public est injoignable (ex. règle CORS absente), l'erreur s'affiche.
   let lastErr;
   for(let a=0;a<4;a++){
@@ -530,7 +563,7 @@ function loadStopIdx(){
   if(gtfsIdx) return Promise.resolve(gtfsIdx);
   return gtfsIdxP||=(async()=>{
     // fichiers de recherche des arrêts : lus dans le compartiment public (plus d'appel au Worker)
-    let list=await r2json('pub/search.json').catch(()=>null); if(!list) list=await (await fetch(CF_WORKER+'/search')).json();
+    const list=await r2json('pub/search.json').catch(()=>null)||[]; // dans le fichier de démarrage groupé, sinon direct sur R2
     const files=await Promise.all(list.map(x=>r2json('idx/'+x.id+'/search.json').catch(()=>null)));
     const out=[];
     for(const F of files) if(F) for(const [name,lat,lon,g,k] of F.s) out.push({name,lat,lon,id:F.f+'|'+g+'|'+k,key:snrm(name),c:F.c});
@@ -770,7 +803,7 @@ function localApi(){
       let u=new Uint8Array(await r.arrayBuffer()); if(r.status===200&&u.length>len) u=u.slice(off,off+len); /* serveur sans Range : on découpe */
       if(c&&u.length===len) c.put(ck,new Response(u,{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); return u };
     const env={ range, BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } }, has:async k=>{ if(MEM.has(k)) return true; try{ const c=await r2Cache(); return !!(c&&await c.match(k)) }catch{ return false } }, // fichier déjà dans le téléphone ?
-      CFG:{ get:async k=>{ if(k!=='feeds') return null; /* liste des sources : compartiment public (le Worker seulement si le fichier n'existe pas encore) */ const p=await r2fetchNet('pub/feeds.json').catch(()=>null); if(p&&p.ok) return p.text(); const r=await f0(CF_WORKER+'/pubcfg'); return r.ok?r.text():'[]' }, put:async()=>{} } };
+      CFG:{ get:async k=>{ if(k!=='feeds') return null; /* liste des sources : fichier de démarrage groupé, sinon compartiment public direct */ const p=await r2fetchNet('pub/feeds.json').catch(()=>null); return p&&p.ok?p.text():'[]' }, put:async()=>{} } };
     const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r,lat,lon,pts)=>m.warmEngine?m.warmEngine(env,r,lat??pos?.lat,lon??pos?.lon,pts):null; run.engineInfo=()=>m.engineInfo?m.engineInfo(env):[]; run.kindsOf=()=>m.kindsOf?m.kindsOf(env):new Map(); run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b,pts)=>m.warmLight?m.warmLight(env,a,b,pts):null; window.bdRelease=m.releaseMem||null; return run;
   }).catch(e=>{ localApiP=null; throw e });
 }
@@ -817,9 +850,8 @@ window.fetch=async(u,o={})=>{
       if(/\/plan$/.test(path)&&!url.searchParams.get('par')){ const prev=window.__planQ||Promise.resolve(); let done; window.__planQ=new Promise(r=>done=r); await prev.catch(()=>{}); try{ return await run(path,url.searchParams) } finally{ done() } }
       return await run(path,url.searchParams) }
     catch(e){ console.warn('Calcul local impossible :',e);
-      // Le Worker gratuit ne peut pas calculer les longs trajets (10 ms de calcul) : on affiche la vraie erreur plutôt que de l'appeler
-      if(/\/(plan|trip|stoptimes)\b/.test(u)) return new Response(JSON.stringify({error:'calcul dans le téléphone : '+(e&&e.message||e)}),{status:500,headers:{'Content-Type':'application/json'}}); }
-    if(!o.signal&&window.AbortController){ const c=new AbortController(); const t=setTimeout(()=>c.abort(),15000); return f0(u,{...o,signal:c.signal}).finally(()=>clearTimeout(t)) }
+      // Aucun repli sur le Worker : le calcul se fait dans le téléphone, on affiche la vraie erreur
+      return new Response(JSON.stringify({error:'calcul dans le téléphone : '+(e&&e.message||e)}),{status:500,headers:{'Content-Type':'application/json'}}); }
   }
   return f0(u,o);
 };
@@ -1173,12 +1205,8 @@ async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdC
     setListTitle();
     renderJourneyList(); { const liveCandidates=lastJourneys.filter(it=>(it.legs||[]).some(l=>l.mode!=='WALK'&&l.tripId&&+new Date(l.endTime)>Date.now()-30*60000 /* toutes les étapes à venir (avant : seulement dans les 30 min) */)).slice(0,5); Promise.all(liveCandidates.map(liveRefreshIt)).then(r=>{ if(r.some(Boolean)&&gen===jGen) renderJourneyList() }) }    
   }catch(e){
-    // Diagnostic : le Worker répond-il encore ? (« Load failed » sans détail = Cloudflare a coupé la requête, souvent la limite CPU)
-    if(/connexion impossible/.test(window.planErr||'')){ try{ const ctl=new AbortController(); setTimeout(()=>ctl.abort(),6000);
-      const r=await fetch(CF_WORKER+'/search',{signal:ctl.signal,cache:'no-store'});
-      window.planErr+=r.ok?' — le Worker répond, mais le calcul du trajet a été coupé par Cloudflare : limite de calcul (10 ms CPU) du forfait gratuit dépassée':' — le Worker répond avec une erreur '+r.status;
-    }catch(e2){ window.planErr+=' — le Worker ne répond plus du tout : vérifie le dernier déploiement dans Cloudflare (Workers → busdirectv2 → Deployments)' } }
-    if(gen===jGen&&(first||!lastJourneys.length)) box.innerHTML='<div class="card glass empty">Le serveur d’horaires BusDirect (Cloudflare) ne répond pas. Vérifie que des sources sont installées et indexées, puis appuie sur Maintenant pour réessayer.'+(window.planErr?'<div style="font-size:12px;opacity:.7;margin-top:8px">Détail : '+esc(window.planErr)+' · version '+BD_BUILD+'</div>':'')+'</div>'; }
+    if(/connexion impossible/.test(window.planErr||'')) window.planErr+=' — vérifie la connexion et que les fichiers sont bien dans le compartiment R2 public';
+    if(gen===jGen&&(first||!lastJourneys.length)) box.innerHTML='<div class="card glass empty">Les horaires BusDirect n’ont pas pu être lus dans le téléphone. Vérifie que des sources sont installées et indexées, puis appuie sur Maintenant pour réessayer.'+(window.planErr?'<div style="font-size:12px;opacity:.7;margin-top:8px">Détail : '+esc(window.planErr)+' · version '+BD_BUILD+'</div>':'')+'</div>'; }
   finally{ if(gen===jGen){ loading=false; $('#jrHead').classList.remove('busy'); if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>' } }
 }
 let shown=5;
@@ -3800,12 +3828,14 @@ const covKnown=()=>new Set([...((S.cov?.codes)||[]).map(ccFlag)]);
 async function updateCoverage(force){
   S.cov=S.cov||{}; if(!force&&S.cov.at&&Date.now()-S.cov.at<30*60e3){ renderCovStat(); return }
   try{
-    const r=await fetch(CF_WORKER+'/feeds',{cache:'no-store'}); if(!r.ok) throw 0; const all=(await r.json()).feeds||[];
-    // Seules les sources réellement en ligne (index prêt) comptent
-    const feeds=all.filter(f=>f.kind==='static'&&!/^erreur/.test(f.stat?.status||'')&&(f.stat||f.size)); // fichier GTFS présent sur Cloudflare (indexé ou en cours)
+    const all=await r2json('pub/feeds.json').catch(()=>null); if(!all) throw 0;
+    const search=await r2json('pub/search.json').catch(()=>null)||[];
+    const online=new Set(search.map(x=>x.id));
+    // Seules les sources réellement en ligne (index prêt, fichier de recherche publié) comptent
+    const feeds=all.filter(f=>f.kind==='static'&&online.has(f.id));
     const live=all.filter(f=>f.kind==='rt');
-    const list=feeds.map(f=>({id:f.id,name:f.name,cc:String(f.country||'').toUpperCase(),att:f.attribution||'',lic:f.license||'',net:(f.stat?.agencies||[]).slice(0,6).join(', ')||f.network||'',city:f.city||'',modes:f.stat?.modes||f.modes||[],up:f.updated||f.stat?.at||null,idx:f.stat?.running?'indexation en cours':f.queued||!f.stat?'en attente d’indexation':'',
-      rt:live.some(x=>String(x.country||'').toUpperCase()===String(f.country||'').toUpperCase())}));
+    const list=feeds.map(f=>{ const meta=(typeof bdStart!=='undefined'&&bdStart&&bdStart.files)?bdStart.files['idx/'+f.id+'/meta.json']:null; return {id:f.id,name:f.name,cc:String(f.country||'').toUpperCase(),att:f.attribution||meta?.attribution||'',lic:f.license||meta?.license||'',net:(meta?.agencies||[]).slice(0,6).join(', ')||f.network||'',city:f.city||'',modes:f.modes||[],up:meta?.built||f.updated||null,idx:'',
+      rt:live.some(x=>String(x.country||'').toUpperCase()===String(f.country||'').toUpperCase())} });
     const sig=list.map(x=>x.id+'@'+x.up).sort().join('|');
     const prevSig=S.cov.sig; S.cov.list=list; S.cov.sig=sig;
     if(prevSig&&prevSig!==sig){ const old=new Set(prevSig.split('|').map(x=>x.split('@')[0])), nw=list.filter(x=>!old.has(x.id));
