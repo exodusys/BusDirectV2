@@ -164,19 +164,24 @@
   }
   // Déclenchement en workflow_dispatch : un jeton fin avec la seule permission
   // « Actions : Read and write » suffit (repository_dispatch exigerait « Contents : write »).
-  const WF = { 'busdirect-index': ['busdirect-index.yml', { what: 'gtfs' }],
-               'busdirect-geo': ['busdirect-index.yml', { what: 'adresses' }],
-               'busdirect-rt': ['busdirect-rt.yml', null] };
+  const WF = { 'busdirect-index': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'gtfs' }],
+               'busdirect-geo': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'adresses' }],
+               'busdirect-rt': [['busdirect-rt.yml', 'workflow-busdirect-rt.yml'], null] };
   let ghBranch = null;
   async function dispatch(type) {
-    const [file, inputs] = WF[type] || [];
-    if (!file) throw new Error('workflow inconnu : ' + type);
+    const [files, inputs] = WF[type] || [];
+    if (!files) throw new Error('workflow inconnu : ' + type);
     if (!ghBranch) { const r = await gh(''); ghBranch = (r.ok && (await r.json()).default_branch) || 'main'; }
-    const r = await gh('/actions/workflows/' + file + '/dispatches', { method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(inputs ? { ref: ghBranch, inputs } : { ref: ghBranch }) });
-    if (!r.ok) throw new Error('GitHub ' + r.status + ' : vérifie le dépôt (' + ghRepo() + '), le fichier .github/workflows/' + file + ' sur la branche ' + ghBranch + ' et la permission « Actions : Read and write » du jeton');
-    return true;
+    let last = 0;
+    for (const file of files) {
+      const r = await gh('/actions/workflows/' + file + '/dispatches', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(inputs ? { ref: ghBranch, inputs } : { ref: ghBranch }) });
+      if (r.ok) return true;
+      last = r.status;
+      if (r.status !== 404) break; // 404 = ce nom de fichier n'existe pas dans le dépôt : essayer l'autre
+    }
+    throw new Error('GitHub ' + last + ' : vérifie le dépôt (' + ghRepo() + '), la présence de .github/workflows/' + files[0] + ' sur la branche ' + ghBranch + ' et la permission « Actions : Read and write » du jeton');
   }
   const kickIndex = async () => { try { await dispatch('busdirect-index'); return null; } catch (e) { console.warn(e.message); return e.message; } };
   async function publish() {
