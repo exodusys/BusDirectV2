@@ -30,7 +30,7 @@ Le compartiment public ne sert qu'un objet par demande : le regroupement se fait
 3. **Temps réel groupé** — `rt/all.pb` réunit toutes les copies GTFS-RT, réécrit quand un flux change. **1 demande par cycle** au lieu d'une par flux ; les copies individuelles restent en secours.
 4. **Adresses & lieux** — manifestes dans le fichier de démarrage ; moteurs géographiques immuables directs, gardés dans le téléphone.
 
-Résultat typique : **1 démarrage + 1 moteur + 1 temps réel par cycle**, tout en direct sur R2, **0 demande Worker** (le compteur de Paramètres → Données ne montre plus que R2).
+Résultat typique : **1 démarrage + 1 moteur + 1 temps réel par cycle**, tout en direct sur R2, **0 demande Worker** (le compteur de Paramètres → Données ne montre plus que R2). À l'ouverture, seul le moteur des **parcours des dalles** est préchargé (aucune dalle = aucun moteur) ; les autres sources ne sont téléchargées qu'à la demande d'un calcul qui les concerne.
 
 ## Cache téléphone
 

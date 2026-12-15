@@ -1059,6 +1059,7 @@ function supersededToday(all, x) { if (typeof window === 'undefined') return fal
   return all.some((o) => o !== x && o.id !== x.id && (o.country || '') === (x.country || '') && o.rt && fst(o) <= today && fst(o) > fst(x)); }
 async function engineLoad(env, t, pts) { // seulement les sources (pays/régions) qui couvrent les points donnés
   const P = (pts || []).filter((p) => p && isFinite(p.lat) && isFinite(p.lon));
+  if (typeof window !== 'undefined' && !P.length && !ONLY) return []; // téléphone : sans point de parcours, aucun moteur téléchargé
   if (P.length) { const Z = zonesFor(P), PH = typeof window !== 'undefined'; for (const x of await infos(env)) { const s = (!PH && ZSET.get(x.id)) || new Set(); for (const z of Z) s.add(z); if (s.size > 40) { s.clear(); for (const z of Z) s.add(z); } ZSET.set(x.id, s); } } // téléphone : régions du trajet en cours seulement (avant : celles de toutes les recherches précédentes s'ajoutaient)
   const ALLI = await infos(env); let L = ONLY ? ALLI.filter((x) => x.id === ONLY && x.rt && x.rt[localYmd(x.tz, t)]) // réseaux combinés : la source demandée, même si un autre réseau du même pays existe
     : oneFeedPerDay(ALLI.filter((x) => x.rt && x.rt[localYmd(x.tz, t)] && !supersededToday(ALLI, x) && (!P.length || P.some((p) => inBox(x, p, 0.05)))), (x) => localYmd(x.tz, t));
@@ -1066,7 +1067,7 @@ async function engineLoad(env, t, pts) { // seulement les sources (pays/régions
   if (typeof window !== 'undefined' && L.length > 1 && P.length) { const ar = (x) => (x.bbox ? (x.bbox[2] - x.bbox[0]) * (x.bbox[3] - x.bbox[1]) : 1e9), near = (x, p) => { try { return x.tileSet && x.tileSet.size ? tilesAround(x, p, 1500).length > 0 : inBox(x, p, 0.05); } catch { return inBox(x, p, 0.05); } };
     // d'abord les sources qui ont vraiment des arrêts près du départ (dalles), puis près de l'arrivée ; la plus petite zone en cas d'égalité
     const c0 = L.filter((x) => near(x, P[0])), c1 = c0.length ? c0 : P[1] ? L.filter((x) => near(x, P[1])) : []; L = [(c1.length ? c1 : L).sort((a, b) => ar(a) - ar(b))[0]]; }
-  await Promise.all(L.map((x) => rtData(env, x, localYmd(x.tz, t)).catch((e) => { ENGERR = x.id + ' : ' + (e && e.message || e); return null; }))); }
+  await Promise.all(L.map((x) => rtData(env, x, localYmd(x.tz, t)).catch((e) => { ENGERR = x.id + ' : ' + (e && e.message || e); return null; }))); return L; }
 // Départs d'un arrêt calculés depuis le moteur (lignes qui passent à l'arrêt + courses qui roulent ce jour-là)
 async function engineDeps(env, ref, t0, t1, withLast) {
   if (ref.s && isFinite(+ref.s[2])) zoneAdd(ref.I, +ref.s[2], +ref.s[3]); // région de l'arrêt (moteur découpé)
@@ -1425,7 +1426,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTr
 
 async function stoptimes(env, q) {
   const t0 = +new Date(q.get('time') || Date.now()), n = Math.min(+q.get('n') || 20, 100);
-  { const st = String(q.get('stopId') || ''), I0 = (await infos(env)).find((x) => st.startsWith(x.id + '_') || st.startsWith(x.id + '|') || st.startsWith(x.id + ':')); if (I0 && I0.rt && I0.rt[localYmd(I0.tz, t0)] && !supersededToday(await infos(env), I0)) await rtData(env, I0, localYmd(I0.tz, t0)).catch(() => null); else await engineLoad(env, t0); }
+  { const st = String(q.get('stopId') || ''), I0 = (await infos(env)).find((x) => st.startsWith(x.id + '_') || st.startsWith(x.id + '|') || st.startsWith(x.id + ':')); if (I0 && I0.rt && I0.rt[localYmd(I0.tz, t0)] && !supersededToday(await infos(env), I0)) await rtData(env, I0, localYmd(I0.tz, t0)).catch(() => null); else if (q.get('center')) { const [la, lo] = q.get('center').split(',').map(Number); if (isFinite(la) && isFinite(lo)) await engineLoad(env, t0, [{ lat: la, lon: lo }]); } }
   let refs = [];
   if (q.get('stopId')) { const p = await parsePlace(env, q.get('stopId')); if (p?.ref) refs = [p.ref]; }
   else if (q.get('center')) { const [la, lo] = q.get('center').split(',').map(Number); refs = await nearStops(env, { lat: la, lon: lo }, +q.get('radius') || 100, 10); }
@@ -1537,12 +1538,11 @@ export async function usedIndex(env) {
 // et temps réel en arrière-plan → la première recherche n'attend presque plus le réseau
 // libère toute la mémoire du moteur (appelé quand la page se ferme ou se recharge : Safari libère ainsi l'ancienne page avant de charger la nouvelle)
 export function releaseMem() { try { XMEM.clear(); BASEMEM.clear(); PACKMEM.clear(); rtMem.clear(); ENG.clear(); ENGDAYS.clear(); mem.rt.clear(); } catch {} }
-export async function warmLight(env, lat, lon, pts) { // préchargement à l'ouverture : seulement le moteur du jour pour les points des parcours enregistrés + position
-  const I = await infos(env);
-  const P = Array.isArray(pts) && pts.length ? pts.filter(p => p && isFinite(p.lat) && isFinite(p.lon))
-    : (isFinite(lat) && isFinite(lon) ? [{ lat: +lat, lon: +lon }] : null);
-  await engineLoad(env, Date.now(), P); // uniquement les sources qui couvrent ces points
-  [...new Set(I.map((x) => x.country))].forEach((cc) => realtime(env, cc).catch(() => {}));
+export async function warmLight(env, lat, lon, pts) { // préchargement à l'ouverture : uniquement le moteur des parcours des dalles
+  const P = Array.isArray(pts) ? pts.filter(p => p && isFinite(p.lat) && isFinite(p.lon)) : [];
+  if (!P.length) return; // aucune dalle : aucun moteur, aucun temps réel téléchargés
+  const L = await engineLoad(env, Date.now(), P); // la source la plus locale couvrant les dalles
+  [...new Set((L || []).map((x) => x.country))].forEach((cc) => realtime(env, cc).catch(() => {}));
 }
 // Moteur rapide : retélécharge l'horaire du jour de chaque source (après « Vider le cache »)
 // Fichier du moteur utilisé aujourd'hui par chaque source (affiché dans Paramètres)
@@ -1555,14 +1555,14 @@ export async function engineInfo(env) {
     const zw = ZSET.get(x.id), zk = typeof v === 'object' ? Object.keys(v).filter((z) => !zw || zw.has(z)) : null, h = typeof v === 'object' ? (zk.length ? v[zk[0]] : Object.values(v)[0]) : v;
     const days = Object.keys(x.rt).filter((k) => JSON.stringify(x.rt[k]) === JSON.stringify(v)).map(Number).sort(); return { id: x.id, name: x.name, y, h, fut, key: `idx/${x.id}/o/${h}.json`, d0: days[0], d1: days[days.length - 1], built: x.built, zones: zk ? zk.length : 0, zonesAll: zk ? Object.keys(v).length : 0 }; })(x)) }));
 }
-export async function warmEngine(env, reset, lat, lon, pts) { // après « Vider » : uniquement les fichiers liés aux parcours enregistrés + position
+export async function warmEngine(env, reset, lat, lon, pts) { // après « Vider » : uniquement le moteur des parcours des dalles
   if (reset) { rtMem.clear(); mem.infos.clear(); ENG.clear(); ENGDAYS.clear(); PACKMEM.clear(); BASEMEM.clear(); XMEM.clear(); }
-  const P = Array.isArray(pts) && pts.length ? pts.filter(p => p && isFinite(p.lat) && isFinite(p.lon))
-    : (isFinite(lat) && isFinite(lon) ? [{ lat: +lat, lon: +lon }] : null);
+  const P = Array.isArray(pts) ? pts.filter(p => p && isFinite(p.lat) && isFinite(p.lon)) : [];
+  if (!P.length) return;
   await engineLoad(env, Date.now(), P); // rien d'autre : pas de téléchargement global
 }
-export async function warm(env) {
-  const I = await infos(env);
+export async function warm(env) { // temps réel des seuls moteurs déjà chargés (parcours des dalles / en cours)
+  const I = (await infos(env)).filter((x) => ENG.has(x.id));
   await Promise.all([...new Set(I.map((x) => x.country))].map((cc) => realtime(env, cc).catch(() => {})));
 }
 export async function handleApi(env, path, q) {

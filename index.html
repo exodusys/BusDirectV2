@@ -196,7 +196,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-15-groupe2'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-15-dalles'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -301,19 +301,12 @@ let pos = null, selDest = null, uploadTarget = null, lastJourneys = [];
 const save = () => { store.set('dests',S.dests); store.set('tracked',S.tracked); store.set('settings',S.settings); };
 
 // Points des parcours enregistrés (destinations + suivis) + position actuelle → limite les téléchargements après « Vider »
-function savedRoutePoints(){
+function tileRoutePoints(){ /* parcours des dalles uniquement : destinations des dalles + position de départ, rien d'autre */
   const pts = [];
   const add = (lat, lon) => { if (isFinite(lat) && isFinite(lon)) pts.push({ lat: +lat, lon: +lon }); };
-  try { if (pos) add(pos.lat, pos.lon); } catch {}
   try { (S.dests || []).forEach(d => { if (d) add(d.lat, d.lon); if (d && d.stop) add(d.stop.lat, d.stop.lon); }); } catch {}
-  try { (S.tracked || []).forEach(t => {
-    if (t.from) add(t.from.lat, t.from.lon);
-    if (t.dest) add(t.dest.lat, t.dest.lon);
-    (t.it && t.it.legs || []).forEach(l => {
-      if (l.from) add(l.from.lat, l.from.lon);
-      if (l.to) add(l.to.lat, l.to.lon);
-    });
-  }); } catch {}
+  if (!pts.length) return pts; /* aucune dalle : aucun moteur à précharger */
+  try { if (pos) pts.unshift({ lat: +pos.lat, lon: +pos.lon }); } catch {}
   // dédoublonnage grossier
   const seen = new Set(); return pts.filter(p => { const k = p.lat.toFixed(4)+','+p.lon.toFixed(4); if (seen.has(k)) return false; seen.add(k); return true; });
 }
@@ -824,7 +817,7 @@ setTimeout(()=>{ (window.requestIdleCallback||setTimeout)(()=>cleanR2Cache()) },
 // Préchargement 1 s après l'ouverture : la première recherche de parcours trouve déjà l'index et les arrêts du quartier
 // nettoyage automatique du cache : fichiers moteur d'horaires plus utilisés (ancien horaire, ancienne version), sauf ceux des prochains jours
 async function autoCleanIdx(){ try{ if(!self.caches) return; const run=await localApi(); const E=await (run.engineInfo?run.engineInfo():[]); if(!E||!E.length) return;
-  const keep=new Set(); for(const e of E){ const cur=e.chosen!==false; if(e.h&&cur) keep.add(String(e.h).split('@')[0]); if(e.base&&(cur||!e.h)) keep.add(e.base); /* fichier commun des arrêts et lignes (v5) */ if(cur||!e.h) for(const h of Object.keys(e.fut||{})) keep.add(String(h).split('@')[0]) } // ancien horaire remplacé par le plus récent : ses fichiers ne sont pas gardés
+  const keep=new Set(); for(const e of E){ const cur=e.chosen!==false; if(e.h&&cur) keep.add(String(e.h).split('@')[0]); if(e.base&&(cur||!e.h)) keep.add(e.base); /* fichier commun des arrêts et lignes (v5) */ if(cur||!e.h) for(const h of Object.keys(e.fut||{})) keep.add(String(h).split('@')[0]); if(cur||!e.h) for(const pk of Object.values(e.packs||{})) for(const o of pk.one||[]) if(o&&o.h) keep.add(o.h) } // ancien horaire remplacé par le plus récent : ses fichiers ne sont pas gardés
   if(!keep.size) return; let n=0, b=0;
   for(const name of (await caches.keys()).filter(x=>/^bd[-_]/i.test(x))){ const c=await caches.open(name);
     for(const req of await c.keys()){ const m=/\/idx\/[^/]+\/o\/([^/?#]+?)\.json/.exec(decodeURIComponent(req.url)); if(!m||keep.has(m[1])) continue;
@@ -837,10 +830,9 @@ addEventListener('pagehide',()=>{ try{ window.bdLog&&bdLog('page fermée : mémo
 addEventListener('beforeunload',()=>{ try{ window.bdRelease&&window.bdRelease() }catch{} });
 // préchargement du moteur à l'ouverture : attendu 4 s (le temps que l'ancienne page soit libérée), et sauté si la visite précédente a planté
 setTimeout(()=>{ try{ if(window.bdPrevCrashed){ window.bdLog&&bdLog('préchargement du moteur sauté (plantage à la visite précédente)'); return }
-  const [a,b]=(localStorage.getItem('bd-lastpos')||'').split(',');
-  const pts = (typeof savedRoutePoints === 'function' ? savedRoutePoints() : null) || [];
-  if (a && b && isFinite(+a) && isFinite(+b)) pts.push({ lat: +a, lon: +b });
-  localApi().then(r=>r.warmLight(a,b,pts)).catch(()=>{}) }catch{} },4000);
+  const pts = (typeof tileRoutePoints === 'function' ? tileRoutePoints() : null) || [];
+  if (!pts.length) return; /* aucune dalle : aucun moteur téléchargé à l'ouverture */
+  localApi().then(r=>r.warmLight(null,null,pts)).catch(()=>{}) }catch{} },4000);
 setInterval(()=>{ if(document.visibilityState==='visible'&&(document.body.classList.contains('list-page')||document.getElementById('mapView')?.classList.contains('open'))) localApi().then(r=>r.warm()).catch(()=>{}) },30000);
 window.fetch=async(u,o={})=>{
   if(typeof u==='string'&&u.startsWith(API+'/')){
@@ -1594,12 +1586,12 @@ function resetCalls(){ if(!confirm('Remettre à zéro le compteur des appels ré
   try{ ['bd_calls','bd_calls_m','bd_calls_w'].forEach(k=>{ const v=JSON.parse(localStorage.getItem(k)||'null'); if(v){ v.w={}; v.r={}; localStorage.setItem(k,JSON.stringify(v)) } }) }catch{}
   updateCacheInfo() }
 function clearDataCache(){
-  if(!confirm("Vider le cache ? Les fichiers d'horaires, adresses et temps réel seront effacés. Après le vide, seuls les fichiers nécessaires aux parcours enregistrés (destinations + suivis) et à ta position sont retéléchargés — rien d'autre. Les trajets à pied sont recalculés. Tes destinations, parcours suivis et réglages sont conservés."))return;
+  if(!confirm("Vider le cache ? Les fichiers d'horaires, adresses et temps réel seront effacés. Après le vide, seul le moteur nécessaire aux parcours des dalles est retéléchargé — rien d'autre. Les trajets à pied sont recalculés. Tes destinations, parcours suivis et réglages sont conservés."))return;
   cacheKeys().forEach(k=>{ try{localStorage.removeItem(k)}catch{} });
   // fichiers téléchargés de Cloudflare : seulement les caches de BusDirect (le site exodusys.github.io héberge aussi d'autres apps)
   try{ if(self.caches) caches.keys().then(ns=>Promise.all(ns.filter(n=>/^bd[-_]/i.test(n)).map(n=>caches.delete(n)))).then(()=>{ r2CacheP=null; updateCacheInfo();
-    /* après Vider : uniquement les moteurs liés aux parcours enregistrés + position (pas de téléchargement global) */
-    const pts = (typeof savedRoutePoints === 'function' ? savedRoutePoints() : null) || [];
+    /* après Vider : uniquement le moteur des parcours des dalles (pas de téléchargement global) */
+    const pts = (typeof tileRoutePoints === 'function' ? tileRoutePoints() : null) || [];
     const lat = pos && pos.lat, lon = pos && pos.lon;
     localApiP=null; localApi().then(run=>run.warmEngine&&run.warmEngine(true, lat, lon, pts)).then(()=>updateCacheInfo()).catch(()=>{}) }) }catch{}
   try{ navigator.serviceWorker?.getRegistrations?.().then(rs=>rs.filter(r=>/BusDirect/i.test(r.scope)).forEach(r=>r.unregister())) }catch{}
