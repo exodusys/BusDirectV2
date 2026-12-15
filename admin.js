@@ -162,12 +162,23 @@
     return realFetch('https://api.github.com/repos/' + ghRepo() + path, { ...opt,
       headers: { Authorization: 'Bearer ' + ghTok(), Accept: 'application/vnd.github+json', ...(opt.headers || {}) } });
   }
+  // Déclenchement en workflow_dispatch : un jeton fin avec la seule permission
+  // « Actions : Read and write » suffit (repository_dispatch exigerait « Contents : write »).
+  const WF = { 'busdirect-index': ['busdirect-index.yml', { what: 'gtfs' }],
+               'busdirect-geo': ['busdirect-index.yml', { what: 'adresses' }],
+               'busdirect-rt': ['busdirect-rt.yml', null] };
+  let ghBranch = null;
   async function dispatch(type) {
-    const r = await gh('/dispatches', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event_type: type }) });
-    if (!r.ok) throw new Error('GitHub ' + r.status + ' : vérifie le dépôt (' + ghRepo() + ') et la permission « Actions : Read and write » du jeton');
+    const [file, inputs] = WF[type] || [];
+    if (!file) throw new Error('workflow inconnu : ' + type);
+    if (!ghBranch) { const r = await gh(''); ghBranch = (r.ok && (await r.json()).default_branch) || 'main'; }
+    const r = await gh('/actions/workflows/' + file + '/dispatches', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(inputs ? { ref: ghBranch, inputs } : { ref: ghBranch }) });
+    if (!r.ok) throw new Error('GitHub ' + r.status + ' : vérifie le dépôt (' + ghRepo() + '), le fichier .github/workflows/' + file + ' sur la branche ' + ghBranch + ' et la permission « Actions : Read and write » du jeton');
     return true;
   }
-  const kickIndex = () => dispatch('busdirect-index').catch((e) => { console.warn(e.message); });
+  const kickIndex = async () => { try { await dispatch('busdirect-index'); return null; } catch (e) { console.warn(e.message); return e.message; } };
   async function publish() {
     try { const m = await import('./publish.js'); await m.publishPub(env()); } catch (e) { console.warn('publication : ' + e.message); }
   }
@@ -626,13 +637,14 @@
       if (one) {
         const f = (await getConfig()).find((x) => x.id === one);
         if (!f) return err('introuvable', 404);
-        await setStatus(f.id, null); await queue([f.id]); kickIndex();
-        return json({ ok: true, message: 'Mise à jour de ' + f.name + ' lancée sur GitHub Actions' });
+        await setStatus(f.id, null); await queue([f.id]);
+        const ko = await kickIndex();
+        return json({ ok: !ko, message: ko ? 'En file, mais le workflow n\'a pas démarré : ' + ko : 'Mise à jour de ' + f.name + ' lancée sur GitHub Actions' });
       }
       await publish(); // génère aussi les moteurs combinés manquants, sans attendre GitHub
       await queue((await getConfig()).filter((f) => f.kind === 'static').map((f) => f.id));
-      kickIndex();
-      return json({ ok: true, message: 'Mise à jour confiée à GitHub Actions' });
+      const ko = await kickIndex();
+      return json({ ok: !ko, message: ko ? 'En file, mais le workflow n\'a pas démarré : ' + ko : 'Mise à jour confiée à GitHub Actions' });
     }
     if (p.startsWith('/gtfs/')) {
       const o = await B.get(p.slice(1));
