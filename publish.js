@@ -21,12 +21,70 @@ async function decompress(u, format) {
   }
 }
 
+// Rattrapage des moteurs combinés par période, sans réindexation complète.
+// Les index publiés avant le fichier combiné (meta.rtPacks sans « one ») obligent le téléphone
+// à lire le moteur en 4 plages (base, courses communes, calendrier, période). Ici on fabrique
+// les fichiers combinés à partir des morceaux déjà dans R2, concaténés tels quels avec la même
+// empreinte que l'indexeur, et on les annonce dans meta.json : le téléphone les lira ensuite en
+// UNE seule demande directe sur R2. Idempotent. Lancé à chaque publication (GitHub ou Sources).
+async function hashOf(u) {
+  const pre = new TextEncoder().encode('gz7|'), all = new Uint8Array(pre.length + u.length);
+  all.set(pre); all.set(u, pre.length);
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-1', all));
+  return [...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+async function sliceOf(env, key, [off, len]) {
+  const o = await env.BUCKET.get(key, { range: { offset: off, length: len } });
+  if (!o) throw new Error('morceau absent : ' + key + ' @' + off);
+  let u = new Uint8Array(await o.arrayBuffer());
+  if (u.length > len && off + len <= u.length) u = u.subarray(off, off + len); // plage ignorée par le lecteur : on découpe
+  if (u.length !== len) throw new Error('morceau tronqué : ' + key + ' @' + off + ' (' + u.length + '/' + len + ')');
+  return u;
+}
+export async function combineEngines(env) {
+  let made = 0, metas = 0;
+  for (const f of (await getConfig(env)).filter((x) => x.kind === 'static')) {
+    const mo = await env.BUCKET.get('idx/' + f.id + '/meta.json').catch(() => null);
+    if (!mo) continue;
+    const meta = await gunzipJson(mo).catch(() => null);
+    if (!meta || !meta.rtPacks) continue;
+    let changed = false;
+    for (const [HF, P] of Object.entries(meta.rtPacks)) {
+      if (!P || !Array.isArray(P.w) || !P.b || !P.g || !P.c) continue;
+      if (Array.isArray(P.one) && P.one.length === P.w.length && P.one.every((o) => o && o.h)) continue;
+      const packKey = 'idx/' + f.id + '/o/' + HF + '.json';
+      const [b, g, c] = await Promise.all([sliceOf(env, packKey, P.b), sliceOf(env, packKey, P.g), sliceOf(env, packKey, P.c)]);
+      const ONE = [];
+      for (let k = 0; k < P.w.length; k++) {
+        const w = await sliceOf(env, packKey, P.w[k]);
+        const parts = [b, g, c, w];
+        const one = new Uint8Array(parts.reduce((a, x) => a + x.length, 0)), offs = [];
+        let o = 0; for (const part of parts) { one.set(part, o); offs.push([o, part.length]); o += part.length; }
+        const h = await hashOf(one), key = 'idx/' + f.id + '/o/' + h + '.json';
+        if (!(await env.BUCKET.head(key).catch(() => null))) {
+          await env.BUCKET.put(key, one, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } });
+          made++;
+        }
+        ONE.push({ h, b: offs[0], g: offs[1], c: offs[2], w: offs[3] });
+      }
+      P.one = ONE; changed = true;
+    }
+    if (changed) {
+      await env.BUCKET.put('idx/' + f.id + '/meta.json', JSON.stringify(meta),
+        { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
+      metas++;
+    }
+  }
+  return { made, metas };
+}
+
 // Copie publique de la liste des sources (sans clés ni en-têtes privés), de la liste des fichiers de
 // recherche, et du fichier de démarrage groupé pub/start.json : il réunit en UN fichier du compartiment
 // public tous les petits fichiers lus à l'ouverture (listes, meta.json et fichiers de recherche de chaque
 // source, index des pays, manifestes adresses & lieux, couleurs Europe). L'app le lit directement sur R2,
 // en une seule demande. Écrits seulement quand quelque chose a changé (empreintes vérifiées par head).
 export async function publishPub(env) {
+  await combineEngines(env).catch((e) => console.warn('moteurs combinés : ' + e.message));
   const [cfg, st] = await Promise.all([getConfig(env), getStatus(env)]);
   const feedsArr = cfg.map(({ auth, headers, ...f }) => f);
   const searchArr = cfg.filter((f) => f.kind === 'static' && st[f.id]?.search).map((f) => ({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at }));

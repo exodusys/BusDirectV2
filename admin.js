@@ -50,14 +50,14 @@
       : body instanceof Uint8Array ? body : body instanceof ArrayBuffer ? new Uint8Array(body) : null;
     const hash = bytes ? await sha256(bytes) : 'UNSIGNED-PAYLOAD';
     const s = await sign(method, bucket, key, opt.query, hash, opt.contentType);
-    return realFetch(s.url, { method, headers: s.headers, body: bytes || body || undefined });
+    return realFetch(s.url, { method, headers: { ...s.headers, ...(opt.headers || {}) }, body: bytes || body || undefined });
   }
   const bucketFor = (k) => /^(idx|geo|rt|pub)\//.test(k) ? PUB : PRIV;
   const xmlUn = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
   // Interface « bucket » compatible avec refresh.js/publish.js (get/head/put/delete/list)
   const B = {
-    async get(k) {
-      const r = await s3('GET', bucketFor(k), k);
+    async get(k, opt = {}) {
+      const r = await s3('GET', bucketFor(k), k, opt.range ? { headers: { Range: 'bytes=' + opt.range.offset + '-' + (opt.range.offset + opt.range.length - 1) } } : {});
       if (r.status === 404) return null;
       if (!r.ok) throw new Error('R2 ' + r.status + ' sur ' + k);
       const buf = await r.arrayBuffer();
@@ -76,7 +76,7 @@
         httpMetadata: { contentType: r.headers.get('content-type') || '', contentEncoding: r.headers.get('content-encoding') || '' } };
     },
     async put(k, v, opt = {}) {
-      const r = await s3('PUT', bucketFor(k), k, { body: v, contentType: opt.httpMetadata?.contentType || 'application/json' });
+      const r = await s3('PUT', bucketFor(k), k, { body: v, contentType: opt.httpMetadata?.contentType || 'application/json', headers: opt.httpMetadata?.cacheControl ? { 'Cache-Control': opt.httpMetadata.cacheControl } : {} });
       if (!r.ok) throw new Error('R2 ' + r.status + ' en écrivant ' + k);
     },
     async delete(keys) {
@@ -629,6 +629,7 @@
         await setStatus(f.id, null); await queue([f.id]); kickIndex();
         return json({ ok: true, message: 'Mise à jour de ' + f.name + ' lancée sur GitHub Actions' });
       }
+      await publish(); // génère aussi les moteurs combinés manquants, sans attendre GitHub
       await queue((await getConfig()).filter((f) => f.kind === 'static').map((f) => f.id));
       kickIndex();
       return json({ ok: true, message: 'Mise à jour confiée à GitHub Actions' });
