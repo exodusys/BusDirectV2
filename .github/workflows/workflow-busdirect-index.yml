@@ -1,4 +1,4 @@
-# Indexation des GTFS BusDirect + base d'adresses, lieux et POI (gratuit, sans les limites du forfait Workers gratuit)
+# Indexation des GTFS BusDirect + base d'adresses, lieux et POI (gratuit, sans Worker)
 name: BusDirect – indexation GTFS
 
 on:
@@ -11,7 +11,7 @@ on:
         description: 'gtfs ou adresses'
         default: 'gtfs'
   repository_dispatch:
-    types: [busdirect-index, busdirect-geo]   # déclenché par le Worker (sources.html)
+    types: [busdirect-index, busdirect-geo]   # déclenché par la page Sources
 
 jobs:
   index:
@@ -39,6 +39,18 @@ jobs:
           PARALLEL: 1   # une source à la fois : la suivante attend la fin de l’indexation de la précédente
           UV_THREADPOOL_SIZE: 16   # compression gzip sur tous les cœurs
 
+      - name: Publier les listes et le fichier de démarrage groupé
+        if: always()
+        run: node indexer/publish.mjs
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: busdirect-gtfs
+          R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
+
   geo:
     if: github.event.action == 'busdirect-geo' || github.event.schedule == '41 2 * * 1' || github.event.inputs.what == 'adresses'
     concurrency:
@@ -63,3 +75,15 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: busdirect-gtfs
           R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}   # « busdirect-public » une fois créé (variable du dépôt)
+
+      - name: Publier les listes et le fichier de démarrage groupé
+        if: always()
+        run: node indexer/publish.mjs
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: busdirect-gtfs
+          R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
