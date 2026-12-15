@@ -1,4 +1,4 @@
-// Indexation des GTFS par GitHub Actions : traite toute la file d'attente (sans les limites du Worker).
+// Indexation des GTFS par GitHub Actions : traite toute la file d'attente (sans serveur intermédiaire).
 import { withCfg, runBatch, emptyTrash, housekeeping, getConfig } from '../refresh.js';
 
 // Mesure exacte et en direct de R2 : une liste complète au départ (pas de limite sur GitHub),
@@ -68,7 +68,7 @@ async function run(BUCKET, maxMs) {
   return res;
 }
 
-// Fin de l'étalement (exécution GitHub de chaque heure, sans le Worker) : la version précédente du moteur n'est plus annoncée
+// Fin de l'étalement (exécution GitHub de chaque heure) : la version précédente du moteur n'est plus annoncée
 // et ses fichiers sont supprimés dès que la période d'étalement est passée → une seule version sur R2.
 async function cleanSpread(env) {
   const B = env.BUCKET, H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Object.values(v));

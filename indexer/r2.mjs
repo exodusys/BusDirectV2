@@ -1,4 +1,4 @@
-// Accès à R2 depuis GitHub Actions (API compatible S3), avec la même interface que le binding du Worker.
+// Accès à R2 depuis GitHub Actions (API compatible S3), avec une interface simple get/head/put/list/delete.
 import { S3Client, GetObjectCommand, PutObjectCommand, HeadObjectCommand, ListObjectsV2Command, DeleteObjectsCommand, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand } from '@aws-sdk/client-s3';
 import { mkdirSync, writeFileSync, existsSync, statSync, createReadStream, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -31,7 +31,7 @@ export async function r2Bucket(bucketName) {
     let body = r.Body.transformToWebStream();
     if (r.ContentEncoding === 'gzip') body = body.pipeThrough(new DecompressionStream('gzip')); // anciens fichiers gzip
     else if (r.ContentEncoding === 'br') { const raw = body; body = new ReadableStream({ async start(c) { const { brotliDecompressSync } = await import('node:zlib'); try { c.enqueue(new Uint8Array(brotliDecompressSync(Buffer.from(await new Response(raw).arrayBuffer())))); c.close(); } catch (e) { c.error(e); } } }); } // fichiers Brotli
-    return { body, size: r.ContentLength, arrayBuffer: () => new Response(body).arrayBuffer(), text: () => new Response(body).text(), json: () => new Response(body).json() };
+    return { body, size: r.ContentLength, httpEtag: r.ETag, httpMetadata: { contentType: r.ContentType, contentEncoding: r.ContentEncoding }, customMetadata: r.Metadata || {}, arrayBuffer: () => new Response(body).arrayBuffer(), text: () => new Response(body).text(), json: () => new Response(body).json() };
   };
   const toBuf = async (v) => typeof v === 'string' ? Buffer.from(v) : v instanceof ReadableStream ? Buffer.from(await new Response(v).arrayBuffer()) : Buffer.from(v instanceof ArrayBuffer ? new Uint8Array(v) : v);
   // Copie locale des fichiers GTFS sur le disque du runner : l'indexation les lit sur place au lieu de les retélécharger depuis R2
@@ -40,7 +40,7 @@ export async function r2Bucket(bucketName) {
     const size = statSync(loc(k)).size, start = range ? range.offset ?? Math.max(0, size - range.suffix) : 0, end = range ? (range.length != null ? start + range.length - 1 : size - 1) : size - 1;
     const body = () => Readable.toWeb(createReadStream(loc(k), { start, end, highWaterMark: 1 << 20 }));
     const b = body();
-    return { body: b, size, arrayBuffer: () => new Response(b).arrayBuffer(), text: () => new Response(b).text(), json: () => new Response(b).json() };
+    return { body: b, size, httpMetadata: {}, customMetadata: {}, arrayBuffer: () => new Response(b).arrayBuffer(), text: () => new Response(b).text(), json: () => new Response(b).json() };
   };
   // Envoi en plusieurs morceaux simultanés pour les gros fichiers (bien plus rapide qu'un seul envoi)
   const PART = 16 * 1024 * 1024;
@@ -56,7 +56,7 @@ export async function r2Bucket(bucketName) {
   }
   return {
     async head(Key) {
-      if (isLocal(Key) && existsSync(loc(Key))) return { size: statSync(loc(Key)).size }; try { const r = await s3.send(new HeadObjectCommand({ Bucket, Key })); return { size: r.ContentLength }; } catch (e) { if (notFound(e)) return null; throw e; } },
+      if (isLocal(Key) && existsSync(loc(Key))) return { size: statSync(loc(Key)).size }; try { const r = await s3.send(new HeadObjectCommand({ Bucket, Key })); return { size: r.ContentLength, httpEtag: r.ETag, httpMetadata: { contentType: r.ContentType, contentEncoding: r.ContentEncoding }, customMetadata: r.Metadata || {} }; } catch (e) { if (notFound(e)) return null; throw e; } },
     async get(Key, o) {
       if (isLocal(Key) && existsSync(loc(Key))) return localObj(Key, o?.range);
       if (isLocal(Key) && !o?.range) { // premier accès : téléchargé une fois sur le disque, puis lu sur place
