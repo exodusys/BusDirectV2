@@ -481,7 +481,7 @@
           size = cr ? +cr.split('/')[1] || null : (r.status === 200 ? +r.headers.get('content-length') || null : null);
           try { await r.body?.cancel(); } catch (e) {}
         }
-        return json({ size, status: r.status });
+        return json({ size, status: r.status, lastModified: r.headers.get('last-modified') || null, etag: r.headers.get('etag') || null });
       } catch (e) { return json({ size: null, error: e.message }); }
     }
     if (p === '/zipls') {

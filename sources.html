@@ -462,15 +462,15 @@ function sizeTag(f){
 }
 const sizeQ=[];let sizeRun=0;
 function askSize(f,el){
-  if(f.kind==='rt'||f.size!=null||SIZES[f.url]!==undefined)return;
+  if(f.kind==='rt')return;
   sizeQ.push([f,el]);pumpSize();
 }
 async function pumpSize(){
   const w=LS('wurl');if(!w)return;
   while(sizeRun<4&&sizeQ.length){
-    const [f,el]=sizeQ.shift();if(SIZES[f.url]!==undefined){paintSize(f,el);continue}
+    const [f,el]=sizeQ.shift();
     sizeRun++;
-    fetch(w+'/size?url='+encodeURIComponent(f.url)).then(r=>r.json()).then(j=>{SIZES[f.url]=j.size??-1}).catch(()=>{SIZES[f.url]=-1})
+    fetch(w+'/size?url='+encodeURIComponent(f.url)).then(r=>r.json()).then(j=>{SIZES[f.url]=j.size??-1; if(j.lastModified) f.remoteModified=j.lastModified; paintNew(f,el)}).catch(()=>{SIZES[f.url]=-1})
       .finally(()=>{sizeRun--;paintSize(f,el);try{SS('sizes',JSON.stringify(SIZES))}catch(e){}pumpSize()});
   }
 }
@@ -486,6 +486,11 @@ function pumpShp(){ const w=LS('wurl'); if(!w)return;
     fetch(w+'/zipls?url='+encodeURIComponent(f.url)).then(r=>r.json()).then(j=>{SHP[f.url]=j.shapes??null; if(j.total>0&&!(SIZES[f.url]>0)){ SIZES[f.url]=j.total; const sz=el.parentNode?.querySelector('.szt'); if(sz) paintSize(f,sz); try{SS('sizes',JSON.stringify(SIZES))}catch{} } }).catch(()=>{SHP[f.url]=null})
       .finally(()=>{shpRun--;paintShp(f,el);try{localStorage.setItem('bd_shapes',JSON.stringify(SHP))}catch{}pumpShp()}) } }
 function paintSize(f,el){if(!el)return;const [c,t]=sizeTag(f);el.className='tag '+c;el.textContent=t}
+function paintNew(f,el){ const card=el?.closest('.card'); if(!card||f.kind!=='static'||!f.remoteModified||!f.updated)return;
+  const newer=Date.parse(f.remoteModified)>Date.parse(f.updated)+60000;
+  let b=card.querySelector('.newfile'); if(!newer){ b?.remove(); return }
+  if(!b){ b=document.createElement('span'); b.className='tag ok newfile'; el.after(b) }
+  b.textContent='🆕 Nouveau fichier disponible ('+fmtDate(f.remoteModified)+')'; }
 
 // Lecture directe du catalogue (repli local admin.js)
 async function getText(u){
