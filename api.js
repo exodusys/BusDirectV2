@@ -100,21 +100,23 @@ const on = (bits, si) => !!bits && !!(bits[si >> 3] & (1 << (si & 7)));
 const rtInflight = new Map();
 async function realtime(env, cc) {
   const key = cc || '', c = mem.rt.get(key), age = c ? Date.now() - c.at : Infinity;
-  if (age < (10e3)) return c.data; // téléphone : index temps réel gardé 10 secondes ; l'intervalle réel des sources est réglé dans Sources
+  const gap = mem.rtGap || 600e3; // intervalle « Temps réel (GTFS-RT) » de Sources, appris à la première lecture
+  if (age < gap) return c.data; // lu au démarrage, puis relu seulement après l'intervalle Sources
   let p = rtInflight.get(key);
   if (!p) { p = realtimeLoad(env, cc).finally(() => rtInflight.delete(key)); rtInflight.set(key, p); }
-  if (c && age < 5 * 60e3) return c.data; // ancienne copie tout de suite, la nouvelle arrive pour la prochaine liste
+  if (c) return c.data; // ancienne copie tout de suite, la nouvelle arrive pour la prochaine liste
   return Promise.race([p, new Promise((r) => setTimeout(() => r({}), 2500))]);
 }
 async function realtimeLoad(env, cc) {
   const feeds = (await config(env)).filter((f) => f.kind === 'rt' && (!cc || !f.country || f.country === cc) && !/gtfs-sa|alert/i.test(f.url)).slice(0, 6);
+  if (feeds.length) mem.rtGap = Math.min(...feeds.map((f) => (+f.rtGap || 600) * 1000));
   if (typeof window !== 'undefined') { // téléphone : seulement les retards des courses affichées (décodées à la demande, pas tout le pays)
     const IX = [];
     const bundle = await rtBundle(env, feeds.map((f) => f.id)).catch(() => null); // une seule demande directe sur R2 pour tous les flux
-    await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), maxAge = polled ? 10 * 60e3 : RT_FRESH_MS;
+    await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), maxAge = polled ? Math.max(10 * 60e3, (mem.rtGap || 600e3) * 2) : RT_FRESH_MS;
       const b = bundle && bundle.get(f.id);
       if (b) { if (Date.now() - b.at <= maxAge) { if (window.bdCrumb) window.bdCrumb('temps réel groupé : index ' + f.id); IX.push(indexTripUpdates(b.buf)); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } return; }
-      const c = await rtCached(env, f.id, polled ? 10 * 60e3 : undefined); // copie groupée absente : anciens fichiers, toujours directs sur R2
+      const c = await rtCached(env, f.id, polled ? Math.max(10 * 60e3, (mem.rtGap || 600e3) * 2) : undefined); // copie groupée absente : anciens fichiers, toujours directs sur R2
       if (c) { if (window.bdCrumb) window.bdCrumb('temps réel : index ' + f.id); IX.push(indexTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } } catch (e) { if (window.bdLog) window.bdLog('temps réel : erreur ' + e.message); } }));
     const all = new Proxy({}, { get: (t, k) => { if (typeof k !== 'string' || k === '_byKey') return undefined; for (const x of IX) { const v = x.get(k); if (v) return v; } return undefined; },
       has: (t, k) => IX.some((x) => x.has(k)), ownKeys: () => [], getOwnPropertyDescriptor: () => undefined });
