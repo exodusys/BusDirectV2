@@ -1007,7 +1007,15 @@ function useRender(j){
           Classe B : ${fmtN(oB)} en trop × 0,36 $ / million = <b>${$$(pB)}</b><br>
           Stockage : ${oS.toFixed(2).replace('.',',')} Go en trop × 0,015 $ / Go par mois = <b>${$$(pS)}</b><br>
           Total à ce jour : <b>${$$(tot)}</b> · projection fin du mois au rythme actuel : <b>${$$(ftot)}</b></p>
-          <p class="meta">Aucun Worker : seules les opérations R2 comptent. Estimation indicative, hors taxes : la facture Cloudflare fait foi.</p>` })()}
+          <p class="meta">Le Worker ne sert qu'au pont temps réel, sans opération R2. Estimation indicative, hors taxes : la facture Cloudflare fait foi.</p>` })()}
+      ${(()=>{ const w=j.worker; if(!w) return '';
+        const t0=new Date(j.month.from), y=t0.getUTCFullYear(), mo=t0.getUTCMonth(), nd=new Date(Date.UTC(y,mo+1,0)).getUTCDate();
+        const today=new Date(j.month.to).getUTCDate();
+        let cells=''; for(let d=1;d<=nd;d++){ const key=y+'-'+String(mo+1).padStart(2,'0')+'-'+String(d).padStart(2,'0');
+          const n=w.days?.[key]||0, pc=n/1000; // % de 100 000 appels gratuits par jour
+          const bg=d>today?'transparent':pc>=100?'#e5484d':pc>=50?'#f76b15':pc>0?'#2f7cf6':'rgba(127,127,127,.25)';
+          cells+='<div title="'+key+' : '+fmtN(n)+' appels" style="text-align:center;padding:4px 0;border-radius:6px;background:'+bg+';color:'+(d>today?'inherit':'#fff')+'"><b>'+d+'</b><br><span style="font-size:10px">'+(d>today?'—':pc<0.1&&n>0?'<0,1 %':pc.toFixed(1).replace('.',',')+' %')+'</span></div>'; }
+        return '<p><b>⚡ Appels Worker — ce mois</b><br>'+fmtN(w.month)+' appels · quota gratuit 100\'000 par jour</p><div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;font-size:12px">'+cells+'</div>'; })()}
       <p class="meta">Par compartiment :</p><ul class="meta" style="margin:4px 0 0 18px">${b}</ul>
       <p class="meta">Heures en UTC pour les périodes Cloudflare (le mois gratuit commence le 1er à 00:00 UTC) · mesure du ${fmtD(j.at)}, publiée à la demande à l’ouverture de cet écran. Les chiffres de Cloudflare peuvent avoir quelques minutes de retard.</p>`;
   }catch(e){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(e.message)+'</span>'; log('Consommation : '+e.message) } }

@@ -135,7 +135,8 @@ export async function publishUsage(env, force = false) {
   const m0 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)), st0 = new Date(now - 2 * 86400e3);
   const query = `query($a:String!,$m0:Time!,$t1:Time!,$s0:Time!){viewer{accounts(filter:{accountTag:$a}){
     ops:r2OperationsAdaptiveGroups(limit:10000,filter:{datetime_geq:$m0,datetime_leq:$t1}){sum{requests}dimensions{actionType bucketName}}
-    st:r2StorageAdaptiveGroups(limit:1000,filter:{datetime_geq:$s0,datetime_leq:$t1},orderBy:[datetime_DESC]){max{payloadSize metadataSize objectCount}dimensions{bucketName datetime}}}}}`;
+    st:r2StorageAdaptiveGroups(limit:1000,filter:{datetime_geq:$s0,datetime_leq:$t1},orderBy:[datetime_DESC]){max{payloadSize metadataSize objectCount}dimensions{bucketName datetime}}
+    wk:workersInvocationsAdaptive(limit:10000,filter:{datetime_geq:$m0,datetime_leq:$t1,scriptName:"busdirectv2"}){sum{requests}dimensions{date}}}}}`;
   const r = await fetch('https://api.cloudflare.com/client/v4/graphql', { method: 'POST',
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, variables: { a: account, m0: m0.toISOString(), t1: now.toISOString(), s0: st0.toISOString() } }) });
@@ -152,7 +153,9 @@ export async function publishUsage(env, force = false) {
   for (const x of A.st || []) { const bk = x.dimensions?.bucketName; if (!bk || seen.has(bk)) continue; seen.add(bk);
     const sz = (x.max?.payloadSize || 0) + (x.max?.metadataSize || 0); size += sz; objects += x.max?.objectCount || 0;
     buckets[bk] ||= { a: 0, b: 0, size: 0, objects: 0 }; buckets[bk].size = sz; buckets[bk].objects = x.max?.objectCount || 0; }
-  const out = { at: Date.now(),
+  const wkDays = {}; let wkMonth = 0;
+  for (const x of A.wk || []) { const d = x.dimensions?.date, n = x.sum?.requests || 0; if (d) { wkDays[d] = (wkDays[d] || 0) + n; wkMonth += n; } }
+  const out = { at: Date.now(), worker: { days: wkDays, month: wkMonth },
     day: { from: d0.toISOString(), to: now.toISOString(), requests: 0 },
     month: { from: m0.toISOString(), to: now.toISOString(), requests: 0, classA: ca, classB: cb },
     r2: { size, objects }, buckets,
