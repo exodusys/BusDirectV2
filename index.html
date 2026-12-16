@@ -1585,13 +1585,22 @@ async function listRt(){ const el=document.getElementById('rtList'); el.textCont
   try{ const r=await r2fetchDirect('rt/all.pb'); if(!r.ok) throw new Error('R2 '+r.status);
     const u=new Uint8Array(await r.arrayBuffer()), dec=new TextDecoder();
     if(dec.decode(u.slice(0,6))!=='BDRT1\n') throw new Error('format inconnu');
-    let o=6; const rows=[];
+    let o=6; const rows=[], cur=[];
     while(o+4<=u.length){ const hl=u[o]|u[o+1]<<8|u[o+2]<<16|u[o+3]<<24; o+=4;
       const h=JSON.parse(dec.decode(u.slice(o,o+hl))); o+=hl;
       const at=h.at?new Date(h.at):null, age=at?Math.max(0,Math.round((Date.now()-h.at)/60000)):null;
+      cur.push({id:h.id,len:h.len||0,at:h.at||0});
       rows.push('· <b>rt/'+esc(h.id)+'.pb</b>'+(h.len?' · '+fmtMo(h.len):'')+'<br>&nbsp;&nbsp;Données du '+(at?at.toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'date inconnue')+(age!=null?' (il y a '+age+' min)':''));
       o+=h.len||0 }
-    el.innerHTML='<div style="margin-top:8px"><b>📡 Temps réel dans rt/all.pb</b><br>'+(rows.join('<br>')||'Aucun flux.')+'</div>';
+    let hist=[]; try{ hist=JSON.parse(localStorage.getItem('bd_rt_hist')||'[]') }catch{}
+    const seen=new Set(hist.map(x=>x.id+'|'+x.at));
+    for(const c of cur) if(!seen.has(c.id+'|'+c.at)) hist.unshift({...c,seen:Date.now()});
+    hist=hist.slice(0,50); try{ localStorage.setItem('bd_rt_hist',JSON.stringify(hist)) }catch{}
+    const curKeys=new Set(cur.map(c=>c.id+'|'+c.at));
+    const old=hist.filter(x=>!curKeys.has(x.id+'|'+x.at));
+    const fmtAt=(t)=>t?new Date(t).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'date inconnue';
+    const oldHtml=old.length?'<div style="margin-top:10px"><b>🕘 Anciens fichiers</b><br>'+old.map(x=>'· <b>rt/'+esc(x.id)+'.pb</b>'+(x.len?' · '+fmtMo(x.len):'')+'<br>&nbsp;&nbsp;Données du '+fmtAt(x.at)).join('<br>')+'</div>':'<div style="margin-top:10px">🕘 Aucun ancien fichier pour le moment : l’historique se remplit à chaque affichage.</div>';
+    el.innerHTML='<div style="margin-top:8px"><b>📡 Temps réel dans rt/all.pb</b><br>'+(rows.join('<br>')||'Aucun flux.')+'</div>'+oldHtml;
   }catch(e){ el.textContent='⚠️ '+e.message } }
 function resetCalls(){ if(!confirm('Remettre à zéro le compteur des appels réseau (cette visite, aujourd’hui, cette semaine et ce mois) ?')) return;
   const C=window.bdCalls; if(C) for(const o of [C.S,C.D,C.W,C.M]) if(o){ o.w={}; o.r={} } if(C?.S) C.S.t0=Date.now();
