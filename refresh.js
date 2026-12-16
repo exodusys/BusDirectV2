@@ -290,7 +290,7 @@ async function readJsonMaybe(B, k) {
 export async function cleanOrphans(env, log = () => {}) {
   const B = env.BUCKET, cfg = await getConfig(env);
   const statics = cfg.filter((f) => f.kind === 'static'), rts = cfg.filter((f) => f.kind === 'rt');
-  const keep = new Set(['pub/feeds.json', 'pub/search.json', 'pub/start.json', 'pub/usage.json', 'geo/index.json', 'geo/EU/colors.json', 'rt/all.pb']);
+  const keep = new Set(['pub/feeds.json', 'pub/search.json', 'pub/start.json', 'pub/usage.json', 'geo/index.json', 'geo/EU/colors.json']);
   const keepPrefix = ['cfg/']; // configuration privée : jamais balayée (sauf meta: ci-dessous)
   for (const f of cfg) keep.add(`gtfs/${f.id}.zip`);
   for (const f of rts) keep.add(`rt/${f.id}.pb`);

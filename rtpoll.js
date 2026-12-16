@@ -49,41 +49,6 @@ async function pass(env, feeds, state, t0 = Date.now(), first = true) {
   return changed;
 }
 
-// Copie groupée : « BDRT1\n », puis pour chaque flux [longueur d'en-tête u32le][en-tête JSON {id,at,len}][protobuf tel quel]
-export async function buildRtBundle(env, feeds) {
-  const enc = new TextEncoder(), chunks = [enc.encode('BDRT1\n')];
-  for (const f of feeds) {
-    const o = await env.BUCKET.get('rt/' + f.id + '.pb').catch(() => null);
-    if (!o) continue;
-    const buf = new Uint8Array(await o.arrayBuffer());
-    const head = enc.encode(JSON.stringify({ id: f.id, at: +(o.customMetadata?.at || 0), len: buf.length, gap: +f.rtGap || 0 })); // gap : intervalle Sources, appris par le téléphone à chaque lecture
-    const len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, head.length, true);
-    chunks.push(len, head, buf);
-  }
-  if (chunks.length === 1) return;
-  const all = new Uint8Array(chunks.reduce((a, c) => a + c.length, 0));
-  let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
-  await env.BUCKET.put('rt/all.pb', all, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' }, customMetadata: { at: String(Date.now()), gap: String(feeds[0]?.rtGap || 0) } });
-}
-// Lecture de la copie groupée (Map id → {buf, at}), ou null si elle n'existe pas encore
-export async function rtBundle(env, ids) {
-  const o = await env.BUCKET.get('rt/all.pb').catch(() => null);
-  if (!o) return null;
-  const u = new Uint8Array(await o.arrayBuffer()), magic = 'BDRT1\n';
-  if (u.length < magic.length || new TextDecoder().decode(u.subarray(0, magic.length)) !== magic) return null;
-  const out = new Map(), dec = new TextDecoder();
-  let p = magic.length;
-  while (p + 4 <= u.length) {
-    const hl = new DataView(u.buffer, u.byteOffset + p, 4).getUint32(0, true); p += 4;
-    if (p + hl > u.length) break;
-    const head = JSON.parse(dec.decode(u.subarray(p, p + hl))); p += hl;
-    if (p + head.len > u.length) break;
-    if (!ids || ids.includes(head.id)) out.set(head.id, { buf: u.subarray(p, p + head.len), at: head.at || 0, gap: +head.gap || 0 });
-    p += head.len;
-  }
-  return out.size ? out : null;
-}
-
 export async function getRtFeeds(env) {
   const feeds = (await getConfig(env)).filter((f) => f.kind === 'rt' && f.poll !== false).slice(0, RT_MAX(env));
   const g = +(await getSettings(env)).rtGapAll || 0; // réglage Sources « Temps réel (GTFS-RT) » : il fait foi sur chaque flux
@@ -107,7 +72,6 @@ export async function pollRt(env, { passes = 2, gap = 30e3 } = {}) {
     if (i) await new Promise((r) => setTimeout(r, Math.max(0, t0 + i * gap - Date.now())));
     rtChanged += await pass(env, feeds, state, t0, i === 0);
   }
-  if (rtChanged) await buildRtBundle(env, feeds).catch((e) => console.log('copie temps réel groupée : ' + e.message));
   for (const id of Object.keys(state)) if (!feeds.some((f) => f.id === id)) delete state[id];
   // L'état n'est réécrit que s'il a vraiment changé (erreur, pause, source ajoutée/retirée), sinon une fois par jour
   // (pour l'affichage dans sources.html). Les sources lentes suivent l'horloge : rien à mémoriser entre deux relevés.

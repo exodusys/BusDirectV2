@@ -1,4 +1,4 @@
-import { rtCached, isPolled, rtBundle, RT_FRESH_MS } from './rtpoll.js';
+import { rtCached, isPolled, RT_FRESH_MS } from './rtpoll.js';
 // API (format de réponse type MOTIS), calculée à partir des GTFS / GTFS-RT
 // stockés sur Cloudflare. Index « fmt 3 » : chaque requête ne lit que quelques petits fichiers
 //   meta.json (quelques Ko) · t/<dalle>.json (arrêts + départs d'une zone) · b/<n>.json (256 courses) · c/<mois>.json (calendrier en bits)
@@ -112,12 +112,9 @@ async function realtimeLoad(env, cc) {
   if (feeds.length) mem.rtGap = Math.min(...feeds.map((f) => (+f.rtGap || 600) * 1000));
   if (typeof window !== 'undefined') { // téléphone : seulement les retards des courses affichées (décodées à la demande, pas tout le pays)
     const IX = [];
-    const bundle = await rtBundle(env, feeds.map((f) => f.id)).catch(() => null); // une seule demande directe sur R2 pour tous les flux
-    if (bundle) for (const b of bundle.values()) if (b.gap) { mem.rtGap = b.gap * 1000; break; } // intervalle Sources à jour, même si le démarrage groupé est en cache
+    // un seul fichier par flux du pays des parcours : rt/<id>.pb en direct sur R2
     await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), maxAge = polled ? Infinity : RT_FRESH_MS // tolérance indéfinie : la dernière copie connue s'affiche toujours;
-      const b = bundle && bundle.get(f.id);
-      if (b) { if (Date.now() - b.at <= maxAge) { if (window.bdCrumb) window.bdCrumb('temps réel groupé : index ' + f.id); IX.push(indexTripUpdates(b.buf)); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } return; }
-      const c = await rtCached(env, f.id, polled ? Infinity : undefined); // copie groupée absente : anciens fichiers, toujours directs sur R2
+      const c = await rtCached(env, f.id, polled ? Infinity : undefined); // fichier du flux, direct sur R2
       if (c) { if (window.bdCrumb) window.bdCrumb('temps réel : index ' + f.id); IX.push(indexTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } } catch (e) { if (window.bdLog) window.bdLog('temps réel : erreur ' + e.message); } }));
     const all = new Proxy({}, { get: (t, k) => { if (typeof k !== 'string' || k === '_byKey') return undefined; for (const x of IX) { const v = x.get(k); if (v) return v; } return undefined; },
       has: (t, k) => IX.some((x) => x.has(k)), ownKeys: () => [], getOwnPropertyDescriptor: () => undefined });
@@ -125,13 +122,10 @@ async function realtimeLoad(env, cc) {
     return all;
   }
   const all = {};
-  const bundle = await rtBundle(env, feeds.map((f) => f.id)).catch(() => null);
   await Promise.all(feeds.map(async (f) => {
     try {
       // Copie R2 tenue à jour toutes les 30 s par le cron ; appel direct seulement en secours
       const polled = await isPolled(env, await config(env), f.id);
-      const b = bundle && bundle.get(f.id);
-      if (b) { if (Date.now() - b.at <= (polled ? 10 * 60e3 : RT_FRESH_MS)) Object.assign(all, decodeTripUpdates(b.buf)); return; }
       const c = await rtCached(env, f.id, polled ? 10 * 60e3 : undefined);
       if (c) { if (typeof window !== 'undefined' && window.bdCrumb) window.bdCrumb('temps réel : ' + f.id); Object.assign(all, decodeTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); return; }
       if (polled) return; // jamais d'appel direct pour un flux suivi par le cron (quota du fournisseur)
