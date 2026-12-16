@@ -14,7 +14,7 @@ export class RtCache {
   async fetch(req) {
     const { feed, gap } = await req.json();
     if (this.buf && Date.now() - this.at < gap * 1000)
-      return new Response(this.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'hit', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap) } });
+      return new Response(this.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'hit', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap), 'Content-Length': String(this.buf.byteLength) } });
     if (!this.inflight) this.inflight = (async () => {
       const [u, h] = withAuth(feed);
       const r = await fetch(u, { headers: h });
@@ -23,7 +23,7 @@ export class RtCache {
     })().finally(() => { this.inflight = null; });
     try { await this.inflight; } // les autres attendent le même relevé
     catch (err) { if (!this.buf) return new Response(err.message, { status: 502, headers: CORS }); }
-    return new Response(this.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'miss', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap) } });
+    return new Response(this.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'miss', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap), 'Content-Length': String(this.buf.byteLength) } });
   }
 }
 

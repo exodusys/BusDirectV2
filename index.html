@@ -1587,7 +1587,7 @@ async function listRt(){ const el=document.getElementById('rtList'); el.textCont
     for(const f of feeds){ try{ const r=await fetch('https://busdirectv2.zdhmch4gnb-2ab.workers.dev/rt/'+encodeURIComponent(f.id),{method:'HEAD',cache:'no-store'});
       if(r.ok) cur.push({id:f.id,len:+(r.headers.get('content-length')||0),at:+(r.headers.get('x-busdirect-at')||0),cache:r.headers.get('x-busdirect-cache')||'',gap:+(r.headers.get('x-busdirect-gap')||0)}); }catch{} }
     const fmtAt=(t)=>t?new Date(t).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'date inconnue';
-    const rows=cur.map(c=>'· <b>rt/'+esc(c.id)+'.pb</b>'+(c.len?' · '+fmtMo(c.len):'')+'<br>&nbsp;&nbsp;Données du '+fmtAt(c.at)+(c.at?' (il y a '+Math.max(0,Math.round((Date.now()-c.at)/60000))+' min)':''));
+    const rows=cur.map(c=>'· <b>rt/'+esc(c.id)+'.pb</b>'+(c.len?' · '+fmtMo(c.len):'')+'<br>&nbsp;&nbsp;Données du '+fmtAt(c.at)+(c.at?' (il y a '+Math.max(0,Math.round((Date.now()-c.at)/60000))+' min)':'')+(c.cache?'<br>&nbsp;&nbsp;Copie gardée : '+(c.cache==='hit'?'servie depuis le pont':'relevée chez le fournisseur')+(c.gap?' · gardée '+(c.gap>=60?Math.round(c.gap/60)+' min':c.gap+' s'):''):''));
     let hist=[]; try{ hist=JSON.parse(localStorage.getItem('bd_rt_hist')||'[]') }catch{}
     const seen=new Set(hist.map(x=>x.id+'|'+x.at));
     for(const c of cur) if(c.at&&!seen.has(c.id+'|'+c.at)) hist.unshift({...c,seen:Date.now()});
