@@ -390,9 +390,12 @@
       return json({ ok: true, deleted: 0, done: true, github: true, message: 'Suppression confiée à GitHub Actions (quelques minutes).' });
     }
     if (p === '/usage' && method === 'GET') {
-      try { const m = await import('./publish.js'); await m.publishUsage(env()); } catch (e) { console.warn('consommation : ' + e.message); } // actualiser régénère, pas seulement relire
+      // L'API Cloudflare refuse les appels depuis un navigateur (CORS) : la régénération
+      // se fait par le workflow temps réel, qui republie la consommation toutes les 30 minutes.
       try { const r = await realFetch(PUBLIC_BASE + '/pub/usage.json?cors=1', { cache: 'no-store' });
-        if (r.ok) return json(await r.json()); } catch (e) {}
+        if (r.ok) { const u = await r.json();
+          if (Date.now() - (u.at || 0) > 35 * 60e3) dispatch('busdirect-rt').catch(() => {}); // chiffres périmés : relancer la boucle
+          return json(u); } } catch (e) {}
       return json({ needCfg: true, account: LS('cfacc'), hasToken: !!LS('cftok') });
     }
     if (p === '/usage/cfg' && method === 'PUT') {
