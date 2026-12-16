@@ -9,7 +9,7 @@ Il n'y a **plus de Worker Cloudflare du tout** : ni pour l'app, ni en arrière-p
 
 ## Migration depuis la version avec Worker
 
-1. Remplace les fichiers du dépôt par ceux de ce zip, **supprime `worker.js` et `wrangler.toml` du dépôt**, puis commit. Vérifie que les deux workflows existent dans `.github/workflows/` : `busdirect-index.yml` et `busdirect-rt.yml` (depuis un iPhone, les dossiers commençant par un point ne partent pas : crée-les à la main sur GitHub, *Add file → Create new file*, en collant le contenu de `workflow-busdirect-index.yml` et du nouveau workflow temps réel).
+1. Remplace les fichiers du dépôt par ceux de ce zip, **supprime `worker.js` et `wrangler.toml` du dépôt**, puis commit. Vérifie que les deux workflows existent dans `.github/workflows/` : `busdirect-index.yml` et `busdirect-rt.yml` (depuis un iPhone, les dossiers commençant par un point ne partent pas : crée-les à la main sur GitHub, *Add file → Create new file*, en collant le contenu de `workflow-busdirect-index.yml` dans `.github/workflows/busdirect-index.yml` et celui de `workflow-busdirect-rt.yml` dans `.github/workflows/busdirect-rt.yml`).
 2. **Secrets GitHub** (Settings → Secrets and variables → Actions) : `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (déjà là si l'indexation tournait). La clé R2 doit avoir *Object Read & Write* sur **les deux** compartiments. Variable du dépôt : `R2_PUBLIC_BUCKET` = `busdirect-public`.
 3. **Règle CORS des deux compartiments R2** (Cloudflare → R2 → compartiment → Settings → CORS policy) : autoriser l'origine de la page Sources (et de l'app pour le public), méthodes `GET, PUT, DELETE, HEAD`, en-têtes `Authorization, Content-Type, x-amz-*`, en-têtes exposés `ETag, Content-Length`. Sans cela, la page Sources ne peut pas écrire dans R2 depuis le navigateur.
 4. Ouvre `sources.html`, onglet Catalogues → Réglages : saisis le compte R2, la clé et le secret R2 (les mêmes que les secrets GitHub), le dépôt GitHub et un jeton GitHub *fine-grained* avec la permission **Actions : Read and write** sur ce dépôt. Enregistre.
@@ -25,7 +25,7 @@ Les clés API des fournisseurs (temps réel ou GTFS) restent dans la configurati
 
 Le compartiment public ne sert qu'un objet par demande : le regroupement se fait par des **fichiers préfabriqués** :
 
-1. **Démarrage groupé** — relu toutes les 5 minutes par le téléphone (il annonce les nouveautés), `pub/start.json` réunit listes des sources, recherche d'arrêts, `meta.json` de chaque source, index des pays, manifestes adresses & lieux et couleurs Europe. **1 demande** à l'ouverture au lieu d'une dizaine. Republié par GitHub Actions (et par la page Sources après un changement) seulement quand quelque chose a changé ; absent, l'app lit chaque fichier directement.
+1. **Démarrage groupé** — gardé par le téléphone pendant la « durée téléchargée par téléphone » choisie dans Sources, `pub/start.json` réunit listes des sources, recherche d'arrêts, `meta.json` de chaque source, index des pays, manifestes adresses & lieux et couleurs Europe. **1 demande** à l'ouverture au lieu d'une dizaine. Republié par GitHub Actions (et par la page Sources après un changement) seulement quand quelque chose a changé ; absent, l'app lit chaque fichier directement.
 2. **Moteur combiné par période** — l'indexeur écrit un fichier par période (base + courses communes + calendrier + période), annoncé dans `meta.rtPacks[].one`. **1 demande** au lieu de 4 lectures par plages, gardée dans le cache du téléphone. Le fichier unique reste en secours. Contrepartie : base/communes/calendrier dupliqués dans chaque période sur R2. Les index publiés avant ce fichier sont rattrapés automatiquement à chaque publication, par GitHub Actions comme par la page Sources (`combineEngines` dans `publish.js`) : pas de réindexation à lancer.
 3. **Temps réel groupé** — `rt/all.pb` réunit toutes les copies GTFS-RT, réécrit quand un flux change. **1 demande par cycle** au lieu d'une par flux ; les copies individuelles restent en secours.
 4. **Adresses & lieux** — manifestes dans le fichier de démarrage ; moteurs géographiques immuables directs, gardés dans le téléphone.
@@ -39,6 +39,14 @@ Fichiers immuables (`idx/.../o/<hash>.json`, moteur combiné compris, `geo/.../o
 ## Consommation (facultatif)
 
 L'onglet Consommation de la page Sources lit `pub/usage.json`, publié par le workflow temps réel si l'identifiant de compte Cloudflare et un jeton *Account Analytics : Read* sont enregistrés dans cet onglet (ou en secrets GitHub `CF_ACCOUNT_ID` + `CF_ANALYTICS_TOKEN`). Sans Worker, seules les opérations R2 comptent.
+
+## Nettoyage R2
+
+Après chaque indexation (GTFS comme adresses), tout fichier R2 qui n'est plus référencé est
+supprimé : anciens morceaux de moteur, index de sources retirées, pays décochés, copies temps
+réel de flux retirés, fichiers inconnus. Sont gardés la configuration, les GTFS installés,
+l'index courant et l'étalement en cours, les pays annoncés et les listes publiques. Si une
+référence (`meta.json`, manifeste) est illisible, son périmètre n'est pas touché.
 
 ## Limites
 
