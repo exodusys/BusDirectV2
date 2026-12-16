@@ -1,15 +1,34 @@
-// Worker BusDirect : pont temps réel. Le téléphone demande /rt/<id>, le Worker
-// va chercher le flux chez le fournisseur (clé gardée côté serveur), le garde
-// en cache pendant l'intervalle Sources, et le renvoie sans rien écrire sur R2.
+// Worker BusDirect : pont temps réel. Le téléphone demande /rt/<id>, un objet
+// durable unique par flux va chercher le fichier chez le fournisseur (clé
+// gardée côté serveur), le garde pendant l'intervalle Sources et le sert à
+// tous les téléphones. Aucune écriture ni lecture R2 pour le temps réel.
 import { routed } from './bucket.js';
 import { withCfg, getConfig, getSettings } from './refresh.js';
 import { withAuth } from './auth.js';
 
-const MEM = new Map(); // cache mémoire de l'isolat, en plus du cache Cloudflare
-const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS' };
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+  'Access-Control-Expose-Headers': 'Content-Length, X-BusDirect-At, X-BusDirect-Cache' };
+
+export class RtCache {
+  constructor() { this.buf = null; this.at = 0; this.inflight = null; }
+  async fetch(req) {
+    const { feed, gap } = await req.json();
+    if (this.buf && Date.now() - this.at < gap * 1000)
+      return new Response(this.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'hit', 'X-BusDirect-At': String(this.at) } });
+    if (!this.inflight) this.inflight = (async () => {
+      const [u, h] = withAuth(feed);
+      const r = await fetch(u, { headers: h });
+      if (!r.ok) throw new Error('fournisseur HTTP ' + r.status);
+      this.buf = await r.arrayBuffer(); this.at = Date.now();
+    })().finally(() => { this.inflight = null; });
+    try { await this.inflight; } // les autres attendent le même relevé
+    catch (err) { if (!this.buf) return new Response(err.message, { status: 502, headers: CORS }); }
+    return new Response(this.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'miss', 'X-BusDirect-At': String(this.at) } });
+  }
+}
 
 export default {
-  async fetch(req, env, ctx) {
+  async fetch(req, env) {
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
     const m = url.pathname.match(/^\/rt\/(.+)$/);
@@ -19,31 +38,7 @@ export default {
     const feed = (await getConfig(e)).find((f) => f.kind === 'rt' && f.id === id);
     if (!feed) return new Response('flux inconnu', { status: 404, headers: CORS });
     const gap = +(await getSettings(e)).rtGapAll || +feed.rtGap || 120;
-    const cache = caches.default, key = new Request(url.origin + '/rt/' + id);
-    const mem = MEM.get(id);
-    if (mem && Date.now() - mem.at < gap * 1000) return new Response(mem.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'memory', 'X-BusDirect-At': String(mem.at), 'Access-Control-Expose-Headers': 'Content-Length, X-BusDirect-At' } });
-    const hit = await cache.match(key);
-    if (hit) return new Response(hit.body, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'hit', 'Access-Control-Expose-Headers': 'Content-Length, X-BusDirect-At' } });
-    // Un seul va chercher le flux chez le fournisseur, les autres attendent le cache
-    const lock = new Request(url.origin + '/rt-lock/' + id);
-    if (await cache.match(lock)) {
-      for (let i = 0; i < 50; i++) { await new Promise((r) => setTimeout(r, 200));
-        const again = await cache.match(key);
-        if (again) return new Response(again.body, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'waited', 'Access-Control-Expose-Headers': 'Content-Length, X-BusDirect-At' } }); }
-    }
-    await cache.put(lock, new Response('1', { headers: { 'Cache-Control': 'public, max-age=15' } }));
-    try {
-      const [u, h] = withAuth(feed);
-      const r = await fetch(u, { headers: h, cf: { cacheTtl: gap, cacheEverything: true } });
-      if (!r.ok) throw new Error('fournisseur HTTP ' + r.status);
-      const buf = await r.arrayBuffer(); MEM.set(id, { buf, at: Date.now() });
-      const res = new Response(buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=' + gap, 'X-BusDirect-At': String(Date.now()), 'Access-Control-Expose-Headers': 'Content-Length, X-BusDirect-At' } });
-      await cache.put(key, res.clone()).catch(() => {}); ctx.waitUntil(cache.delete(lock));
-      return res;
-    } catch (err) { // secours : dernière copie R2 si elle existe encore
-      const o = await e.BUCKET.get('rt/' + id + '.pb').catch(() => null);
-      if (o) return new Response(o.body, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'r2' } });
-      return new Response(err.message, { status: 502, headers: CORS });
-    }
+    const stub = env.RT_CACHE.get(env.RT_CACHE.idFromName(id));
+    return stub.fetch('https://rt-cache/', { method: 'POST', body: JSON.stringify({ feed, gap }) });
   },
 };

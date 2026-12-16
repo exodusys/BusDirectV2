@@ -2,9 +2,6 @@ name = "busdirectv2"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 
-[triggers]
-crons = ["* * * * *"]
-
 [[r2_buckets]]
 binding = "BUCKET"
 bucket_name = "busdirect-gtfs"
@@ -12,3 +9,11 @@ bucket_name = "busdirect-gtfs"
 [[r2_buckets]]
 binding = "PUBLIC"
 bucket_name = "busdirect-public"
+
+[[durable_objects.bindings]]
+name = "RT_CACHE"
+class_name = "RtCache"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RtCache"]
