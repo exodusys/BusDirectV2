@@ -166,7 +166,8 @@
   // « Actions : Read and write » suffit (repository_dispatch exigerait « Contents : write »).
   const WF = { 'busdirect-index': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'gtfs' }],
                'busdirect-geo': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'adresses' }],
-               'busdirect-rt': [['busdirect-rt.yml', 'workflow-busdirect-rt.yml'], null] };
+               'busdirect-rt': [['busdirect-rt.yml', 'workflow-busdirect-rt.yml'], null],
+  'busdirect-usage': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'consommation' }] };
   let ghBranch = null;
   async function dispatch(type) {
     const [files, inputs] = WF[type] || [];
@@ -392,10 +393,9 @@
     if (p === '/usage' && method === 'GET') {
       // L'API Cloudflare refuse les appels depuis un navigateur (CORS) : la régénération
       // se fait par le workflow temps réel, qui republie la consommation toutes les 30 minutes.
+      if (!url.searchParams.has('poll')) dispatch('busdirect-usage').catch(() => {}); // publication sur demande, rien entre les consultations
       try { const r = await realFetch(PUBLIC_BASE + '/pub/usage.json?cors=1', { cache: 'no-store' });
-        if (r.ok) { const u = await r.json();
-          if (Date.now() - (u.at || 0) > 35 * 60e3) dispatch('busdirect-rt').catch(() => {}); // chiffres périmés : relancer la boucle
-          return json(u); } } catch (e) {}
+        if (r.ok) return json(await r.json()); } catch (e) {}
       return json({ needCfg: true, account: LS('cfacc'), hasToken: !!LS('cftok') });
     }
     if (p === '/usage/cfg' && method === 'PUT') {
