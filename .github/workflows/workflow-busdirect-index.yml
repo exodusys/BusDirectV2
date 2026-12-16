@@ -17,7 +17,7 @@ on:
 
 jobs:
   index:
-    if: github.event.action != 'busdirect-geo' && github.event.schedule != '41 2 * * 1' && github.event.inputs.what != 'adresses' && github.event.inputs.what != 'consommation' && github.event.inputs.what != 'cron'
+    if: github.event.action != 'busdirect-geo' && github.event.schedule != '41 2 * * 1' && github.event.inputs.what != 'adresses' && github.event.inputs.what != 'consommation'
     concurrency:
       group: busdirect-index
       cancel-in-progress: false
@@ -113,27 +113,3 @@ jobs:
           R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
-  cron:
-    if: github.event.inputs.what == 'cron'
-    concurrency:
-      group: busdirect-cron
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-      - name: Installer le client R2
-        run: npm install --no-save --no-package-lock @aws-sdk/client-s3
-      - name: Aligner le cron du Worker sur le réglage Sources
-        run: node indexer/cron.mjs
-        env:
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET: busdirect-gtfs
-          R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}
-          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
-          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
