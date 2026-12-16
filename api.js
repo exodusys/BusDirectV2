@@ -98,6 +98,10 @@ const on = (bits, si) => !!bits && !!(bits[si >> 3] & (1 << (si & 7)));
 // Temps réel : jamais bloquant plus de 2,5 s ; données récentes réutilisées (flux mis à jour toutes les 30 s),
 // rafraîchies en arrière-plan pendant que l'horaire s'affiche
 const rtInflight = new Map();
+const RT_WORKER = 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
+async function rtBridge(id) { try { const r = await fetch(RT_WORKER + '/rt/' + encodeURIComponent(id), { cache: 'no-store' });
+  if (!r.ok) return null; const g = +(r.headers.get('x-busdirect-gap') || 0); if (g) mem.rtGap = g * 1000; const buf = new Uint8Array(await r.arrayBuffer());
+  return { obj: { arrayBuffer: async () => buf.buffer }, at: Date.now() }; } catch { return null; } }
 async function realtime(env, cc) {
   const key = cc || '', c = mem.rt.get(key), age = c ? Date.now() - c.at : Infinity;
   const gap = mem.rtGap || 600e3; // intervalle « Temps réel (GTFS-RT) » de Sources, appris à la première lecture
@@ -114,7 +118,7 @@ async function realtimeLoad(env, cc) {
     const IX = [];
     // un seul fichier par flux du pays des parcours : rt/<id>.pb en direct sur R2
     await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), maxAge = polled ? Infinity : RT_FRESH_MS // tolérance indéfinie : la dernière copie connue s'affiche toujours;
-      const c = await rtCached(env, f.id, polled ? Infinity : undefined); // fichier du flux, direct sur R2
+      const c = await rtBridge(f.id); // pont Worker : aucune écriture ni lecture R2
       if (c) { if (window.bdCrumb) window.bdCrumb('temps réel : index ' + f.id); IX.push(indexTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } } catch (e) { if (window.bdLog) window.bdLog('temps réel : erreur ' + e.message); } }));
     const all = new Proxy({}, { get: (t, k) => { if (typeof k !== 'string' || k === '_byKey') return undefined; for (const x of IX) { const v = x.get(k); if (v) return v; } return undefined; },
       has: (t, k) => IX.some((x) => x.has(k)), ownKeys: () => [], getOwnPropertyDescriptor: () => undefined });
@@ -126,7 +130,7 @@ async function realtimeLoad(env, cc) {
     try {
       // Copie R2 tenue à jour toutes les 30 s par le cron ; appel direct seulement en secours
       const polled = await isPolled(env, await config(env), f.id);
-      const c = await rtCached(env, f.id, polled ? 10 * 60e3 : undefined);
+      const c = await rtBridge(f.id);
       if (c) { if (typeof window !== 'undefined' && window.bdCrumb) window.bdCrumb('temps réel : ' + f.id); Object.assign(all, decodeTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); return; }
       if (polled) return; // jamais d'appel direct pour un flux suivi par le cron (quota du fournisseur)
       const [u, h] = withAuth(f);

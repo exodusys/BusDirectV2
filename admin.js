@@ -166,8 +166,7 @@
   // « Actions : Read and write » suffit (repository_dispatch exigerait « Contents : write »).
   const WF = { 'busdirect-index': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'gtfs' }],
                'busdirect-geo': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'adresses' }],
-               'busdirect-usage': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'consommation' }],
-  'busdirect-cron': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'cron' }] };
+               'busdirect-usage': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'consommation' }] };
   let ghBranch = null;
   async function dispatch(type) {
     const [files, inputs] = WF[type] || [];
@@ -423,7 +422,7 @@
           const ids = (await getConfig()).filter((f) => f.kind === 'static').map((f) => f.id);
           if (ids.length) { await queue(ids); requeued = ids.length; kickIndex(); }
         }
-        if (rtSet) { await publish(); dispatch('busdirect-cron').catch(() => {}); } // le cron du Worker suit le réglage
+        if (rtSet) await publish();
         return json({ ok: true, requeued, rtSet, ...cur });
       }
     }
@@ -584,7 +583,7 @@
       await CFG.put('feeds', JSON.stringify([...byId.values()]));
       await queue(add.filter((f) => f.kind === 'static').map((f) => f.id));
       await afterChange(true);
-      if (add.some((f) => f.kind === 'rt')) dispatch('busdirect-cron').catch(() => {});
+      if (add.some((f) => f.kind === 'rt')) 
       return json({ ok: true, count: byId.size, added: add.length });
     }
     if (/^\/feeds\/[^/]+\/key$/.test(p) && (method === 'POST' || method === 'DELETE')) {
@@ -608,7 +607,7 @@
         if (ok && b.save !== false) {
           f.auth = { ...auth, ok: true, at: new Date().toISOString() }; delete f.headers;
           await CFG.put('feeds', JSON.stringify(cfg)); await publish();
-          if (f.kind === 'static') { await queue([f.id]); kickIndex(); } else dispatch('busdirect-cron').catch(() => {});
+          if (f.kind === 'static') { await queue([f.id]); kickIndex(); }
         }
         return json({ ok, status: r.status, bytes, message: msg, saved: ok && b.save !== false });
       } catch (e) {
@@ -617,7 +616,7 @@
         if (b.save === false) return json({ ok: false, message: 'Test impossible depuis le navigateur : ' + e.message });
         f.auth = { ...auth, ok: null, at: new Date().toISOString() }; delete f.headers;
         await CFG.put('feeds', JSON.stringify(cfg)); await publish();
-        if (f.kind === 'static') { await queue([f.id]); kickIndex(); } else dispatch('busdirect-cron').catch(() => {});
+        if (f.kind === 'static') { await queue([f.id]); kickIndex(); }
         return json({ ok: true, saved: true, message: 'Clé enregistrée. Test impossible depuis le navigateur (blocage CORS du fournisseur) : elle sera vérifiée au prochain relevé GitHub Actions.' });
       }
     }
