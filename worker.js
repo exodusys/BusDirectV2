@@ -5,6 +5,7 @@ import { routed } from './bucket.js';
 import { withCfg, getConfig, getSettings } from './refresh.js';
 import { withAuth } from './auth.js';
 
+const MEM = new Map(); // cache mémoire de l'isolat, en plus du cache Cloudflare
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS' };
 
 export default {
@@ -19,6 +20,8 @@ export default {
     if (!feed) return new Response('flux inconnu', { status: 404, headers: CORS });
     const gap = +(await getSettings(e)).rtGapAll || +feed.rtGap || 120;
     const cache = caches.default, key = new Request(url.origin + '/rt/' + id);
+    const mem = MEM.get(id);
+    if (mem && Date.now() - mem.at < gap * 1000) return new Response(mem.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'memory', 'X-BusDirect-At': String(mem.at), 'Access-Control-Expose-Headers': 'Content-Length, X-BusDirect-At' } });
     const hit = await cache.match(key);
     if (hit) return new Response(hit.body, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'hit', 'Access-Control-Expose-Headers': 'Content-Length, X-BusDirect-At' } });
     // Un seul va chercher le flux chez le fournisseur, les autres attendent le cache
@@ -31,9 +34,9 @@ export default {
     await cache.put(lock, new Response('1', { headers: { 'Cache-Control': 'public, max-age=15' } }));
     try {
       const [u, h] = withAuth(feed);
-      const r = await fetch(u, { headers: h });
+      const r = await fetch(u, { headers: h, cf: { cacheTtl: gap, cacheEverything: true } });
       if (!r.ok) throw new Error('fournisseur HTTP ' + r.status);
-      const buf = await r.arrayBuffer();
+      const buf = await r.arrayBuffer(); MEM.set(id, { buf, at: Date.now() });
       const res = new Response(buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=' + gap, 'X-BusDirect-At': String(Date.now()), 'Access-Control-Expose-Headers': 'Content-Length, X-BusDirect-At' } });
       ctx.waitUntil(Promise.all([cache.put(key, res.clone()), cache.delete(lock)]));
       return res;
