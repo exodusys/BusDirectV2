@@ -1012,6 +1012,10 @@ function useRender(j){
       <p class="meta">Heures en UTC pour les périodes Cloudflare (le mois gratuit commence le 1er à 00:00 UTC) · mesure du ${fmtD(j.at)}, publiée à la demande à l’ouverture de cet écran. Les chiffres de Cloudflare peuvent avoir quelques minutes de retard.</p>`;
   }catch(e){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(e.message)+'</span>'; log('Consommation : '+e.message) } }
 async function loadUse(fresh){
+  if(!fresh){ // affichage seul : aucun déclenchement, on montre la dernière publication
+    try{ const r=await fetch(LS('wurl')+'/usage?poll=1',{cache:'no-store'}); const j=await r.json(); useAt=j.at||0; useRender(j) }
+    catch(e){ $('useBody').textContent='⚠️ '+e.message }
+    return }
   const prog=$('useProg'), bar=$('useProgBar'), txt=$('useProgTxt'), t0=Date.now(), prev=useAt;
   prog.style.display='block'; bar.style.width='2%'; txt.textContent='Actualisation demandée à GitHub…';
   clearInterval(useTimer);
