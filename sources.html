@@ -988,10 +988,9 @@ let useAt=0, useTimer=null;
 function useRender(j){
   const el=$('useBody');
   try{
-    const j=await r.json().catch(()=>({error:'réponse illisible ('+r.status+')'}));
     if(j.needCfg){ el.innerHTML='Renseigne d’abord l’identifiant de compte et le jeton API (champs ci-dessous, aide : ❓).'; if(!$('useAcc').value) $('useAcc').value=j.account||''; return }
     if(j.error){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(j.error)+'</span>'; log('Consommation : '+j.error); return }
-    if(!j.month){ el.innerHTML='Consommation pas encore publiée : elle est calculée par le workflow GitHub « temps réel » (toutes les 5 minutes) dès que l’identifiant de compte et le jeton sont enregistrés ci-dessous.'; return }
+    if(!j.month){ el.innerHTML='Consommation pas encore publiée : elle est publiée à la demande, à l’ouverture de cet écran, dès que l’identifiant de compte et le jeton sont enregistrés ci-dessous.'; return }
     const L=j.limits, b=Object.entries(j.buckets||{}).map(([n,x])=>`<li><b>${esc(n)}</b> : ${fmtB(x.size)} · ${fmtN(x.objects)} objets · A ${fmtN(x.a)} · B ${fmtN(x.b)}</li>`).join('');
     el.innerHTML=`<p><b>Taille actuelle de R2</b><br>${fmtB(j.r2.size)} / 10 Go gratuits · ${fmtN(j.r2.objects)} objets</p>${useBar(j.r2.size,L.size)}
       <p><b>Opérations classe A (écritures, listes) — ce mois</b> (du ${fmtD(j.month.from)} au ${fmtD(j.month.to)})<br>${fmtN(j.month.classA)} / ${fmtN(L.classA)} gratuites</p>${useBar(j.month.classA,L.classA)}
@@ -1010,7 +1009,7 @@ function useRender(j){
           Total à ce jour : <b>${$$(tot)}</b> · projection fin du mois au rythme actuel : <b>${$$(ftot)}</b></p>
           <p class="meta">Aucun Worker : seules les opérations R2 comptent. Estimation indicative, hors taxes : la facture Cloudflare fait foi.</p>` })()}
       <p class="meta">Par compartiment :</p><ul class="meta" style="margin:4px 0 0 18px">${b}</ul>
-      <p class="meta">Heures en UTC pour les périodes Cloudflare (le mois gratuit commence le 1er à 00:00 UTC) · mesure du ${fmtD(j.at)}, publiée à la demande à l'ouverture de cet écran. Les chiffres de Cloudflare peuvent avoir quelques minutes de retard.</p>`;
+      <p class="meta">Heures en UTC pour les périodes Cloudflare (le mois gratuit commence le 1er à 00:00 UTC) · mesure du ${fmtD(j.at)}, publiée à la demande à l’ouverture de cet écran. Les chiffres de Cloudflare peuvent avoir quelques minutes de retard.</p>`;
   }catch(e){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(e.message)+'</span>'; log('Consommation : '+e.message) } }
 async function loadUse(fresh){
   const prog=$('useProg'), bar=$('useProgBar'), txt=$('useProgTxt'), t0=Date.now(), prev=useAt;
