@@ -25,6 +25,7 @@ export async function main(rawBucket) {
   const plan = rtLoopPlan(gapS, process.env.RT_LOOP_SECONDS);
   console.log('Temps réel : intervalle Sources ' + plan.gapS + ' s' + (plan.loopS ? ', boucle de ' + plan.loopS + ' s au rythme Sources' : ', un relevé unique'));
   const tEnd = Date.now() + plan.loopS * 1000;
+  let nextPub = 0; // publication (listes + consommation) toutes les 30 minutes pendant la boucle
   for (;;) {
     const t0 = Date.now();
     const changed = await pollRt(env);
@@ -33,6 +34,7 @@ export async function main(rawBucket) {
       const feeds = await getRtFeeds(env);
       if (feeds.length) await buildRtBundle(env, feeds).catch((e) => console.warn('copie groupée : ' + e.message));
     }
+    if (Date.now() >= nextPub) { nextPub = Date.now() + 30 * 60e3; await publishAll(rawBucket).catch((e) => console.warn('publication : ' + e.message)); }
     if (Date.now() >= tEnd) break;
     const wait = Math.min(plan.sleepS * 1000 - (Date.now() - t0), tEnd - Date.now());
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
