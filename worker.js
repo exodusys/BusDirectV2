@@ -38,7 +38,7 @@ export default {
       if (!r.ok) throw new Error('fournisseur HTTP ' + r.status);
       const buf = await r.arrayBuffer(); MEM.set(id, { buf, at: Date.now() });
       const res = new Response(buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Cache-Control': 'public, max-age=' + gap, 'X-BusDirect-At': String(Date.now()), 'Access-Control-Expose-Headers': 'Content-Length, X-BusDirect-At' } });
-      ctx.waitUntil(Promise.all([cache.put(key, res.clone()), cache.delete(lock)]));
+      await cache.put(key, res.clone()).catch(() => {}); ctx.waitUntil(cache.delete(lock));
       return res;
     } catch (err) { // secours : dernière copie R2 si elle existe encore
       const o = await e.BUCKET.get('rt/' + id + '.pb').catch(() => null);
