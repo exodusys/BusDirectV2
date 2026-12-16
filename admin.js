@@ -392,7 +392,7 @@
     }
     if (p === '/usage' && method === 'GET') {
       // L'API Cloudflare refuse les appels depuis un navigateur (CORS) : la régénération
-      // se fait par le workflow temps réel, qui republie la consommation toutes les 30 minutes.
+      // se fait par le job « consommation » du workflow d'indexation, uniquement à la demande.
       if (!url.searchParams.has('poll')) dispatch('busdirect-usage').catch(() => {}); // publication sur demande, rien entre les consultations
       try { const r = await realFetch(PUBLIC_BASE + '/pub/usage.json?cors=1', { cache: 'no-store' });
         if (r.ok) return json(await r.json()); } catch (e) {}
@@ -403,7 +403,7 @@
       if (b.account != null) cur.account = String(b.account).trim();
       if (b.token) cur.token = String(b.token).trim();
       await CFG.put('cf_usage', JSON.stringify(cur)); await CFG.put('usage_cache', '');
-      dispatch('busdirect-rt').catch(() => {});
+      dispatch('busdirect-usage').catch(() => {});
       return json({ ok: true, account: cur.account, hasToken: !!cur.token });
     }
     if (p === '/settings') {

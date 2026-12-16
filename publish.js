@@ -125,12 +125,12 @@ export async function publishPub(env) {
 // Consommation Cloudflare (taille R2, opérations classe A / B du mois) publiée dans pub/usage.json
 // pour l'onglet Consommation de la page Sources. Identifiants : cfg/cf_usage (enregistrés depuis
 // la page Sources) ou variables d'environnement CF_ACCOUNT_ID + CF_ANALYTICS_TOKEN (secrets GitHub).
-export async function publishUsage(env) {
+export async function publishUsage(env, force = false) {
   const cfg = JSON.parse((await env.CFG.get('cf_usage')) || '{}');
   const account = cfg.account || env.CF_ACCOUNT_ID || '', token = cfg.token || env.CF_ANALYTICS_TOKEN || '';
   if (!account || !token) return false;
   const cached = JSON.parse((await env.CFG.get('usage_cache')) || 'null');
-  if (cached && Date.now() - cached.at < 5 * 60e3) return false;
+  if (!force && cached && Date.now() - cached.at < 5 * 60e3) return false; // sur demande (écran Consommation), toujours republier
   const now = new Date(), d0 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   const m0 = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)), st0 = new Date(now - 2 * 86400e3);
   const query = `query($a:String!,$m0:Time!,$t1:Time!,$s0:Time!){viewer{accounts(filter:{accountTag:$a}){
