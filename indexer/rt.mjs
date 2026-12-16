@@ -9,11 +9,12 @@ import { withCfg, housekeeping, sweepGtfs, getSettings } from '../refresh.js';
 import { pollRt, buildRtBundle, getRtFeeds } from '../rtpoll.js';
 import { publishAll } from './publish.mjs';
 
-// Plan de boucle selon l'intervalle Sources : relevé unique si >= 5 min,
-// sinon boucle de 4 min 30 (jusqu'au passage GitHub suivant) au rythme choisi.
+// Plan de boucle : chaque exécution reste en vie indéfiniment et relève au rythme Sources.
+// GitHub coupe une exécution après 6 heures : la boucle vise 5 h 50, et le passage planifié
+// suivant, en attente derrière (concurrence du workflow), prend le relais sans trou ni chevauchement.
 export function rtLoopPlan(gapS, forcedS) {
   const gap = Math.max(10, +gapS || 30);
-  const loopS = forcedS != null && forcedS !== '' ? Math.max(0, Math.min(1500, +forcedS || 0)) : (gap < 300 ? 270 : 0);
+  const loopS = forcedS != null && forcedS !== '' ? Math.max(0, Math.min(21000, +forcedS || 0)) : 21000;
   return { gapS: gap, loopS, sleepS: Math.min(60, gap) };
 }
 
@@ -22,7 +23,7 @@ export async function main(rawBucket) {
   const feeds0 = await getRtFeeds(env);
   const gapS = (await getSettings(env)).rtGapAll || (feeds0.length ? Math.min(...feeds0.map((f) => +f.rtGap || 30)) : 30);
   const plan = rtLoopPlan(gapS, process.env.RT_LOOP_SECONDS);
-  console.log('Temps réel : intervalle Sources ' + plan.gapS + ' s' + (plan.loopS ? ', boucle de ' + plan.loopS + ' s jusqu\'au passage suivant' : ', un relevé par passage (toutes les 5 min)'));
+  console.log('Temps réel : intervalle Sources ' + plan.gapS + ' s' + (plan.loopS ? ', boucle de ' + plan.loopS + ' s au rythme Sources' : ', un relevé unique'));
   const tEnd = Date.now() + plan.loopS * 1000;
   for (;;) {
     const t0 = Date.now();
