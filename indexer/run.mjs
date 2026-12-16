@@ -1,5 +1,5 @@
 // Indexation des GTFS par GitHub Actions : traite toute la file d'attente (sans serveur intermédiaire).
-import { withCfg, runBatch, emptyTrash, housekeeping, getConfig } from '../refresh.js';
+import { withCfg, runBatch, emptyTrash, housekeeping, getConfig, cleanOrphans } from '../refresh.js';
 
 // Mesure exacte et en direct de R2 : une liste complète au départ (pas de limite sur GitHub),
 // puis chaque écriture / suppression met le total à jour ; publié toutes les 10 s pour sources.html.
@@ -63,6 +63,7 @@ async function run(BUCKET, maxMs) {
   finally { clearInterval(hk); while (busy) await new Promise((r) => setTimeout(r, 500)); }
   await housekeeping(env, console.log); // suppressions demandées pendant l'exécution
   await cleanSpread(env).catch((e) => console.warn('Fin d’étalement : ' + e.message));
+  await cleanOrphans(env, console.log).catch((e) => console.warn('Nettoyage R2 : ' + e.message));
   for (const r of res) console.log(`${r.id} : ${r.status}${r.stops != null ? ` (${r.stops} arrêts, ${r.trips} courses)` : ''}`);
   console.log(`${res.length} source(s) traitée(s).`);
   return res;

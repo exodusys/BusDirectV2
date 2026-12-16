@@ -11,7 +11,7 @@ import { pipeline } from 'node:stream/promises';
 import { createHash } from 'node:crypto';
 import { gzip } from 'node:zlib';
 import { open } from 'node:fs/promises';
-import { withCfg, getConfig } from '../refresh.js';
+import { withCfg, getConfig, cleanOrphans } from '../refresh.js';
 
 export const GEOFABRIK = { CH: 'switzerland', LI: 'liechtenstein', DE: 'germany', FR: 'france', IT: 'italy', AT: 'austria', NL: 'netherlands', BE: 'belgium',
   LU: 'luxembourg', ES: 'spain', PT: 'portugal', GB: 'great-britain', IE: 'ireland-and-northern-ireland', DK: 'denmark', SE: 'sweden', NO: 'norway',
@@ -402,6 +402,7 @@ export async function main(B) {
     } catch (e) { const why = e.cause?.code || e.cause?.message || ''; const msg = (st.cstep ? st.cstep + ' : ' : '') + e.message + (why ? ' (' + why + ')' : ''); console.error(`${cc} : ${msg}`, e); st.errors[cc] = msg; streets.clear(); places.clear(); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); }
   }
   await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
+  await cleanOrphans(env, console.log).catch((e) => console.warn('Nettoyage R2 : ' + e.message));
   st.running = false; st.endedAt = new Date().toISOString(); await status('terminé');
   await env.CFG.put('geo_stop', 'false');
 }
