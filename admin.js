@@ -390,6 +390,7 @@
       return json({ ok: true, deleted: 0, done: true, github: true, message: 'Suppression confiée à GitHub Actions (quelques minutes).' });
     }
     if (p === '/usage' && method === 'GET') {
+      try { const m = await import('./publish.js'); await m.publishUsage(env()); } catch (e) { console.warn('consommation : ' + e.message); } // actualiser régénère, pas seulement relire
       try { const r = await realFetch(PUBLIC_BASE + '/pub/usage.json?cors=1', { cache: 'no-store' });
         if (r.ok) return json(await r.json()); } catch (e) {}
       return json({ needCfg: true, account: LS('cfacc'), hasToken: !!LS('cftok') });
