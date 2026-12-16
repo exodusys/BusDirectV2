@@ -113,6 +113,7 @@ async function realtimeLoad(env, cc) {
   if (typeof window !== 'undefined') { // téléphone : seulement les retards des courses affichées (décodées à la demande, pas tout le pays)
     const IX = [];
     const bundle = await rtBundle(env, feeds.map((f) => f.id)).catch(() => null); // une seule demande directe sur R2 pour tous les flux
+    if (bundle) for (const b of bundle.values()) if (b.gap) { mem.rtGap = b.gap * 1000; break; } // intervalle Sources à jour, même si le démarrage groupé est en cache
     await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), maxAge = polled ? Math.max(10 * 60e3, (mem.rtGap || 600e3) * 2) : RT_FRESH_MS;
       const b = bundle && bundle.get(f.id);
       if (b) { if (Date.now() - b.at <= maxAge) { if (window.bdCrumb) window.bdCrumb('temps réel groupé : index ' + f.id); IX.push(indexTripUpdates(b.buf)); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } return; }
