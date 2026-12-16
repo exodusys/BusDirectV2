@@ -104,7 +104,7 @@ jobs:
       - name: Installer le client R2
         run: npm install --no-save --no-package-lock @aws-sdk/client-s3
       - name: Publier la consommation (sur demande uniquement)
-        run: node indexer/publish.mjs
+        run: node indexer/publish.mjs consommation
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
