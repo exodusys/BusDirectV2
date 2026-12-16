@@ -114,10 +114,10 @@ async function realtimeLoad(env, cc) {
     const IX = [];
     const bundle = await rtBundle(env, feeds.map((f) => f.id)).catch(() => null); // une seule demande directe sur R2 pour tous les flux
     if (bundle) for (const b of bundle.values()) if (b.gap) { mem.rtGap = b.gap * 1000; break; } // intervalle Sources à jour, même si le démarrage groupé est en cache
-    await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), maxAge = polled ? Math.max(10 * 60e3, (mem.rtGap || 600e3) * 2) : RT_FRESH_MS;
+    await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), maxAge = polled ? Infinity : RT_FRESH_MS // tolérance indéfinie : la dernière copie connue s'affiche toujours;
       const b = bundle && bundle.get(f.id);
       if (b) { if (Date.now() - b.at <= maxAge) { if (window.bdCrumb) window.bdCrumb('temps réel groupé : index ' + f.id); IX.push(indexTripUpdates(b.buf)); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } return; }
-      const c = await rtCached(env, f.id, polled ? Math.max(10 * 60e3, (mem.rtGap || 600e3) * 2) : undefined); // copie groupée absente : anciens fichiers, toujours directs sur R2
+      const c = await rtCached(env, f.id, polled ? Infinity : undefined); // copie groupée absente : anciens fichiers, toujours directs sur R2
       if (c) { if (window.bdCrumb) window.bdCrumb('temps réel : index ' + f.id); IX.push(indexTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } } catch (e) { if (window.bdLog) window.bdLog('temps réel : erreur ' + e.message); } }));
     const all = new Proxy({}, { get: (t, k) => { if (typeof k !== 'string' || k === '_byKey') return undefined; for (const x of IX) { const v = x.get(k); if (v) return v; } return undefined; },
       has: (t, k) => IX.some((x) => x.has(k)), ownKeys: () => [], getOwnPropertyDescriptor: () => undefined });
