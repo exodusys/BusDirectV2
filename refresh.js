@@ -196,7 +196,9 @@ export async function runBatch(env, opt = {}) {
   const feeds = (await getConfig(env)).filter((f) => f.kind === 'static');
   const st = await getStatus(env), pending = JSON.parse((await env.CFG.get('pending')) || '[]');
   const now = Date.now(), byId = new Map(feeds.map((f) => [f.id, f]));
-  const hrs = +(await getSettings(env)).updateHours || 0, MAX_AGE = hrs > 0 ? (hrs - 0.5) * 3600e3 : 0; // ½ h de marge (passage horaire)
+  const S = await getSettings(env);
+  console.log('Réglages Sources : mise à jour ' + (+S.updateHours ? 'toutes les ' + S.updateHours + ' h' : 'manuelle') + ', validité du moteur ' + ((S.rtDays ?? 7) === 0 ? 'totale' : (S.rtDays ?? 7) + ' jours') + ', morceau téléphone ' + (+S.rtBlock || 1) + ' jour(s)');
+  const hrs = +S.updateHours || 0, MAX_AGE = hrs > 0 ? (hrs - 0.5) * 3600e3 : 0; // ½ h de marge (passage horaire)
   const todo = [...new Set([...pending.filter((id) => byId.has(id)),
     ...feeds.filter((f) => !st[f.id]).map((f) => f.id),
     ...feeds.filter((f) => st[f.id] && !st[f.id].running && st[f.id].fmt !== INDEX_FMT && !/^erreur/.test(st[f.id].status || '')).map((f) => f.id), // ancien format d'index
@@ -269,6 +271,68 @@ export async function housekeeping(env, log = () => {}) {
   const t = JSON.parse((await env.CFG.get('trash')) || '[]');
   if (t.length) { await emptyTrash(env, 1e9); log(`Fichiers R2 effacés pour ${t.length} source(s) supprimée(s)`); }
 }
+
+// Après indexation : suppression de tout ce qui n'est plus référencé sur R2.
+// Gardés : configuration, GTFS des sources installées, index annoncés par chaque meta.json
+// (moteur courant + étalement rtPrev), pays et fichiers annoncés par geo/index.json et les
+// manifestes, copies temps réel des flux installés, listes publiques. Si une référence est
+// illisible, on ne touche à rien dans son périmètre (jamais de suppression à l'aveugle).
+async function readJsonMaybe(B, k) {
+  const o = await B.get(k).catch(() => null); if (!o) return null;
+  let u = new Uint8Array(await o.arrayBuffer());
+  const enc = o.httpMetadata?.contentEncoding || '';
+  try {
+    if (u[0] === 0x1f && u[1] === 0x8b) { const { gunzipSync } = await import('node:zlib'); u = gunzipSync(u); }
+    else if (enc === 'br') { const { brotliDecompressSync } = await import('node:zlib'); u = brotliDecompressSync(u); }
+    return JSON.parse(new TextDecoder().decode(u));
+  } catch { return null; }
+}
+export async function cleanOrphans(env, log = () => {}) {
+  const B = env.BUCKET, cfg = await getConfig(env);
+  const statics = cfg.filter((f) => f.kind === 'static'), rts = cfg.filter((f) => f.kind === 'rt');
+  const keep = new Set(['pub/feeds.json', 'pub/search.json', 'pub/start.json', 'pub/usage.json', 'geo/index.json', 'geo/EU/colors.json', 'rt/all.pb']);
+  const keepPrefix = ['cfg/']; // configuration privée : jamais balayée (sauf meta: ci-dessous)
+  for (const f of cfg) keep.add(`gtfs/${f.id}.zip`);
+  for (const f of rts) keep.add(`rt/${f.id}.pb`);
+  const H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Array.isArray(v) ? v : Object.values(v));
+  for (const f of statics) {
+    const m = await readJsonMaybe(B, `idx/${f.id}/meta.json`);
+    if (!m) { keepPrefix.push(`idx/${f.id}/`); continue; } // pas encore indexée ou meta illisible : on garde tout
+    keep.add(`idx/${f.id}/meta.json`); keep.add(`idx/${f.id}/search.json`);
+    const hashes = new Set();
+    for (const kind of Object.values(m.h || {})) for (const h of H(kind)) hashes.add(String(h).split('@')[0]);
+    for (const v of [...H(m.rt), ...H(m.rtPrev)]) for (const h of H(v)) hashes.add(String(h).split('@')[0]);
+    if (m.rtBase) hashes.add(String(m.rtBase).split('@')[0]);
+    for (const [hf, pack] of Object.entries(m.rtPacks || {})) { hashes.add(hf); for (const one of pack.one || []) if (one.h) hashes.add(one.h); }
+    for (const h of hashes) keep.add(`idx/${f.id}/o/${h}.json`);
+  }
+  const geoIndex = await readJsonMaybe(B, 'geo/index.json');
+  if (!geoIndex?.countries) keepPrefix.push('geo/');
+  else for (const cc of Object.keys(geoIndex.countries)) {
+    if (cc === 'EU') continue;
+    const man = await readJsonMaybe(B, `geo/${cc}/manifest.json`);
+    if (!man) { keepPrefix.push(`geo/${cc}/`); continue; }
+    keep.add(`geo/${cc}/manifest.json`);
+    for (const h of Object.values(man.shards || {})) keep.add(`geo/${cc}/o/${h}.json`);
+    if (man.engine?.h) keep.add(`geo/${cc}/o/${man.engine.h}.bin`);
+    for (const r of Object.values(man.engine?.reg || {})) if (r.h) keep.add(`geo/${cc}/o/${r.h}.bin`);
+  }
+  const installed = new Set(cfg.map((f) => f.id)), doomed = [];
+  let cursor, bytes = 0;
+  do {
+    const l = await B.list({ cursor, limit: 1000 });
+    for (const o of l.objects) {
+      const k = o.key;
+      if (keep.has(k) || keepPrefix.some((pre) => k.startsWith(pre) && !(pre === 'cfg/' && k.startsWith('cfg/meta:') && !installed.has(k.slice(9))))) continue;
+      doomed.push(k); bytes += o.size || 0;
+    }
+    cursor = l.truncated ? l.cursor : null;
+  } while (cursor);
+  for (let i = 0; i < doomed.length; i += 1000) await B.delete(doomed.slice(i, i + 1000));
+  if (doomed.length) log(`🧹 Nettoyage R2 : ${doomed.length} fichier(s) orphelin(s) supprimé(s) (${(bytes / 1e6).toFixed(1)} Mo libérés)`);
+  return { deleted: doomed.length, bytes };
+}
+
 export async function queue(env, ids) {
   const p = JSON.parse((await env.CFG.get('pending')) || '[]');
   await env.CFG.put('pending', JSON.stringify([...new Set([...ids, ...p])]));
