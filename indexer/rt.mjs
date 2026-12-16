@@ -2,24 +2,39 @@
 // Le workflow tourne toutes les 5 minutes (minimum GitHub) : chaque passage copie les flux
 // GTFS-RT dus dans R2 (rt/<id>.pb + copie groupée rt/all.pb), republie les listes publiques
 // si besoin, et fait le ménage demandé depuis la page Sources (purge, corbeille, .zip orphelins).
-// Variable RT_LOOP_SECONDS (dépôt public uniquement, minutes illimitées) : boucle de relevés
-// pendant ce nombre de secondes à chaque exécution, pour garder un temps réel à 30 s.
-import { withCfg, housekeeping, sweepGtfs } from '../refresh.js';
+// L'intervalle vient du réglage Sources « Temps réel (GTFS-RT) » (rtGap de chaque flux) :
+// en dessous de 5 minutes, l'exécution boucle jusqu'au passage suivant pour tenir l'intervalle
+// choisi (dépôt public : minutes Actions illimitées). RT_LOOP_SECONDS force une autre durée.
+import { withCfg, housekeeping, sweepGtfs, getSettings } from '../refresh.js';
 import { pollRt, buildRtBundle, getRtFeeds } from '../rtpoll.js';
 import { publishAll } from './publish.mjs';
 
+// Plan de boucle selon l'intervalle Sources : relevé unique si >= 5 min,
+// sinon boucle de 4 min 30 (jusqu'au passage GitHub suivant) au rythme choisi.
+export function rtLoopPlan(gapS, forcedS) {
+  const gap = Math.max(10, +gapS || 30);
+  const loopS = forcedS != null && forcedS !== '' ? Math.max(0, Math.min(1500, +forcedS || 0)) : (gap < 300 ? 270 : 0);
+  return { gapS: gap, loopS, sleepS: Math.min(60, gap) };
+}
+
 export async function main(rawBucket) {
   const env = withCfg({ BUCKET: rawBucket });
-  const loopS = Math.max(0, Math.min(1500, +process.env.RT_LOOP_SECONDS || 0));
-  const tEnd = Date.now() + loopS * 1000;
+  const feeds0 = await getRtFeeds(env);
+  const gapS = (await getSettings(env)).rtGapAll || (feeds0.length ? Math.min(...feeds0.map((f) => +f.rtGap || 30)) : 30);
+  const plan = rtLoopPlan(gapS, process.env.RT_LOOP_SECONDS);
+  console.log('Temps réel : intervalle Sources ' + plan.gapS + ' s' + (plan.loopS ? ', boucle de ' + plan.loopS + ' s jusqu\'au passage suivant' : ', un relevé par passage (toutes les 5 min)'));
+  const tEnd = Date.now() + plan.loopS * 1000;
   for (;;) {
+    const t0 = Date.now();
     const changed = await pollRt(env);
-    if (!changed && !(await env.BUCKET.head('rt/all.pb').catch(() => null))) {
+    const head = await env.BUCKET.head('rt/all.pb').catch(() => null);
+    if (!changed && (!head || +(head.customMetadata?.gap || 0) !== plan.gapS)) { // absent, ou intervalle Sources changé : réécrire l'en-tête
       const feeds = await getRtFeeds(env);
       if (feeds.length) await buildRtBundle(env, feeds).catch((e) => console.warn('copie groupée : ' + e.message));
     }
     if (Date.now() >= tEnd) break;
-    await new Promise((r) => setTimeout(r, Math.min(30000, Math.max(1000, tEnd - Date.now()))));
+    const wait = Math.min(plan.sleepS * 1000 - (Date.now() - t0), tEnd - Date.now());
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   }
   await housekeeping(env, console.log).catch((e) => console.warn('ménage : ' + e.message));
   await sweepGtfs(env).catch(() => {});
