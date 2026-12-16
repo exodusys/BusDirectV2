@@ -1584,8 +1584,8 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
 async function listRt(){ const el=document.getElementById('rtList'); el.textContent='Lecture des fichiers temps réel…';
   try{ const fr=await r2fetchDirect('pub/feeds.json'); const feeds=(await fr.json()).filter(f=>f.kind==='rt');
     const cur=[];
-    for(const f of feeds){ try{ const r=await fetch(R2_PUBLIC+'/rt/'+f.id+'.pb',{method:'HEAD',cache:'no-store'});
-      if(r.ok) cur.push({id:f.id,len:+(r.headers.get('content-length')||0),at:Date.parse(r.headers.get('last-modified')||'')||0}); }catch{} }
+    for(const f of feeds){ try{ const r=await fetch('https://busdirectv2.zdhmch4gnb-2ab.workers.dev/rt/'+encodeURIComponent(f.id),{method:'HEAD',cache:'no-store'});
+      if(r.ok) cur.push({id:f.id,len:+(r.headers.get('content-length')||0),at:+(r.headers.get('x-busdirect-at')||0),cache:r.headers.get('x-busdirect-cache')||'',gap:+(r.headers.get('x-busdirect-gap')||0)}); }catch{} }
     const fmtAt=(t)=>t?new Date(t).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'date inconnue';
     const rows=cur.map(c=>'· <b>rt/'+esc(c.id)+'.pb</b>'+(c.len?' · '+fmtMo(c.len):'')+'<br>&nbsp;&nbsp;Données du '+fmtAt(c.at)+(c.at?' (il y a '+Math.max(0,Math.round((Date.now()-c.at)/60000))+' min)':''));
     let hist=[]; try{ hist=JSON.parse(localStorage.getItem('bd_rt_hist')||'[]') }catch{}
@@ -1595,7 +1595,7 @@ async function listRt(){ const el=document.getElementById('rtList'); el.textCont
     const curKeys=new Set(cur.map(c=>c.id+'|'+c.at));
     const old=hist.filter(x=>!curKeys.has(x.id+'|'+x.at));
     const oldHtml=old.length?'<div style="margin-top:10px"><b>🕘 Anciens fichiers</b><br>'+old.map(x=>'· <b>rt/'+esc(x.id)+'.pb</b>'+(x.len?' · '+fmtMo(x.len):'')+'<br>&nbsp;&nbsp;Données du '+fmtAt(x.at)).join('<br>')+'</div>':'<div style="margin-top:10px">🕘 Aucun ancien fichier pour le moment : l’historique se remplit à chaque affichage.</div>';
-    el.innerHTML='<div style="margin-top:8px"><b>📡 Temps réel sur R2</b><br>'+(rows.join('<br>')||'Aucun flux.')+'</div>'+oldHtml;
+    el.innerHTML='<div style="margin-top:8px"><b>📡 Temps réel via le pont Worker</b><br>'+(rows.join('<br>')||'Aucun flux.')+'</div>'+oldHtml;
   }catch(e){ el.textContent='⚠️ '+e.message } }
 function resetCalls(){ if(!confirm('Remettre à zéro le compteur des appels réseau (cette visite, aujourd’hui, cette semaine et ce mois) ?')) return;
   const C=window.bdCalls; if(C) for(const o of [C.S,C.D,C.W,C.M]) if(o){ o.w={}; o.r={} } if(C?.S) C.S.t0=Date.now();
