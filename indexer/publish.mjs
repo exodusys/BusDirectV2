@@ -1,20 +1,31 @@
-// Publication des fichiers publics (start.json groupé, listes, consommation) par GitHub Actions.
-// Lancé après l'indexation GTFS, après la préparation des adresses, et par le workflow temps réel.
+// Publication des fichiers publics (start.json groupé, listes) par GitHub Actions.
+// Lancé après l'indexation GTFS et après la préparation des adresses.
+// Avec l'argument « consommation » (job dédié, déclenché uniquement par l'ouverture
+// ou l'actualisation de l'écran Consommation) : publie seulement pub/usage.json,
+// toujours, sans toucher aux listes ni indexer quoi que ce soit.
 import { withCfg } from '../refresh.js';
 import { publishPub, publishUsage } from '../publish.js';
-import { combineEngines } from './combine.mjs';
 
-export async function publishAll(rawBucket) {
-  const env = withCfg({ BUCKET: rawBucket, CF_ACCOUNT_ID: process.env.CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN: process.env.CF_ANALYTICS_TOKEN });
-  await combineEngines(env).catch((e) => console.warn('moteurs combinés : ' + e.message));
+const envOf = (rawBucket) => withCfg({ BUCKET: rawBucket, CF_ACCOUNT_ID: process.env.CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN: process.env.CF_ANALYTICS_TOKEN });
+
+export async function publishAll(rawBucket, usage = false) {
+  const env = envOf(rawBucket);
   const changed = await publishPub(env);
   console.log(changed ? 'pub/start.json + listes republiés' : 'listes publiques inchangées');
-  await publishUsage(env).then((u) => { if (u) console.log('pub/usage.json republié'); })
+  if (usage) await publishUsage(env, true).then((u) => { if (u) console.log('pub/usage.json republié'); })
     .catch((e) => console.warn('consommation : ' + e.message));
   return changed;
 }
 
+export async function publishUsageOnly(rawBucket) {
+  const ok = await publishUsage(envOf(rawBucket), true);
+  console.log(ok ? 'pub/usage.json republié (à la demande)' : 'consommation non publiée : identifiant ou jeton Cloudflare manquant');
+  return ok;
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { r2Buckets } = await import('./r2.mjs');
-  publishAll(await r2Buckets()).catch((e) => { console.error(e); process.exit(1); });
+  const bucket = await r2Buckets();
+  (process.argv.includes('consommation') ? publishUsageOnly(bucket) : publishAll(bucket))
+    .catch((e) => { console.error(e); process.exit(1); });
 }
