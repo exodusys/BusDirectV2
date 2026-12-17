@@ -10,9 +10,15 @@ const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods
   'Access-Control-Expose-Headers': 'Content-Length, X-BusDirect-At, X-BusDirect-Cache, X-BusDirect-Gap' };
 
 export class RtCache {
-  constructor() { this.buf = null; this.at = 0; this.inflight = null; }
+  constructor(state) { this.state = state; this.buf = null; this.at = 0; this.inflight = null; }
   async fetch(req) {
-    const { feed, gap } = await req.json();
+    const body = await req.json();
+    if (body.log) { const list = (await this.state.storage.get('log')) || [];
+      list.unshift(body.log); await this.state.storage.put('log', list.slice(0, 100));
+      return new Response('ok', { headers: CORS }); }
+    if (body.getLog) { const list = (await this.state.storage.get('log')) || [];
+      return new Response(JSON.stringify(list), { headers: { ...CORS, 'Content-Type': 'application/json' } }); }
+    const { feed, gap } = body;
     if (this.buf && Date.now() - this.at < gap * 1000)
       return new Response(this.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'hit', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap), 'Content-Length': String(this.buf.byteLength) } });
     if (!this.inflight) this.inflight = (async () => {
@@ -31,6 +37,12 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
+    const logStub = env.RT_CACHE.get(env.RT_CACHE.idFromName('__log'));
+    if (url.pathname === '/log') return logStub.fetch('https://rt-cache/', { method: 'POST', body: JSON.stringify({ getLog: 1 }) });
+    const entry = { at: Date.now(), method: req.method, path: url.pathname,
+      ua: (req.headers.get('user-agent') || '').slice(0, 120),
+      country: req.cf?.country || '', city: req.cf?.city || '' };
+    await logStub.fetch('https://rt-cache/', { method: 'POST', body: JSON.stringify({ log: entry }) }).catch(() => {});
     const m = url.pathname.match(/^\/rt\/(.+)$/);
     if (!m) return new Response('BusDirect : pont temps réel, /rt/<id>.', { headers: CORS });
     const id = decodeURIComponent(m[1]);
