@@ -1019,11 +1019,12 @@ function useRender(j){
         let cells=''; for(let d=1;d<=nd;d++){ const key=y+'-'+String(mo+1).padStart(2,'0')+'-'+String(d).padStart(2,'0');
           const n=w.days?.[key]||0, pc=n/1000; // % de 100 000 appels gratuits par jour
           const bg=d>today?'transparent':pc>=100?'#e5484d':pc>=50?'#f76b15':pc>0?'#2f7cf6':'rgba(127,127,127,.25)';
-          cells+='<div title="'+key+' : '+fmtN(n)+' appels" style="text-align:center;padding:4px 0;border-radius:6px;background:'+bg+';color:'+(d>today?'inherit':'#fff')+'"><b>'+d+'</b><br><span style="font-size:10px">'+(d>today?'—':pc<0.1&&n>0?'<0,1 %':pc.toFixed(1).replace('.',',')+' %')+'</span></div>'; }
-        return '<p><b>⚡ Appels Worker — ce mois</b><br>'+fmtN(w.month)+' appels · quota gratuit 100\'000 par jour</p><div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;font-size:12px">'+cells+'</div>'; })()}
+          cells+='<div data-wkday="'+d+'" data-wkn="'+n+'" title="'+key+' : '+fmtN(n)+' appels" style="cursor:pointer;text-align:center;padding:4px 0;border-radius:6px;background:'+bg+';color:'+(d>today?'inherit':'#fff')+'"><b>'+d+'</b><br><span style="font-size:10px">'+(d>today?'—':pc<0.1&&n>0?'<0,1 %':pc.toFixed(1).replace('.',',')+' %')+'</span></div>'; }
+        return '<p><b>⚡ Appels Worker — ce mois</b><br>'+fmtN(w.month)+' appels · quota gratuit 100\'000 par jour</p><div id="wkCal" style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;font-size:12px">'+cells+'</div><p id="wkDay" class="meta" style="margin-top:6px">Touche un jour pour voir son nombre d\'appels.</p>'; })()}
       <p class="meta">Par compartiment :</p><ul class="meta" style="margin:4px 0 0 18px">${b}</ul>
       <p class="meta">Heures en UTC pour les périodes Cloudflare (le mois gratuit commence le 1er à 00:00 UTC) · mesure du ${fmtD(j.at)}, publiée à la demande à l’ouverture de cet écran. Les chiffres de Cloudflare peuvent avoir quelques minutes de retard.</p>`;
   }catch(e){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(e.message)+'</span>'; log('Consommation : '+e.message) } }
+document.addEventListener('click',e=>{ const c=e.target.closest?.('[data-wkday]'); if(!c)return; const el=$('wkDay'); if(el) el.innerHTML='<b>'+c.dataset.wkday+'</b> : '+fmtN(+c.dataset.wkn)+' appels au Worker'; });
 async function loadUse(fresh){
   if(!fresh){ // affichage seul : aucun déclenchement, on montre la dernière publication
     try{ const r=await fetch(LS('wurl')+'/usage?poll=1',{cache:'no-store'}); const j=await r.json(); useAt=j.at||0; useRender(j) }
