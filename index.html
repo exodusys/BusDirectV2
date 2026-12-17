@@ -1243,8 +1243,7 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   // correspondance devenue impossible avec les retards en direct (ex. 11 à +20 min qui arrive après le départ du 20) : parcours retiré
   if(selDest?.type!=='TRIP') lastJourneys=lastJourneys.filter(connOk);
   if(selDest?.type!=='TRIP') lastJourneys=fastOnly(lastJourneys);
-  // départs « à courir » (pas encore partis, mais impossibles à attraper à pied) : pas affichés
-  if(selDest?.type!=='TRIP'&&!planTime){ const nw=Date.now(); lastJourneys=lastJourneys.filter(it=>{ const f=firstTransit(it); if(!f) return true; const dep=+new Date(f.startTime), leave=+new Date((it.legs[0]||f).startTime); return !(dep>=nw-60000&&leave<nw-30000) }) }
+  // départs « à courir » : affichés en grisé (plus de trou dans la liste)
   $('#moreTop').style.display=lastJourneys.length?'':'none';
    
   window.bdCrumb&&bdCrumb('liste : filtres faits');
@@ -1270,6 +1269,8 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
     else if(it._hideStartWalk) delete it._hideStartWalk;
     if(i<12) window.bdCrumb&&bdCrumb('liste : carte '+(i+1)+'/'+list.length+' ('+(firstTransit(it)?.routeShortName||'à pied')+', '+(it.legs||[]).length+' étapes)');
     const k=jkey(it); tpl.innerHTML=journeyHTML(it,i,false,hideStartWalkForDraggedPair||!!it._hideStartWalk).trim(); const fresh=tpl.content.firstElementChild; fresh.dataset.k=k;
+    { const f=firstTransit(it); if(f&&!planTime){ const nw=Date.now(), dep=+new Date(f.startTime), leave=+new Date((it.legs[0]||f).startTime);
+      if(dep>=nw-60000&&leave<nw-30000){ fresh.style.opacity='.45'; fresh.style.filter='grayscale(.7)' } } }
     let el=existing.get(k);
     if(el){
       existing.delete(k); el.dataset.i=i;
