@@ -20,16 +20,19 @@ export class RtCache {
       return new Response(JSON.stringify(list), { headers: { ...CORS, 'Content-Type': 'application/json' } }); }
     const { feed, gap } = body;
     if (this.buf && Date.now() - this.at < gap * 1000)
-      return new Response(this.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'hit', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap), 'Content-Length': String(this.buf.byteLength) } });
+      return new Response(this.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'gzip', 'X-BusDirect-Cache': 'hit', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap), 'Content-Length': String(this.buf.byteLength) } });
     if (!this.inflight) this.inflight = (async () => {
       const [u, h] = withAuth(feed);
       const r = await fetch(u, { headers: h });
       if (!r.ok) throw new Error('fournisseur HTTP ' + r.status);
-      this.buf = await r.arrayBuffer(); this.at = Date.now();
+      const raw = await r.arrayBuffer();
+      const cs = new CompressionStream('gzip');
+      this.buf = await new Response(new Blob([raw]).stream().pipeThrough(cs)).arrayBuffer();
+      this.at = Date.now();
     })().finally(() => { this.inflight = null; });
     try { await this.inflight; } // les autres attendent le même relevé
     catch (err) { if (!this.buf) return new Response(err.message, { status: 502, headers: CORS }); }
-    return new Response(this.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'X-BusDirect-Cache': 'miss', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap), 'Content-Length': String(this.buf.byteLength) } });
+    return new Response(this.buf, { headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'gzip', 'X-BusDirect-Cache': 'miss', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap), 'Content-Length': String(this.buf.byteLength) } });
   }
 }
 
