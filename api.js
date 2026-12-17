@@ -103,6 +103,7 @@ async function rtBridge(id) { try { const r = await fetch(RT_WORKER + '/rt/' + e
   if (!r.ok) return null; const g = +(r.headers.get('x-busdirect-gap') || 0); if (g) mem.rtGap = g * 1000; const buf = new Uint8Array(await r.arrayBuffer());
   return { obj: { arrayBuffer: async () => buf.buffer }, at: Date.now() }; } catch { return null; } }
 async function realtime(env, cc) {
+  if (typeof document !== 'undefined' && document.hidden) return mem.rt.get(cc || '')?.data || {}; // app en arrière-plan : aucun appel
   const key = cc || '', c = mem.rt.get(key), age = c ? Date.now() - c.at : Infinity;
   const gap = mem.rtGap || 600e3; // intervalle « Temps réel (GTFS-RT) » de Sources, appris à la première lecture
   if (age < gap) return c.data; // lu au démarrage, puis relu seulement après l'intervalle Sources
@@ -1544,7 +1545,6 @@ export async function warmLight(env, lat, lon, pts) { // préchargement à l'ouv
   const P = Array.isArray(pts) ? pts.filter(p => p && isFinite(p.lat) && isFinite(p.lon)) : [];
   if (!P.length) return; // aucune dalle : aucun moteur, aucun temps réel téléchargés
   const L = await engineLoad(env, Date.now(), P); // la source la plus locale couvrant les dalles
-  [...new Set((L || []).map((x) => x.country))].forEach((cc) => realtime(env, cc).catch(() => {}));
 }
 // Moteur rapide : retélécharge l'horaire du jour de chaque source (après « Vider le cache »)
 // Fichier du moteur utilisé aujourd'hui par chaque source (affiché dans Paramètres)
@@ -1563,10 +1563,7 @@ export async function warmEngine(env, reset, lat, lon, pts) { // après « Vider
   if (!P.length) return;
   await engineLoad(env, Date.now(), P); // rien d'autre : pas de téléchargement global
 }
-export async function warm(env) { // temps réel des seuls moteurs déjà chargés (parcours des dalles / en cours)
-  const I = (await infos(env)).filter((x) => ENG.has(x.id));
-  await Promise.all([...new Set(I.map((x) => x.country))].map((cc) => realtime(env, cc).catch(() => {})));
-}
+export async function warm(env) { /* aucun temps réel en arrière-plan : uniquement à l'ouverture d'un parcours */ }
 export async function handleApi(env, path, q) {
   const ep = path.replace(/^\/api\/v\d+\//, '');
   switch (ep) {
