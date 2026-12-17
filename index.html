@@ -196,7 +196,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-17-00251'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-17-00254'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -865,13 +865,14 @@ async function nextDepartures(dest,from,onMore){
     if(from&&from.name) l=l.map(it=>{ const w=it.legs?.[0]; if(w&&w.mode==='WALK'&&/^start$/i.test(w.from?.name||'')) return {...it,legs:[{...w,from:{...w.from,name:from.name}},...it.legs.slice(1)]}; return it });
     return l.map(addXferWalks) };
   // 5 calculs en même temps : l'heure demandée et +30, +60, +90, +120 min (trajets 1 à 5)
-  let par=null; if(onMore&&!window.__nearOff){ const t0=+(planTime||new Date()); par=[45].map(m=>plan(dest,new Date(t0+m*60e3),null,from,true,true).catch(()=>null)); par.run=(window.__parRun=(window.__parRun||0)+1) }
+  let par=null; if(onMore&&!window.__nearOff){ const t0=+(planTime||new Date()); par=[0].map(m=>plan(dest,new Date(t0+m*60e3),null,from,true,true).catch(()=>null)); par.run=(window.__parRun=(window.__parRun||0)+1) }
   const d=await plan(dest,planTime,null,from,true);    
   window.__noData=d&&d.noData||null; window.__dbg=d&&d.debug||null;
   const onlyStop=its=>onlyNearestStop(dest,origDest,its);
   let all=onlyStop(d.itineraries);    
   const curs={prev:d.previousPageCursor||null,next:d.nextPageCursor||null};
-  // les 5 parcours affichés d'un coup : on attend tous les calculs simultanés, puis on complète si besoin, avant d'afficher la liste
+  // affichage immédiat du premier calcul, le calcul +0 min complète ensuite
+  if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all))));
   if(par){ const rs=await Promise.all(par); if(par.run===window.__parRun) for(const n of rs) if(n) all=nearestBoard(all.concat(onlyStop(n.itineraries))); }
   { let cur=d.nextPageCursor; const tEnd=Date.now()+15e3;
     if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all)))); // premiers parcours affichés tout de suite, le reste complète la liste
