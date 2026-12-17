@@ -196,7 +196,7 @@ body.classic body.classic.list-page </style><link rel="apple-touch-icon" id="app
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-17-00238'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-17-00241'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -513,15 +513,20 @@ function setNearestOnly(on){
   if(selDest){ loadedFor=null; $('#journeys').innerHTML=''; loadJourneys() }
   toast(on?'Arrêt le plus proche':'Autres arrêts acceptés');
 }
-// arrêt le plus proche de la destination : automatique ; si aucun trajet n'y arrive, on accepte les autres arrêts proches
-function nearOn(){ return S.settings.nearestOnly!==false&&!window.__nearOff } // option « Arrêt le plus proche » (Paramètres) ; si aucun trajet n'y arrive, les autres arrêts proches sont acceptés
+// arrêt le plus proche de la destination : automatique ; activé = uniquement les parcours finissant à cet arrêt, aucun repli
+function nearOn(){ return S.settings.nearestOnly!==false&&!window.__nearOff } // option « Arrêt le plus proche » (Paramètres)
+// ne garde que les parcours dont le dernier véhicule s'arrête à l'arrêt le plus proche (dest), quand la fonction est activée
+function onlyNearestStop(dest,orig,its){ if(!dest||dest.type!=='STOP'||!nearOn()||dest===orig) return its||[];
+  const nm=typeof norm2==='function'?norm2(dest.name):String(dest.name).toLowerCase();
+  return (its||[]).filter(it=>{ const lt=[...(it.legs||[])].reverse().find(l=>l.mode!=='WALK'); if(!lt) return false;
+    return lt.to?.stopId===dest.id||(typeof norm2==='function'?norm2(lt.to?.name):String(lt.to?.name).toLowerCase())===nm }) }
 function nearR(){ const r=+S.settings.nearR; return [250,500,750,1000].includes(r)?r:500 } // Distance des arrêts proches (Paramètres), 500 m par défaut
 function setNearR(r){ S.settings.nearR=r; save(); syncNearestUI();
   try{Object.keys(sessionStorage).filter(k=>k.startsWith('bd_jc_')).forEach(k=>sessionStorage.removeItem(k))}catch{}
   for(const d of [selDest,...(S.dests||[])]) if(d&&d.nearStop) delete d.nearStop;
   if(selDest){ loadedFor=null; $('#journeys').innerHTML=''; loadJourneys() } }
 function syncNearestUI(){ const on=S.settings.nearestOnly!==false; if($('#nearestOn')) $('#nearestOn').checked=on;
-  if($('#nearestTxt')) $('#nearestTxt').textContent=on?'Activé : les trajets finissent à l\'arrêt le plus proche de ta destination, puis à pied. Si aucun trajet n\'y arrive, les autres arrêts proches sont proposés.':'Désactivé : tous les arrêts proches de la destination sont acceptés, avec la marche jusqu\'à la destination.';
+  if($('#nearestTxt')) $('#nearestTxt').textContent=on?'Activé : seuls les trajets finissant à l\'arrêt le plus proche de ta destination sont affichés, puis à pied.':'Désactivé : tous les arrêts proches de la destination sont acceptés, avec la marche jusqu\'à la destination.';
   const r=nearR(); document.querySelectorAll('#nearRSeg button').forEach(b=>{ const a=+b.dataset.v===r; b.classList.toggle('active',a); b.classList.toggle('on',a); b.style.outline=a?'2px solid var(--accent)':''; b.style.outlineOffset=a?'-2px':'' }) }
 function setSmsTab(on){
   S.settings.smsOn=on; save(); applySmsTab();
@@ -679,7 +684,7 @@ async function plan(dest, time, cursor, from, quick, par){
    
   let qs = `fromPlace=${encodeURIComponent(from?fromPlaceOf(from):P.lat+','+P.lon)}&toPlace=${encodeURIComponent(to)}&time=${encodeURIComponent((time||new Date()).toISOString())}`
     +`&numItineraries=10&maxPreTransitTime=900&preTransitModes=WALK&searchWindow=5400&detailedTransfers=true&joinInterlinedLegs=false`;
-  qs+=`&nearR=${nearR()}`; if(dest.type==='STOP'&&dest.id&&nearOn()) qs+=dest===selDest?.nearStop?`&maxPostTransitTime=0`:`&maxPostTransitTime=600`; else qs+=`&maxPostTransitTime=900`;    
+  qs+=`&nearR=${nearR()}`; if(dest.type==='STOP'&&dest.id&&nearOn()) qs+=(selDest?.nearStop&&dest.id===selDest.nearStop.id)?`&maxPostTransitTime=0`:`&maxPostTransitTime=600`; else qs+=`&maxPostTransitTime=900`;    
   if(cursor) qs+=`&pageCursor=${encodeURIComponent(cursor)}`;
   if(par) qs+='&par=1'; // calcul simultané : ne fait pas la queue derrière les autres
    
@@ -863,19 +868,15 @@ async function nextDepartures(dest,from,onMore){
   let par=null; if(onMore&&!window.__nearOff){ const t0=+(planTime||new Date()); par=[45].map(m=>plan(dest,new Date(t0+m*60e3),null,from,true,true).catch(()=>null)); par.run=(window.__parRun=(window.__parRun||0)+1) }
   const d=await plan(dest,planTime,null,from,true);    
   window.__noData=d&&d.noData||null; window.__dbg=d&&d.debug||null;
-  const onlyStop=its=>{ if(dest.type!=='STOP'||!nearOn()||dest===origDest) return its||[];    
-    const nm=norm2?.(dest.name)||String(dest.name).toLowerCase();
-    return (its||[]).filter(it=>{ const lt=[...it.legs].reverse().find(l=>l.mode!=='WALK'); if(!lt) return false;
-      return lt.to?.stopId===dest.id||(norm2?norm2(lt.to?.name):String(lt.to?.name).toLowerCase())===nm }) };
-  let all=onlyStop(d.itineraries); if(!all.length&&(d.itineraries||[]).length) all=d.itineraries;    
+  const onlyStop=its=>onlyNearestStop(dest,origDest,its);
+  let all=onlyStop(d.itineraries);    
   const curs={prev:d.previousPageCursor||null,next:d.nextPageCursor||null};
   // les 5 parcours affichés d'un coup : on attend tous les calculs simultanés, puis on complète si besoin, avant d'afficher la liste
   if(par){ const rs=await Promise.all(par); if(par.run===window.__parRun) for(const n of rs) if(n) all=nearestBoard(all.concat(onlyStop(n.itineraries))); }
   { let cur=d.nextPageCursor; const tEnd=Date.now()+15e3;
     if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all)))); // premiers parcours affichés tout de suite, le reste complète la liste
     for(let p=0;p<8&&cur&&visCount(all)<5&&Date.now()<tEnd;p++){ try{ const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null }catch{break} } }    
-  if(!all.length&&nearOn()&&(dest!==origDest||origDest.type==='STOP')){ // aucun trajet jusqu'à l'arrêt le plus proche : on essaie tous les arrêts proches
-    window.__nearOff=true; try{ return await nextDepartures(origDest,from,onMore) } finally{ window.__nearOff=false } }
+  // Arrêt le plus proche activé : uniquement les parcours finissant à cet arrêt, aucun repli sur les autres arrêts
   all=nearestBoard(all);
   const out=await fin(cleanList(all)); out._cur=curs;
   { const pk=(selFrom?.uid||'me')+'>'+selDest?.uid; walkOnlyFor(d,origDest,from).then(w=>{ if(pk!==(selFrom?.uid||'me')+'>'+selDest?.uid) return; const had=!!walkIt; walkIt=w; if((w||had)&&listOpen()) renderJourneyList() }).catch(()=>{}) }    
@@ -1410,7 +1411,7 @@ async function loadPastJourneys(){
       const ws=cursor-60*60000; let tq=ws, got=[];
       for(let k=0;k<6&&tq<cursor;k++){
         const d=await plan(dest,new Date(tq),null,from,true);
-        const its=(d.itineraries||[]).filter(it=>{const f=firstTransit(it);return f&&+new Date(f.startTime)>=ws&&+new Date(f.startTime)<Math.min(cursor,ceil)});
+        const its=onlyNearestStop(dest,selDest,d.itineraries).filter(it=>{const f=firstTransit(it);return f&&+new Date(f.startTime)>=ws&&+new Date(f.startTime)<Math.min(cursor,ceil)});
         its.forEach(it=>{ if(!known.has(jkey(it))){ known.add(jkey(it)); got.push(it) } });
         const last=Math.max(0,...(d.itineraries||[]).map(it=>+new Date(firstTransit(it)?.startTime||0)));
         if(!(last>tq)) break; tq=last+60000; }
@@ -1483,7 +1484,7 @@ async function loadMoreJourneys(){
     for(let k=0;k<12&&found.length<5;k++){
       const d=nextCur?await plan(dest,tq,nextCur,from,true):await plan(dest,tq,null,from,true);
       nextCur=d.nextPageCursor||null;
-      (d.itineraries||[]).forEach(it=>{ if(firstTransit(it)&&!known.has(jkey(it))&&+new Date((firstTransit(it)||it.legs?.[0]||it).startTime)>=+new Date(lastF.startTime)){known.add(jkey(it));found.push(it)} });
+      onlyNearestStop(dest,selDest,d.itineraries).forEach(it=>{ if(firstTransit(it)&&!known.has(jkey(it))&&+new Date((firstTransit(it)||it.legs?.[0]||it).startTime)>=+new Date(lastF.startTime)){known.add(jkey(it));found.push(it)} });
       { const keep=new Set(nearestBoard(lastJourneys.concat(found)).map(jkey)); found=found.filter(it=>keep.has(jkey(it))) }
       { const keep=new Set(fastOnly(lastJourneys.concat(found)).map(jkey)); found=found.filter(it=>keep.has(jkey(it))) } // seulement les plus rapides : on continue jusqu'à 5
       if(!nextCur){ const lf=found.length?firstTransit(found.at(-1)):null, lt=(d.itineraries||[]).map(firstTransit).filter(Boolean).at(-1);
