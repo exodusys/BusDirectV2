@@ -123,6 +123,7 @@ async function realtimeLoad(env, cc) {
     const all = new Proxy({}, { get: (t, k) => { if (typeof k !== 'string' || k === '_byKey') return undefined; for (const x of IX) { const v = x.get(k); if (v) return v; } return undefined; },
       has: (t, k) => IX.some((x) => x.has(k)), ownKeys: () => [], getOwnPropertyDescriptor: () => undefined });
     mem.rt.set(cc || '', { at: Date.now(), data: all });
+    try { window.dispatchEvent(new CustomEvent('bd-rt-ready')); } catch {}
     return all;
   }
   const all = {};

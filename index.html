@@ -1227,6 +1227,7 @@ function connOk(it){ const L=it.legs||[], T=L.filter(l=>l.mode!=='WALK'); for(le
 const visCount=L=>fastOnly(cleanList(L).filter(connOk)).length;
 let topUp={k:'',n:0};
 // une erreur sur un parcours ne doit plus figer toute la liste : on l'écarte et on réaffiche
+addEventListener('bd-rt-ready',()=>{ try{ if(lastJourneys?.length) renderJourneyList(); }catch{} try{ renderJourneyPage(); }catch{} });
 function renderJourneyList(){ try{ return renderJourneyList0() }catch(e){ console.error('liste',e);
   try{ lastJourneys=lastJourneys.filter(it=>it&&Array.isArray(it.legs)&&it.legs.length&&firstTransit(it)); return renderJourneyList0() }catch(e2){ const b=$('#journeys'); if(b) b.insertAdjacentHTML('afterbegin','<div class="card glass empty" style="font-size:12.5px">Erreur d’affichage : '+String(e2.message||e2).replace(/</g,'&lt;')+'</div>') } } }
 function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
