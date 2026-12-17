@@ -100,7 +100,7 @@ const on = (bits, si) => !!bits && !!(bits[si >> 3] & (1 << (si & 7)));
 const rtInflight = new Map();
 const RT_WORKER = 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 async function rtBridge(id) { try { const r = await fetch(RT_WORKER + '/rt/' + encodeURIComponent(id), { cache: 'no-store' });
-  if (!r.ok) return null; const g = +(r.headers.get('x-busdirect-gap') || 0); if (g) mem.rtGap = g * 1000; const buf = new Uint8Array(await r.arrayBuffer());
+  if (!r.ok) return null; const g = +(r.headers.get('x-busdirect-gap') || 0); if (g) mem.rtGap = g * 1000; let buf = new Uint8Array(await r.arrayBuffer()); if (buf[0] === 0x1f && buf[1] === 0x8b) buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   return { obj: { arrayBuffer: async () => buf.buffer }, at: Date.now() }; } catch { return null; } }
 async function realtime(env, cc) {
   if (typeof document !== 'undefined' && document.hidden) return mem.rt.get(cc || '')?.data || {}; // app en arrière-plan : aucun appel
