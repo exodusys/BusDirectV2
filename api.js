@@ -306,9 +306,37 @@ async function geoShape(env, I, rtype, pts) {
 }
 // Tracé d'un tronçon de course : celui de la source s'il est détaillé, sinon celui posé sur la route / les voies (OSRM).
 // Beaucoup de sources (trains suisses notamment) donnent un « tracé » qui relie simplement les gares en ligne droite.
+const pfCache = new Map();
+async function pfaedleShape(env, I, tr, B, i0, i1) {
+  const cc = String(I.country || '').toUpperCase(); if (!cc || typeof fetch === 'undefined') return null;
+  const key = cc + '/' + I.id; let P = pfCache.get(key);
+  if (!P) { P = (async () => { try {
+      const base = 'https://pub-a30426a765f644d5abe4071160287a10.r2.dev/geo/' + cc + '/pfaedle/' + encodeURIComponent(I.id) + '/';
+      const [rt, rs] = await Promise.all([fetch(base + 'trips.txt.br'), fetch(base + 'shapes.txt.br')]);
+      if (!rt.ok || !rs.ok) return null;
+      const trips = new Map(); const tl = (await rt.text()).split('\n'); const th = tl[0].split(','); const ti = th.indexOf('trip_id'), si = th.indexOf('shape_id');
+      for (let i = 1; i < tl.length; i++) { const c = tl[i].split(','); if (c[ti] && c[si]) trips.set(c[ti], c[si]); }
+      const shapes = new Map(); const sl = (await rs.text()).split('\n'); const sh = sl[0].split(','); const a = sh.indexOf('shape_id'), b = sh.indexOf('shape_pt_lat'), d = sh.indexOf('shape_pt_lon'), e = sh.indexOf('shape_pt_sequence');
+      const rows = [];
+      for (let i = 1; i < sl.length; i++) { const c = sl[i].split(','); if (c[a]) rows.push([c[a], +c[e] || 0, +c[d], +c[b]]); }
+      rows.sort((x, y) => x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] - y[1]);
+      for (const r of rows) { let arr = shapes.get(r[0]); if (!arr) shapes.set(r[0], arr = []); arr.push([r[2], r[3]]); }
+      return { trips, shapes };
+    } catch { return null; } })(); pfCache.set(key, P); }
+  const data = await P; if (!data) return null;
+  const sid = data.trips.get(tr[0]); const c = sid && data.shapes.get(sid); if (!c || c.length < 2) return null;
+  const st = tr[4], A = B.s[st[i0][0]], Z = B.s[st[i1][0]];
+  const near = (s, from) => { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const dd = (c[i][0] - s[3]) ** 2 + (c[i][1] - s[2]) ** 2; if (dd < bd) { bd = dd; bi = i; } } return bi; };
+  let p0 = near(A, 0), p = p0;
+  for (let j = i0 + 1; j < i1; j++) p = near(B.s[st[j][0]], p);
+  const p1 = near(Z, p); if (p1 <= p0) return null;
+  return [[A[3], A[2]], ...c.slice(p0, p1 + 1), [Z[3], Z[2]]];
+}
 async function legShape(env, I, tr, r, B, i0, i1) {
   const st = tr[4], S = (j) => B.s[st[j][0]];
   // tracé de la source s'il est détaillé (il suit le vrai parcours du bus, ex. TPG) ; sinon celui posé sur la route / les voies
+  const pf = await pfaedleShape(env, I, tr, B, i0, i1).catch(() => null);
+  if (pf && pf.length >= 2) { mem.shSrc = 'pfaedle shapes.txt (' + pf.length + ' pts)'; return pf; }
   const src = tr[5] >= 0 ? await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]])).catch(() => null) : null;
   if (src && src.length >= 2) { mem.shSrc = 'GTFS shapes.txt (' + src.length + ' pts)'; return src; } // tracé du fichier GTFS (shapes.txt) toujours en priorité
   mem.shHit = 0; mem.shMiss = 0;
