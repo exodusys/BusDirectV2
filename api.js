@@ -102,6 +102,17 @@ const RT_WORKER = 'https://busdirectv2.zdhmch4gnb-2ab.workers.dev';
 async function rtBridge(id) { try { const r = await fetch(RT_WORKER + '/rt/' + encodeURIComponent(id), { cache: 'no-store' });
   if (!r.ok) return null; const g = +(r.headers.get('x-busdirect-gap') || 0); if (g) mem.rtGap = g * 1000; let buf = new Uint8Array(await r.arrayBuffer()); if (buf[0] === 0x1f && buf[1] === 0x8b) buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   return { obj: { arrayBuffer: async () => buf.buffer }, at: Date.now() }; } catch { return null; } }
+
+let rtIndexP = null;
+async function rtGrouped(id) { try { // un seul fichier gzip multi-membres : index puis Range du seul flux du pays
+  rtIndexP ||= fetch('https://pub-a30426a765f644d5abe4071160287a10.r2.dev/rt/index.json', { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).catch(() => null).finally(() => setTimeout(() => { rtIndexP = null; }, 30000));
+  const ix = await rtIndexP, e = ix?.feeds?.[id]; if (!e) return null;
+  const r = await fetch('https://pub-a30426a765f644d5abe4071160287a10.r2.dev/rt/all.pb.gz', { cache: 'no-store', headers: { Range: `bytes=${e.offset}-${e.offset + e.length - 1}` } });
+  if (!r.ok && r.status !== 206) return null;
+  let buf = new Uint8Array(await r.arrayBuffer());
+  if (r.status === 200 && buf.length > e.length) buf = buf.subarray(e.offset, e.offset + e.length); // Range ignoré : on découpe localement
+  if (buf[0] === 0x1f && buf[1] === 0x8b) buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  return { obj: { arrayBuffer: async () => buf.buffer }, at: e.at || Date.now() }; } catch { return null; } }
 async function realtime(env, cc) {
   if (typeof document !== 'undefined' && document.hidden) return mem.rt.get(cc || '')?.data || {}; // app en arrière-plan : aucun appel
   const key = cc || '', c = mem.rt.get(key), age = c ? Date.now() - c.at : Infinity;
@@ -119,7 +130,7 @@ async function realtimeLoad(env, cc) {
     const IX = [];
     // un seul fichier par flux du pays des parcours : rt/<id>.pb en direct sur R2
     await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), maxAge = polled ? Infinity : RT_FRESH_MS // tolérance indéfinie : la dernière copie connue s'affiche toujours;
-      const c = await rtBridge(f.id); // pont Worker : aucune écriture ni lecture R2
+      const c = f.rtMode === 'github' ? await rtGrouped(f.id) : await rtBridge(f.id); // GitHub : Range dans rt/all.pb.gz ; Worker : pont sans R2
       if (c) { if (window.bdCrumb) window.bdCrumb('temps réel : index ' + f.id); IX.push(indexTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } } catch (e) { if (window.bdLog) window.bdLog('temps réel : erreur ' + e.message); } }));
     const all = new Proxy({}, { get: (t, k) => { if (typeof k !== 'string' || k === '_byKey') return undefined; for (const x of IX) { const v = x.get(k); if (v) return v; } return undefined; },
       has: (t, k) => IX.some((x) => x.has(k)), ownKeys: () => [], getOwnPropertyDescriptor: () => undefined });
@@ -323,7 +334,7 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
       for (const r of rows) { let arr = shapes.get(r[0]); if (!arr) shapes.set(r[0], arr = []); arr.push([r[2], r[3]]); }
       return { trips, shapes };
     } catch { return null; } })(); pfCache.set(key, P); }
-  const data = await P; if (!data) return null;
+  const data = await P; if (!data) { pfCache.delete(key); return null; } // pas de cache d'échec : réessai au prochain affichage (ex. après indexation pfaedle)
   const sid = data.trips.get(tr[0]); const c = sid && data.shapes.get(sid); if (!c || c.length < 2) return null;
   const st = tr[4], A = B.s[st[i0][0]], Z = B.s[st[i1][0]];
   const near = (s, from) => { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const dd = (c[i][0] - s[3]) ** 2 + (c[i][1] - s[2]) ** 2; if (dd < bd) { bd = dd; bi = i; } } return bi; };

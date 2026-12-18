@@ -414,6 +414,7 @@
         if (b.rtBlock != null) { const x = +b.rtBlock; if (!(x >= 1 && x <= 402)) return err('fréquence du moteur invalide'); cur.rtBlock = Math.round(x); }
         if (b.rtDays != null) { const x = +b.rtDays; if (!(x === 0 || (x >= 1 && x <= 400))) return err('nombre de jours invalide'); cur.rtDays = Math.round(x); }
         let rtSet = 0;
+        if (b.rtMode != null) { if (!['worker','github'].includes(b.rtMode)) return err('mode temps réel invalide'); cur.rtMode = b.rtMode; const cfg = await getConfig(); for (const f of cfg) if (f.kind === 'rt') { f.rtMode = b.rtMode; rtSet++; } await CFG.put('feeds', JSON.stringify(cfg)); }
         if (b.rtGapAll != null) { const g = Math.round(+b.rtGapAll); if (!(g >= 10 && g <= 86400)) return err('rafraîchissement entre 10 s et 24 h'); cur.rtGapAll = g;
           const cfg = await getConfig(); for (const f of cfg) if (f.kind === 'rt') { f.rtGap = g; rtSet++; } await CFG.put('feeds', JSON.stringify(cfg)); }
         await CFG.put('settings', JSON.stringify(cur));
