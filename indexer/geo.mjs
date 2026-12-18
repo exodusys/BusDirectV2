@@ -356,7 +356,7 @@ export async function main(B) {
     if (JSON.parse((await env.CFG.get('geo_stop').catch(() => 'false')) || 'false') !== true) return;
     clearInterval(watch); console.log('Arrêt demandé : interruption immédiate');
     for (const ch of KIDS) try { ch.kill('SIGKILL'); } catch {}
-    try { execFileSync('bash', ['-c', 'docker rm -f $(docker ps -aq --filter name=osrm-) >/dev/null 2>&1 || true; pkill osmium || true']); } catch {}
+    try { execFileSync('bash', ['-c', 'docker rm -f $(docker ps -aq --filter name=osrm-) $(docker ps -aq --filter name=pfaedle-) >/dev/null 2>&1 || true; pkill osmium || true']); } catch {}
     st.running = false; st.step = 'arrêté'; st.endedAt = new Date().toISOString();
     await env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); await env.CFG.put('geo_stop', 'false').catch(() => {});
     process.exit(0);
@@ -396,8 +396,10 @@ export async function main(B) {
       let pfaedle = null;
       if (TYPES.has('pfaedle')) { try { const { buildPfaedle } = await import('./pfaedle.mjs');
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
+        await pbf(cc, `/tmp/geo-${cc}.osm.pbf`); // carte OSM téléchargée même si pfaedle est le seul type coché
         pfaedle = await buildPfaedle(B, feeds, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w)); }
         catch (e) { console.error(`${cc} pfaedle : ${e.message}`); st.errors[cc] = 'pfaedle : ' + e.message; } }
+      else await removePrefix(B, `geo/${cc}/pfaedle/`).catch(() => {}); // case décochée : tracés pfaedle retirés de R2
       await Promise.all([shapesP, walkP]);
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
       PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
