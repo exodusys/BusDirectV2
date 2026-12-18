@@ -310,7 +310,7 @@
         await CFG.put('geo', JSON.stringify({ ...prevCfg, auto: a })); return json({ ok: true, auto: a }); }
       const countries = [...new Set((b.countries || []).map((c) => String(c).toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))];
       const types = {}; for (const [c, t] of Object.entries(b.types || {})) if (/^[A-Z]{2}$/.test(c))
-        types[c] = (t || []).filter((x) => ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'walk', 'near'].includes(x));
+        types[c] = (t || []).filter((x) => ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'pfaedle', 'walk', 'near'].includes(x));
       await CFG.put('geo', JSON.stringify({ ...prevCfg, countries, types }));
       return json({ ok: true, countries, types });
     }
