@@ -1,0 +1,39 @@
+// Temps réel via GitHub Actions (option Sources « Temps réel (GTFS-RT) » = GitHub) :
+// boucle ~55 min, relève chaque flux à son intervalle, réunit TOUS les flux dans UN seul
+// fichier gzip multi-membres rt/all.pb.gz (un membre gzip par flux) + rt/index.json
+// {at, feeds:{<id>:{country, offset, length, at}}} : le téléphone lit l'index puis
+// télécharge par Range uniquement le membre de son pays. Si mode Worker : sortie immédiate.
+import { gzipSync } from 'node:zlib';
+import { r2Buckets } from './r2.mjs';
+import { withCfg, getConfig, getSettings } from '../refresh.js';
+import { withAuth } from '../auth.js';
+const env = withCfg({ BUCKET: await r2Buckets() });
+const settings = await getSettings(env).catch(() => ({}));
+if (settings.rtMode !== 'github') { console.log('Temps réel : mode Worker, rien à faire dans GitHub Actions.'); process.exit(0); }
+const feeds = (await getConfig(env)).filter((f) => f.kind === 'rt' && f.url && !/gtfs-sa|alert/i.test(f.url));
+const end = Date.now() + 55 * 60e3, next = new Map(), members = new Map();
+async function publish() {
+  if (!members.size) return;
+  let offset = 0; const parts = [], index = { at: Date.now(), feeds: {} };
+  for (const f of feeds) { const m = members.get(f.id); if (!m) continue;
+    index.feeds[f.id] = { country: f.country || '', offset, length: m.gz.length, at: m.at };
+    parts.push(m.gz); offset += m.gz.length; }
+  await env.BUCKET.put('rt/all.pb.gz', Buffer.concat(parts), { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
+  await env.BUCKET.put('rt/index.json', JSON.stringify(index), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
+  console.log(`rt/all.pb.gz : ${offset} octets, ${parts.length} flux`);
+}
+while (Date.now() < end) {
+  let changed = false;
+  for (const f of feeds) {
+    if (Date.now() < (next.get(f.id) || 0)) continue;
+    next.set(f.id, Date.now() + Math.max(10, +f.rtGap || 120) * 1000);
+    try { const [u, h] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-indexer' });
+      const r = await fetch(u, { headers: h }); if (!r.ok) { console.error(f.id, 'HTTP', r.status); continue; }
+      const buf = Buffer.from(await r.arrayBuffer());
+      members.set(f.id, { gz: gzipSync(buf, { level: 9 }), at: Date.now() }); changed = true;
+      console.log(f.id, buf.length, 'octets');
+    } catch (e) { console.error(f.id, e.message); }
+  }
+  if (changed) await publish();
+  await new Promise((r) => setTimeout(r, 5000));
+}
