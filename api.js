@@ -110,7 +110,7 @@ async function realtime(env, cc) {
   let p = rtInflight.get(key);
   if (!p) { p = realtimeLoad(env, cc).finally(() => rtInflight.delete(key)); rtInflight.set(key, p); }
   if (c) return c.data; // ancienne copie tout de suite, la nouvelle arrive pour la prochaine liste
-  return Promise.race([p, new Promise((r) => setTimeout(() => r({}), 20000))]); // le pont peut prendre quelques secondes au premier relevé
+  return Promise.race([p, new Promise((r) => setTimeout(() => r({}), 600))]); // premier lancement : la liste s'affiche sans attendre le temps réel, qui s'ajoute dès décodé (bd-rt-ready)
 }
 async function realtimeLoad(env, cc) {
   const feeds = (await config(env)).filter((f) => f.kind === 'rt' && (!cc || !f.country || f.country === cc) && !/gtfs-sa|alert/i.test(f.url)).slice(0, 6);
