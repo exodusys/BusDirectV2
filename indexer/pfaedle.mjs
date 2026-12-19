@@ -48,7 +48,7 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
   let bytes = 0, count = 0; const fails = [];
   for (const f of feeds) {
     prog(30, `pfaedle : ${f.name || f.id}`);
-    const D = `/tmp/pfaedle-${cc}-${f.id}`; rmSync(D, { recursive: true, force: true });
+    const D = `/tmp/pfaedle-${cc}-${f.id}-${Date.now()}`;
     mkdirSync(`${D}/gtfs`, { recursive: true }); mkdirSync(`${D}/out`, { recursive: true });
     // GTFS : fichier importé lu dans R2, sinon téléchargement avec la clé API de la source
     let zip = null;
@@ -61,7 +61,7 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
     // -D : remplace aussi les shapes déjà présents dans le GTFS, pour que tous les tracés suivent OSM
     const ok = await run('docker', ['run', '--rm', '--name', `pfaedle-${cc}`,
       '-v', `${pbf}:/osm/map.osm.pbf:ro`, '-v', `${D}/gtfs:/gtfs`, '-v', `${D}/out:/gtfs-out`,
-      'ghcr.io/ad-freiburg/pfaedle:latest', '-D', '-x', '/osm/map.osm.pbf', '-i', '/gtfs/feed.zip']);
+      '--user', `${process.getuid()}:${process.getgid()}`, 'ghcr.io/ad-freiburg/pfaedle:latest', '-D', '-x', '/osm/map.osm.pbf', '-i', '/gtfs/feed.zip']);
     const shp = `${D}/out/shapes.txt`, trp = `${D}/out/trips.txt`;
     if (!ok || !existsSync(shp)) { fails.push(`${f.id} : aucun shapes.txt produit`); console.error(`pfaedle ${f.id} : aucun shapes.txt produit`); continue; }
     const raw0 = readFileSync(shp, 'utf8'), traw0 = existsSync(trp) ? readFileSync(trp, 'utf8') : null;
@@ -75,7 +75,7 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
       bytes += tbr.length;
       console.log(`pfaedle ${f.id} : trips.txt ${traw.length} octets → Brotli 11 : ${tbr.length} octets`); }
     count++;
-    rmSync(D, { recursive: true, force: true });
+    try { rmSync(D, { recursive: true, force: true }); } catch {} // nettoyage best-effort, jamais un échec
   }
   if (feeds.length && !count) throw new Error(fails.join(' ; ') || 'aucun tracé produit');
   if (fails.length) console.error('pfaedle, sources en échec : ' + fails.join(' ; '));
