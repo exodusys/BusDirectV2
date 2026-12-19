@@ -166,7 +166,8 @@
   // « Actions : Read and write » suffit (repository_dispatch exigerait « Contents : write »).
   const WF = { 'busdirect-index': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'gtfs' }],
                'busdirect-geo': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'adresses' }],
-               'busdirect-usage': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'consommation' }] };
+               'busdirect-usage': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'consommation' }],
+               'busdirect-rt': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'temps-reel' }] };
   let ghBranch = null;
   async function dispatch(type) {
     const [files, inputs] = WF[type] || [];
@@ -408,7 +409,7 @@
     if (p === '/settings') {
       if (method === 'GET') return json(creds() ? await getSettings() : { updateHours: 24, rtDays: 7, rtBlock: 1, rtSpread: 1 });
       if (method === 'PUT') {
-        const b = await body(), cur = await getSettings(), was = (cur.rtDays ?? 7) + ':' + (cur.rtBlock || 1);
+        const b = await body(), cur = await getSettings(), was = (cur.rtDays ?? 7) + ':' + (cur.rtBlock || 1), prevRtMode = cur.rtMode === 'github' ? 'github' : 'worker';
         if (b.updateHours != null) { const h = +b.updateHours; if (!(h >= 0 && h <= 24 * 90)) return err('fréquence invalide'); cur.updateHours = h; }
         if (b.rtSpread != null) { const x = +b.rtSpread; if (!(x >= 1 && x <= 14)) return err('étalement invalide'); cur.rtSpread = Math.round(x); }
         if (b.rtBlock != null) { const x = +b.rtBlock; if (!(x >= 1 && x <= 402)) return err('fréquence du moteur invalide'); cur.rtBlock = Math.round(x); }
@@ -424,7 +425,9 @@
           if (ids.length) { await queue(ids); requeued = ids.length; kickIndex(); }
         }
         if (rtSet) await publish();
-        return json({ ok: true, requeued, rtSet, ...cur });
+        let rtKick = null; // bascule vers GitHub : lancer la boucle tout de suite, sans attendre le passage horaire
+        if (b.rtMode === 'github' && prevRtMode !== 'github') { try { await dispatch('busdirect-rt'); rtKick = 'lancé'; } catch (e) { rtKick = e.message; } }
+        return json({ ok: true, requeued, rtSet, rtKick, ...cur });
       }
     }
     if (p.startsWith('/upload/') && method === 'PUT') {

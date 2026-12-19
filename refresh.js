@@ -290,7 +290,7 @@ async function readJsonMaybe(B, k) {
 export async function cleanOrphans(env, log = () => {}) {
   const B = env.BUCKET, cfg = await getConfig(env);
   const statics = cfg.filter((f) => f.kind === 'static'), rts = cfg.filter((f) => f.kind === 'rt');
-  const keep = new Set(['pub/feeds.json', 'pub/search.json', 'pub/start.json', 'pub/usage.json', 'geo/index.json', 'geo/EU/colors.json']);
+  const keep = new Set(['pub/feeds.json', 'pub/search.json', 'pub/start.json', 'pub/usage.json', 'geo/index.json', 'geo/EU/colors.json', 'rt/all.pb.gz', 'rt/index.json']); // temps réel groupé (mode GitHub) : jamais balayé
   const keepPrefix = ['cfg/']; // configuration privée : jamais balayée (sauf meta: ci-dessous)
   for (const f of cfg) keep.add(`gtfs/${f.id}.zip`);
   for (const f of rts) keep.add(`rt/${f.id}.pb`);
@@ -315,6 +315,7 @@ export async function cleanOrphans(env, log = () => {}) {
     keep.add(`geo/${cc}/manifest.json`);
     for (const h of Object.values(man.shards || {})) keep.add(`geo/${cc}/o/${h}.json`);
     if (man.engine?.h) keep.add(`geo/${cc}/o/${man.engine.h}.bin`);
+    for (const f of statics) if (String(f.country || '').toUpperCase() === cc) { keep.add(`geo/${cc}/pfaedle/${f.id}/shapes.txt.br`); keep.add(`geo/${cc}/pfaedle/${f.id}/trips.txt.br`); } // tracés pfaedle : jamais balayés tant que la source est installée
     for (const r of Object.values(man.engine?.reg || {})) if (r.h) keep.add(`geo/${cc}/o/${r.h}.bin`);
   }
   const installed = new Set(cfg.map((f) => f.id)), doomed = [];

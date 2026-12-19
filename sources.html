@@ -1452,7 +1452,7 @@ document.addEventListener('change',e=>{ if(e.target?.id==='iRtGap') rtGapTxt(); 
 document.addEventListener('click',async e=>{ if(e.target?.id!=='iRtSave') return; const v=+($('iRtGap')?.value||0), m=$('iRtMsg'); 
   e.target.disabled=true; m.textContent='Enregistrement…';
   try{ const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtGapAll:v,rtMode:$('iRtMode')?.value||'worker'})}), j=await r.json(); if(!r.ok||j.error) throw new Error(j.error||r.status);
-    m.textContent='✅ Appliqué à '+(j.rtSet||0)+' flux temps réel.' }catch(err){ m.textContent='❌ '+err.message } e.target.disabled=false });
+    m.textContent='✅ Appliqué à '+(j.rtSet||0)+' flux temps réel.'+(j.rtKick==='lancé'?' Boucle GitHub lancée, premier fichier dans quelques minutes.':j.rtKick?' ⚠️ Boucle GitHub non lancée : '+j.rtKick:'') }catch(err){ m.textContent='❌ '+err.message } e.target.disabled=false });
 function depTxt(){ const S=+($('iRts')?.value||1); if($('depTxt')) $('depTxt').textContent=`Chaque nouveau moteur est téléchargé par les téléphones sur ${S} jour${S>1?'s':''} (heure au hasard par téléphone), aussi après un horaire modifié.` }
 async function saveAuto(){ const v=+$('iAuto').value, d=+$('iVal').value, BK=Math.max(2,+($('iBlk')?.value||2)), S=+($('iRts')?.value||1);
   try{const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({rtDays:d,rtBlock:BK,updateHours:v?v*24:0,rtSpread:S})});const j=await r.json().catch(()=>({}));

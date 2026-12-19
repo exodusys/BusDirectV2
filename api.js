@@ -104,15 +104,17 @@ async function rtBridge(id) { try { const r = await fetch(RT_WORKER + '/rt/' + e
   return { obj: { arrayBuffer: async () => buf.buffer }, at: Date.now() }; } catch { return null; } }
 
 let rtIndexP = null;
-async function rtGrouped(id) { try { // un seul fichier gzip multi-membres : index puis Range du seul flux du pays
+async function rtGrouped(id, retry = false) { try { // un seul fichier gzip multi-membres : index puis Range du seul flux du pays
+  if (retry) rtIndexP = null; // index relu : le fichier a pu être réécrit entre l'index et le Range (positions décalées)
   rtIndexP ||= fetch('https://pub-a30426a765f644d5abe4071160287a10.r2.dev/rt/index.json', { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).catch(() => null).finally(() => setTimeout(() => { rtIndexP = null; }, 30000));
   const ix = await rtIndexP, e = ix?.feeds?.[id]; if (!e) return null;
   const r = await fetch('https://pub-a30426a765f644d5abe4071160287a10.r2.dev/rt/all.pb.gz', { cache: 'no-store', headers: { Range: `bytes=${e.offset}-${e.offset + e.length - 1}` } });
-  if (!r.ok && r.status !== 206) return null;
+  if (!r.ok && r.status !== 206) return retry ? null : rtGrouped(id, true);
   let buf = new Uint8Array(await r.arrayBuffer());
   if (r.status === 200 && buf.length > e.length) buf = buf.subarray(e.offset, e.offset + e.length); // Range ignoré : on découpe localement
-  if (buf[0] === 0x1f && buf[1] === 0x8b) buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
-  return { obj: { arrayBuffer: async () => buf.buffer }, at: e.at || Date.now() }; } catch { return null; } }
+  if (buf.length !== e.length || buf[0] !== 0x1f || buf[1] !== 0x8b) return retry ? null : rtGrouped(id, true); // morceau incohérent : index périmé
+  buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  return { obj: { arrayBuffer: async () => buf.buffer }, at: e.at || Date.now() }; } catch { return retry ? null : rtGrouped(id, true); } }
 async function realtime(env, cc) {
   if (typeof document !== 'undefined' && document.hidden) return mem.rt.get(cc || '')?.data || {}; // app en arrière-plan : aucun appel
   const key = cc || '', c = mem.rt.get(key), age = c ? Date.now() - c.at : Infinity;
