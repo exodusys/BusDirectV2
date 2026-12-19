@@ -5,7 +5,8 @@
 // Usage Docker officiel (README ad-freiburg/pfaedle) : monter /osm, /gtfs et /gtfs-out,
 // lancer avec « -x /osm/<carte> -i /gtfs/<feed>.zip » ; la sortie va dans /gtfs-out (pas d'option -o).
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, createReadStream } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { brotliCompress, constants as ZC } from 'node:zlib';
 import { withAuth } from '../auth.js';
 const br11 = (b) => new Promise((res, rej) => brotliCompress(b, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: b.length } }, (e, x) => (e ? rej(e) : res(x))));
@@ -14,11 +15,12 @@ const run = (cmd, args) => new Promise((res) => { const ch = spawn(cmd, args, { 
 // Compactage avant stockage : simplification ~8 m, coordonnées 5 décimales (~1 m),
 // tracés identiques dédupliqués (un seul shape_id gardé, trips.txt remappé),
 // trips.txt réduit à trip_id,shape_id. Sans ça, shapes.txt suisse = 66 Mo en Brotli.
-function compact(shapesTxt, tripsTxt) {
-  const sl = shapesTxt.split('\n'), sh = sl[0].split(',');
-  const a = sh.indexOf('shape_id'), b = sh.indexOf('shape_pt_lat'), d = sh.indexOf('shape_pt_lon'), e = sh.indexOf('shape_pt_sequence');
-  const byId = new Map();
-  for (let i = 1; i < sl.length; i++) { const c = sl[i].split(','); if (!c[a]) continue;
+async function compact(shapesPath, tripsPath) {
+  // Lecture en flux : shapes.txt suisse dépasse 512 Mo, impossible en une seule chaîne
+  const byId = new Map(); let a, b, d, e, first = true;
+  for await (const line of createInterface({ input: createReadStream(shapesPath) })) {
+    if (first) { const sh = line.split(','); a = sh.indexOf('shape_id'); b = sh.indexOf('shape_pt_lat'); d = sh.indexOf('shape_pt_lon'); e = sh.indexOf('shape_pt_sequence'); first = false; continue; }
+    const c = line.split(','); if (!c[a]) continue;
     let arr = byId.get(c[a]); if (!arr) byId.set(c[a], arr = []); arr.push([+c[e] || 0, +c[d], +c[b]]); }
   const simp = (pts) => { if (pts.length < 3) return pts; const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
     const stack = [[0, pts.length - 1]], EPS = 0.00008;
@@ -27,22 +29,24 @@ function compact(shapesTxt, tripsTxt) {
       for (let i = i0 + 1; i < i1; i++) { const dist = Math.abs((pts[i][0] - x0) * dy - (pts[i][1] - y0) * dx) / L; if (dist > bd) { bd = dist; bi = i; } }
       if (bi > 0) { keep[bi] = 1; stack.push([i0, bi], [bi, i1]); } }
     return pts.filter((_, i) => keep[i]); };
-  const seen = new Map(), remap = new Map(), out = ['shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence'];
-  let n = 0;
+  const seen = new Map(), remap = new Map(), chunks = ['shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n'];
+  let n = 0, buf = '';
   for (const [id, rows] of byId) { rows.sort((x, y) => x[0] - y[0]);
     const pts = simp(rows.map((r) => [r[1], r[2]])).map(([lo, la]) => [lo.toFixed(5), la.toFixed(5)]);
     const key = pts.map((q) => q.join(',')).join(';');
     if (seen.has(key)) { remap.set(id, seen.get(key)); continue; }
     const nid = String(++n); seen.set(key, nid); remap.set(id, nid);
-    pts.forEach(([lo, la], i) => out.push(`${nid},${la},${lo},${i + 1}`)); }
+    pts.forEach(([lo, la], i) => { buf += `${nid},${la},${lo},${i + 1}\n`; });
+    if (buf.length > 1e6) { chunks.push(buf); buf = ''; } }
+  if (buf) chunks.push(buf);
   let trips = null;
-  if (tripsTxt) { const tl = tripsTxt.split('\n'), th = tl[0].split(',');
-    const ti = th.indexOf('trip_id'), si = th.indexOf('shape_id'), rows = ['trip_id,shape_id'];
-    for (let i = 1; i < tl.length; i++) { const c = tl[i].split(','); if (c[ti] && c[si] && remap.has(c[si])) rows.push(`${c[ti]},${remap.get(c[si])}`); }
+  if (tripsPath && existsSync(tripsPath)) { const rows = ['trip_id,shape_id']; let ti, si, f2 = true;
+    for await (const line of createInterface({ input: createReadStream(tripsPath) })) {
+      if (f2) { const th = line.split(','); ti = th.indexOf('trip_id'); si = th.indexOf('shape_id'); f2 = false; continue; }
+      const c = line.split(','); if (c[ti] && c[si] && remap.has(c[si])) rows.push(`${c[ti]},${remap.get(c[si])}`); }
     trips = rows.join('\n') + '\n'; }
-  return { shapes: out.join('\n') + '\n', trips, kept: n, total: byId.size };
+  return { shapes: Buffer.concat(chunks.map((c) => Buffer.from(c))), trips, kept: n, total: byId.size };
 }
-
 export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
   if (!pbf || !existsSync(pbf)) throw new Error('carte OpenStreetMap absente pour pfaedle');
   let bytes = 0, count = 0; const fails = [];
@@ -64,9 +68,8 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
       '--user', `${process.getuid()}:${process.getgid()}`, 'ghcr.io/ad-freiburg/pfaedle:latest', '-D', '-x', '/osm/map.osm.pbf', '-i', '/gtfs/feed.zip']);
     const shp = `${D}/out/shapes.txt`, trp = `${D}/out/trips.txt`;
     if (!ok || !existsSync(shp)) { fails.push(`${f.id} : aucun shapes.txt produit`); console.error(`pfaedle ${f.id} : aucun shapes.txt produit`); continue; }
-    const raw0 = readFileSync(shp, 'utf8'), traw0 = existsSync(trp) ? readFileSync(trp, 'utf8') : null;
-    const cp = compact(raw0, traw0), raw = Buffer.from(cp.shapes), br = await br11(raw);
-    console.log(`pfaedle ${f.id} : compactage ${cp.total} tracés → ${cp.kept} uniques, ${raw0.length} → ${raw.length} octets`);
+    const cp = await compact(shp, existsSync(trp) ? trp : null), raw = cp.shapes, br = await br11(raw);
+    console.log(`pfaedle ${f.id} : compactage ${cp.total} tracés → ${cp.kept} uniques, ${raw.length} octets avant Brotli`);
     await B.put(`geo/${cc}/pfaedle/${f.id}/shapes.txt.br`, br, { httpMetadata: { contentType: 'text/plain; charset=utf-8', contentEncoding: 'br', cacheControl: 'no-cache' } });
     bytes += br.length;
     console.log(`pfaedle ${f.id} : shapes.txt ${raw.length} octets → Brotli 11 : ${br.length} octets`);
