@@ -280,10 +280,33 @@ async function writeCountry(B, cc) {
   // • un fichier par région (cases de 0,5° ≈ 50 km) : rues et numéros, POI, arrêts, tracés des lignes, chemins à pied
   const { encShapes } = await import('./osrm.mjs'), { encWalk } = await import('./walk.mjs');
   const { brotliCompress, constants: ZC } = await import('node:zlib');
-  const putEng = async (all) => { const gz = await new Promise((ok, ko) => brotliCompress(all, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: all.length } }, (e, b) => (e ? ko(e) : ok(b))));
+  const br11 = (u) => new Promise((ok, ko) => brotliCompress(u, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: u.length } }, (e, b) => (e ? ko(e) : ok(b))));
+  // Sections main / tracés OSM (sh) / marche (walk) en membres Brotli 11 séparés, concaténés :
+  // le téléphone télécharge par Range uniquement la section voulue (off = positions compressées).
+  const putEng = async (e) => { const all = e.all, off0 = e.off || {};
+    const vlen = (n) => { let l = 1; while (n > 127) { n >>>= 7; l++; } return l; };
+    const first = Math.min(...['sh', 'walk'].filter((k) => off0[k]).map((k) => off0[k][0] - vlen(off0[k][1])), all.length);
+    const parts = [['main', all.subarray(0, first)]];
+    const bufs = [], off = {}; let pos = 0;
+    for (const [k, u] of parts) { const b = await br11(u); off[k] = [pos, b.length]; bufs.push(b); pos += b.length; }
+    if (e.shParts) { const start = pos, comp = [];
+      for (const u of e.shParts.segs) comp.push(await br11(u));
+      const iw = []; const put = (x) => { x >>>= 0; while (x > 127) { iw.push((x & 127) | 128); x >>>= 7; } iw.push(x); };
+      put(comp.length); let ph = 0; e.shParts.hashes.forEach((h, i) => { put(h - ph); ph = h; put(comp[i].length); });
+      const ib = await br11(Uint8Array.from(iw)); off.shi = [pos, ib.length]; bufs.push(ib); pos += ib.length;
+      for (const b of comp) { bufs.push(b); pos += b.length; }
+      off.sh = [start, pos - start]; }
+    if (e.walkParts) { const start = pos, comp = [];
+      for (const u of e.walkParts.segs) comp.push(await br11(u));
+      const iw = []; const put = (x) => { x >>>= 0; while (x > 127) { iw.push((x & 127) | 128); x >>>= 7; } iw.push(x); };
+      put(comp.length); let pk = 0; e.walkParts.keys.forEach((k, i) => { put(k - pk); pk = k; put(comp[i].length); });
+      const ib = await br11(Uint8Array.from(iw)); off.walki = [pos, ib.length]; bufs.push(ib); pos += ib.length;
+      for (const b of comp) { bufs.push(b); pos += b.length; }
+      off.walk = [start, pos - start]; }
+    const gz = Buffer.concat(bufs);
     const h = createHash('sha1').update(all).digest('hex').slice(0, 16), k = `${pre}${h}.bin`; used.add(k);
-    if (!have.has(k)) await B.put(k, gz, { httpMetadata: { contentType: 'application/octet-stream', contentEncoding: 'br', cacheControl: 'public, max-age=31536000, immutable' } });
-    return { h, b: gz.length }; };
+    if (!have.has(k)) await B.put(k, gz, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } });
+    return { h, b: gz.length, off }; };
   const RG = 2, rkOf = (la, lo) => Math.floor(la * RG) + '_' + Math.floor(lo * RG);
   const PL = [...places.values()], base = encEng([], PL.filter((p) => (p[6] || 'p') === 'p'), colorRows, null, null), bp = await putEng(base.all);
   const RGN = new Map(), rg = (k) => RGN.get(k) || RGN.set(k, { s: [], p: [], sh: [], w: [], e: [] }).get(k);
@@ -294,13 +317,19 @@ async function writeCountry(B, cc) {
     for (const e of walkData.elev || []) rg(rkOf(e[0] / 5e4, e[1] / 5e4)).e.push(e); }
   const reg = {}; let total = bp.b, nAll = base.n, ri = 0;
   for (const [k, x] of [...RGN].sort()) { PROG(92 + (ri++ / RGN.size) * 6, `moteur : région ${ri} / ${RGN.size}`);
-    const e = encEng(x.s, x.p, [], x.sh.length ? encShapes(x.sh) : null, x.w.length ? encWalk(x.w, x.e) : null), r = await putEng(e.all);
-    reg[k] = { h: r.h, b: r.b, off: e.off }; total += r.b; nAll += e.n; }
+    const e = encEng(x.s, x.p, [], null, null); if (x.sh.length) e.shParts = encShapes(x.sh);
+    if (x.w.length) { const tiles = new Map(); // marche par tuile 0,02° : correspondance = tuiles autour des deux arrêts seulement
+      for (const w of x.w) { const ks = new Set(); for (const [a, b] of w[1]) ks.add(Math.floor(a / 1000) * 100000 + Math.floor(b / 1000)); for (const k of ks) { let t = tiles.get(k); if (!t) tiles.set(k, t = { w: [], e: [] }); t.w.push(w); } }
+      for (const ev of x.e) { const k = Math.floor(ev[0] / 1000) * 100000 + Math.floor(ev[1] / 1000); let t = tiles.get(k); if (!t) tiles.set(k, t = { w: [], e: [] }); t.e.push(ev); }
+      const ks = [...tiles.keys()].sort((a, b) => a - b);
+      e.walkParts = { keys: ks, segs: ks.map((k) => encWalk(tiles.get(k).w, tiles.get(k).e)) }; }
+    const r = await putEng(e);
+    reg[k] = { h: r.h, b: r.b, off: r.off }; total += r.b; nAll += e.n; }
   const hE = createHash('sha1').update(bp.h + '|' + Object.entries(reg).map(([k, v]) => k + ':' + v.h).join(',')).digest('hex').slice(0, 16);
   let hist = [], oldAt = null; try { const mo = await B.get(`geo/${cc}/manifest.json`); if (mo) { const { gunzipSync } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); const om = JSON.parse(new TextDecoder().decode(u)); hist = om.engine?.hist || []; if (om.engine?.hv === hE) oldAt = om.engine.at; } } catch {}
   const how = process.env.GITHUB_EVENT_NAME === 'schedule' ? 'auto' : 'manuel';
   if (!oldAt) hist = [...hist, { at: Date.now(), how, h: hE, b: total }].slice(-30); // nouvelle version publiée
-  const geoEng = { h: bp.h, off: base.off, hv: hE, rg: RG, reg, b: total, n: nAll, at: oldAt || Date.now(), how: oldAt ? (hist.at(-1)?.how || how) : how, hist };
+  const geoEng = { h: bp.h, off: bp.off, hv: hE, rg: RG, reg, b: total, n: nAll, at: oldAt || Date.now(), how: oldAt ? (hist.at(-1)?.how || how) : how, hist };
   console.log(`${cc} : moteur adresses & lieux — base ${(bp.b / 1e6).toFixed(2)} Mo + ${RGN.size} régions, ${(total / 1e6).toFixed(1)} Mo en tout (plus grosse région ${(Math.max(0, ...Object.values(reg).map((v) => v.b)) / 1e6).toFixed(2)} Mo)`);
   await B.put(`geo/${cc}/manifest.json`, await gzipA(JSON.stringify({ at: new Date().toISOString(), shards: man, engine: geoEng })), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
   const gone = [...have].filter((k) => !used.has(k));
@@ -373,6 +402,27 @@ export async function main(B) {
     if (cc === 'EU') { try { const n = await europeColors(B, (p, w) => PROG(p, w)); index.countries.EU = { at: new Date().toISOString(), colors: n.rows, sizes: { colors: n.bytes }, types: ['colors'] };
         await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } }); st.done.push(cc); st.cpct = 100; }
       catch (e) { console.error('EU couleurs : ' + e.message); st.errors[cc] = 'couleurs Europe : ' + e.message; } continue; }
+    // pfaedle seul coché (aucun type du moteur adresses & lieux) : on ne régénère que les tracés.
+    // Le moteur existant, ses fichiers et leurs tailles restent intacts dans R2 — sinon cocher
+    // pfaedle seul écrasait adresses, lieux, POI et couleurs par un moteur vide (incident 2026-12-18 23 h 12).
+    if (![...TYPES].some((t) => t !== 'pfaedle')) {
+      const prev = index.countries[cc] || {};
+      try {
+        if (TYPES.has('pfaedle')) {
+          const { buildPfaedle } = await import('./pfaedle.mjs');
+          const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
+          await pbf(cc, `/tmp/geo-${cc}.osm.pbf`);
+          const pf = await buildPfaedle(B, feeds, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w));
+          index.countries[cc] = { ...prev, at: new Date().toISOString(),
+            types: [...new Set([...(prev.types || []), 'pfaedle'])],
+            sizes: { ...(prev.sizes || {}), ...(pf?.bytes ? { pfaedle: pf.bytes } : {}) } };
+        } else if (index.countries[cc]) { /* rien de coché : on ne touche à rien */ }
+        await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
+        st.done.push(cc); st.cpct = 100;
+      } catch (e) { console.error(`${cc} pfaedle : ${e.message}`); st.errors[cc] = 'pfaedle : ' + e.message; }
+      if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
+      continue;
+    }
     try {
       if (cc === 'CH' || cc === 'LI') { if (TYPES.has('addr')) await swisstopo(cc, cc === 'CH' ? SWISSTOPO_CSV : SWISSTOPO_LI); await osm(cc, false); }
       else await osm(cc, true);
@@ -403,7 +453,7 @@ export async function main(B) {
       await Promise.all([shapesP, walkP]);
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
       PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
-      const wc = await writeCountry(B, cc); index.countries[cc] = { ...wc, colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, sizes: { ...(wc.sizes || {}), ...(colorsB ? { colors: colorsB } : {}), ...(shapes?.bytes ? { shapes: shapes.bytes } : {}), ...(pfaedle?.bytes ? { pfaedle: pfaedle.bytes } : {}), ...(walk?.bytes ? { walk: walk.bytes } : {}) }, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
+      const wc = await writeCountry(B, cc); index.countries[cc] = { ...wc, colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, sizes: { ...(wc.sizes || {}), ...(colorsB ? { colors: colorsB } : {}), ...(shapes?.bytes ? { shapes: shapes.bytes } : {}), ...(pfaedle?.bytes ? { pfaedle: pfaedle.bytes } : (TYPES.has('pfaedle') && index.countries[cc]?.sizes?.pfaedle ? { pfaedle: index.countries[cc].sizes.pfaedle } : {})), ...(walk?.bytes ? { walk: walk.bytes } : {}) }, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
       await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
       st.done.push(cc); st.cpct = 100;
     } catch (e) { const why = e.cause?.code || e.cause?.message || ''; const msg = (st.cstep ? st.cstep + ' : ' : '') + e.message + (why ? ' (' + why + ')' : ''); console.error(`${cc} : ${msg}`, e); st.errors[cc] = msg; streets.clear(); places.clear(); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); }

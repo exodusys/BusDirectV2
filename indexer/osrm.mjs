@@ -195,7 +195,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   const sec = encShapes(rows);
   // anciens paquets séparés : supprimés
   { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); }
-  console.log(`${cc} : ${ok}/${list.length} tronçons tracés (OSRM), section moteur ${(sec.length / 1e6).toFixed(2)} Mo avant compression`);
+  console.log(`${cc} : ${ok}/${list.length} tronçons tracés (OSRM)`);
   { const n = { C: [0, 0], R: [0, 0] }; for (const [key, [k]] of segs) { n[k][1]++; if (best.has(key)) n[k][0]++; }
     console.log(`${cc} : bus ${n.C[0]}/${n.C[1]}, trains ${n.R[0]}/${n.R[1]} tronçons tracés`); }
   const stops = []; for (const [, a, b] of segs.values()) stops.push(a, b); // arrêts (pour ne garder que les chemins à pied utiles)
@@ -204,13 +204,12 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
 
 // Section « tracés » du moteur (lignes : [empreinte, arrêt de départ, points])
 export function encShapes(rows) {
+  // Un membre par tronçon (comme pfaedle) : index empreintes→longueurs, puis segments séparés.
+  // Le téléphone télécharge l'index, puis par Range uniquement les tronçons du parcours.
   rows = rows.slice().sort((x, y) => x[0] - y[0]);
-  const W = () => { let b = new Uint8Array(1 << 20), n = 0; const g = (k) => { if (n + k > b.length) { const nb = new Uint8Array(Math.max(b.length * 2, n + k)); nb.set(b.subarray(0, n)); b = nb; } };
-    return { put(x) { g(5); x >>>= 0; while (x > 127) { b[n++] = (x & 127) | 128; x >>>= 7; } b[n++] = x; }, zz(x) { this.put((x << 1) ^ (x >> 31)); }, out: () => b.subarray(0, n) }; };
-  const H = W(), N = W(), C = W(); let ph = 0;
-  for (const [h, a, pts] of rows) { H.put(h - ph); ph = h; N.put(pts.length); let pl = Math.round(a[1] * 1e5), pn = Math.round(a[0] * 1e5);
-    for (const [lo, la] of pts) { const x = Math.round(la * 1e5), y = Math.round(lo * 1e5); C.zz(x - pl); C.zz(y - pn); pl = x; pn = y; } }
-  const head = W(); head.put(rows.length); const parts = [head.out(), H.out(), N.out(), C.out()], len = parts.reduce((s, p) => s + p.length, 0), sec = new Uint8Array(len);
-  { let q = 0; for (const p of parts) { sec.set(p, q); q += p.length; } }
-  return sec;
+  const W = () => { let b = new Uint8Array(1 << 16), n = 0; const g = (k) => { if (n + k > b.length) { const nb = new Uint8Array(Math.max(b.length * 2, n + k)); nb.set(b.subarray(0, n)); b = nb; } };
+    return { put(x) { g(5); x >>>= 0; while (x > 127) { b[n++] = (x & 127) | 128; x >>>= 7; } b[n++] = x; }, zz(x) { this.put((x << 1) ^ (x >> 31)); }, out: () => b.slice(0, n) }; };
+  const segs = rows.map(([h, a, pts]) => { const C = W(); C.put(pts.length); let pl = Math.round(a[1] * 1e5), pn = Math.round(a[0] * 1e5);
+    for (const [lo, la] of pts) { const x = Math.round(la * 1e5), y = Math.round(lo * 1e5); C.zz(x - pl); C.zz(y - pn); pl = x; pn = y; } return C.out(); });
+  return { hashes: rows.map((r) => r[0]), segs }; // index construit après compression (longueurs compressées)
 }
