@@ -329,7 +329,7 @@ async function brText(r) { const u = new Uint8Array(await r.arrayBuffer());
   if (u[0] === 0x7b || u[0] === 0x74 && u[1] === 0x72) return new TextDecoder().decode(u); // déjà décompressé par le navigateur (JSON ou trips.txt)
   try { return new TextDecoder().decode(await unbr(u, 'br')); } catch { return new TextDecoder().decode(u); } } // R2 public ne renvoie pas toujours Content-Encoding: br, décompression côté téléphone
 async function pfaedleShape(env, I, tr, B, i0, i1) {
-  let cc = String(I.country || '').toUpperCase(); if (!cc) { const f = (await config(env)).find((x) => x.id === I.id); cc = String(f?.country || '').toUpperCase(); } if (!cc || typeof fetch === 'undefined') return null;
+  let cc = String(I.country || '').toUpperCase(); if (!cc) { const f = (await config(env)).find((x) => x.id === I.id); cc = String(f?.country || '').toUpperCase(); } if (!cc || typeof fetch === 'undefined') { pfLogOnce('nocc:' + I.id, 'tracé pfaedle : pays introuvable pour ' + I.id); return null; }
   const key = cc + '/' + I.id; let P = pfCache.get(key);
   if (!P) { P = (async () => { try {
       const base = 'https://pub-a30426a765f644d5abe4071160287a10.r2.dev/geo/' + cc + '/pfaedle/' + encodeURIComponent(I.id) + '/';
@@ -371,7 +371,7 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
   const p1 = near(Z, p); if (p1 <= p0) return null;
   return [[A[3], A[2]], ...c.slice(p0, p1 + 1), [Z[3], Z[2]]];
 }
-async function legShape(env, I, tr, r, B, i0, i1) {
+async function legShape(env, I, tr, r, B, i0, i1) { if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : demande ' + I.id + ' pays ' + (I.country || '?') + ' course ' + tr[0]);
   const st = tr[4], S = (j) => B.s[st[j][0]];
   // tracé de la source s'il est détaillé (il suit le vrai parcours du bus, ex. TPG) ; sinon celui posé sur la route / les voies
   const pf = await pfaedleShape(env, I, tr, B, i0, i1).catch(() => null);
