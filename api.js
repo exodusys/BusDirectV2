@@ -293,7 +293,7 @@ function shLookup(P, h, a) { let lo = 0, hi = P.n - 1; while (lo <= hi) { const 
     const out = []; let la = Math.round(a[1] * 1e5), ln = Math.round(a[0] * 1e5); for (let k = P.S[m]; k < P.S[m + 1]; k++) { la += P.C[2 * k]; ln += P.C[2 * k + 1]; out.push([ln / 1e5, la / 1e5]); } return out; } }
   return null; }
 async function geoShape(env, I, rtype, pts) {
-  const k = segKind(rtype), cc = String(I.country || '').toUpperCase(); if (!k || !cc || pts.length < 2) return null;
+  const k = segKind(rtype); let cc = String(I.country || '').toUpperCase(); if (!cc) { const f = (await config(env)).find((x) => x.id === I.id); cc = String(f?.country || '').toUpperCase(); } if (!k || !cc || pts.length < 2) return null;
   let out = []; let any = false;
   for (let j = 0; j + 1 < pts.length; j++) {
     const a = pts[j], b = pts[j + 1], h = fnv(k + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5));
@@ -321,8 +321,8 @@ async function geoShape(env, I, rtype, pts) {
 // Beaucoup de sources (trains suisses notamment) donnent un « tracé » qui relie simplement les gares en ligne droite.
 const pfCache = new Map();
 async function brText(r) { const u = new Uint8Array(await r.arrayBuffer());
-  if (u[0] === 0x73 && u[1] === 0x68 || u[0] === 0x74 && u[1] === 0x72) return new TextDecoder().decode(u); // déjà décompressé par le navigateur
-  return new TextDecoder().decode(await unbr(u, 'br')); } // R2 public ne renvoie pas Content-Encoding: br, décompression côté téléphone
+  if (u[0] === 0x7b || u[0] === 0x74 && u[1] === 0x72) return new TextDecoder().decode(u); // déjà décompressé par le navigateur (JSON ou trips.txt)
+  try { return new TextDecoder().decode(await unbr(u, 'br')); } catch { return new TextDecoder().decode(u); } } // R2 public ne renvoie pas toujours Content-Encoding: br, décompression côté téléphone
 async function pfaedleShape(env, I, tr, B, i0, i1) {
   let cc = String(I.country || '').toUpperCase(); if (!cc) { const f = (await config(env)).find((x) => x.id === I.id); cc = String(f?.country || '').toUpperCase(); } if (!cc || typeof fetch === 'undefined') return null;
   const key = cc + '/' + I.id; let P = pfCache.get(key);
@@ -335,18 +335,29 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
       const index = JSON.parse(await brText(ri));
       return { trips, index, base, cache: new Map() };
     } catch { return null; } })(); pfCache.set(key, P); }
-  const data = await P; if (!data) { pfCache.delete(key); return null; }
-  const sid = data.trips.get(tr[0]), e = sid && data.index[sid]; if (!e) return null;
+  let data = await P; if (!data) { pfCache.delete(key); return null; }
+  let sid = data.trips.get(tr[0]), e = sid && data.index[sid]; if (!e) return null;
   let c = data.cache.get(sid);
-  if (!c) { try { // Range : uniquement le tracé du parcours sélectionné
-      const r = await fetch(data.base + 'shapes.txt.br', { headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } });
-      if (!r.ok && r.status !== 206) return null;
+  for (let attempt = 0; !c && attempt < 2; attempt++) { try { // Range : uniquement le tracé du parcours sélectionné
+      const r = await fetch(data.base + 'shapes.txt.br', { cache: 'no-store', headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } });
+      if (!r.ok && r.status !== 206) throw new Error('range ' + r.status);
       let u = new Uint8Array(await r.arrayBuffer());
       if (r.status === 200 && u.length > e[1]) u = u.subarray(e[0], e[0] + e[1]);
       const txt = new TextDecoder().decode(await unbr(u, 'br'));
-      c = txt.trim().split('\n').map((l) => { const x = l.split(','); return [+x[2], +x[1]]; });
+      const lines = txt.trim().split('\n');
+      if (lines[0].split(',')[0] !== String(sid)) throw new Error('index périmé'); // fichier réécrit entre index et Range (indexation en cours)
+      c = lines.map((l) => { const x = l.split(','); return [+x[2], +x[1]]; });
       data.cache.set(sid, c);
-    } catch { return null; } }
+    } catch { if (attempt) return null; pfCache.delete(key); // relire trips + index une fois, puis réessayer le Range
+      const P2 = (async () => { try {
+        const base = 'https://pub-a30426a765f644d5abe4071160287a10.r2.dev/geo/' + cc + '/pfaedle/' + encodeURIComponent(I.id) + '/';
+        const [rt, ri] = await Promise.all([fetch(base + 'trips.txt.br', { cache: 'no-store' }), fetch(base + 'shapes-index.json.br', { cache: 'no-store' })]);
+        if (!rt.ok || !ri.ok) return null;
+        const trips = new Map(); const tl = (await brText(rt)).split('\n'); const th = tl[0].split(','); const ti = th.indexOf('trip_id'), si = th.indexOf('shape_id');
+        for (let i = 1; i < tl.length; i++) { const cc2 = tl[i].split(','); if (cc2[ti] && cc2[si]) trips.set(cc2[ti], cc2[si]); }
+        return { trips, index: JSON.parse(await brText(ri)), base, cache: new Map() };
+      } catch { return null; } })(); pfCache.set(key, P2); data = await P2; if (!data) { pfCache.delete(key); return null; }
+      sid = data.trips.get(tr[0]); e = sid && data.index[sid]; if (!e) return null; c = data.cache.get(sid); } }
   if (!c || c.length < 2) return null;
   const st = tr[4], A = B.s[st[i0][0]], Z = B.s[st[i1][0]];
   const near = (s, from) => { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const dd = (c[i][0] - s[3]) ** 2 + (c[i][1] - s[2]) ** 2; if (dd < bd) { bd = dd; bi = i; } } return bi; };
