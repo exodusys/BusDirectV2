@@ -370,7 +370,7 @@ async function legShape(env, I, tr, r, B, i0, i1) {
   const st = tr[4], S = (j) => B.s[st[j][0]];
   // tracé de la source s'il est détaillé (il suit le vrai parcours du bus, ex. TPG) ; sinon celui posé sur la route / les voies
   const pf = await pfaedleShape(env, I, tr, B, i0, i1).catch(() => null);
-  if (pf && pf.length >= 2) { mem.shSrc = 'pfaedle shapes.txt (' + pf.length + ' pts)'; return pf; }
+  if (pf && pf.length >= 2) { mem.shSrc = 'pfaedle shapes.txt (' + pf.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : pfaedle ' + pf.length + ' pts'); return pf; }
   const src = tr[5] >= 0 ? await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]])).catch(() => null) : null;
   if (src && src.length >= 2) { mem.shSrc = 'GTFS shapes.txt (' + src.length + ' pts)'; return src; } // tracé du fichier GTFS (shapes.txt) toujours en priorité
   mem.shHit = 0; mem.shMiss = 0;
