@@ -196,7 +196,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-19-00287'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-19-00290'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -600,14 +600,16 @@ const geoManMiss={}, geoManP={};
 function geoMan(cc){ if(geoMem.man[cc]) return Promise.resolve(geoMem.man[cc]); if(geoManMiss[cc]&&Date.now()-geoManMiss[cc]<5*60e3) return Promise.resolve(null);
   return geoManP[cc]||(geoManP[cc]=r2json(`geo/${cc}/manifest.json`).catch(()=>null).then(m=>{ delete geoManP[cc]; if(m) geoMem.man[cc]=m; else geoManMiss[cc]=Date.now(); return m })) }
 const geoBinMem=new Map(), GEO_STATS=new Map(); // GEO_STATS : fichiers du moteur adresses & lieux chargés pendant cette visite (affichés dans Paramètres)
-function geoBin(cc,h){ const k=cc+'/'+h; let p=geoBinMem.get(k); if(p) return p;
-  p=(async()=>{ const r=await r2fetch(`geo/${cc}/o/${h}.bin`); if(!r.ok) return null; let u=new Uint8Array(await r.arrayBuffer());
-    if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+let brotliP=null; const unbr=async u=>{ brotliP||=import('./brotli.js'); return (await brotliP).brotliDecode(u) };
+function geoBin(cc,h,off){ const k=cc+'/'+h+(off?'/'+off[0]:''); let p=geoBinMem.get(k); if(p) return p;
+  p=(async()=>{ const r=await fetch(r2url(`geo/${cc}/o/${h}.bin`),off?{headers:{Range:`bytes=${off[0]}-${off[0]+off[1]-1}`}}:undefined); if(!r.ok&&r.status!==206) return null; let u=new Uint8Array(await r.arrayBuffer());
+    if(off&&r.status===200&&u.length>off[1]) u=u.subarray(off[0],off[0]+off[1]);
+    try{ u=await unbr(u) }catch{ if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) }
     GEO_STATS.set(k,{cc,h,b:u.length,at:Date.now()}); return u })();
   geoBinMem.set(k,p); p.catch(()=>geoBinMem.delete(k)); setTimeout(()=>geoBinMem.delete(k),60e3); return p }
 geoMem.eng={};
 function geoEngine(cc,h){ const ek=cc+'/'+h; if(geoMem.eng[ek]) return geoMem.eng[ek];
-  const p=(async()=>{ window.bdCrumb&&bdCrumb('chargement du moteur adresses'); const u=await geoBin(cc,h); if(!u) return null;
+  const p=(async()=>{ window.bdCrumb&&bdCrumb('chargement du moteur adresses'); const man=await geoMan(cc), e0=man?.engine, ent=e0&&e0.h===h?e0:Object.values(e0?.reg||{}).find(v=>v.h===h); const u=await geoBin(cc,h,ent?.off?.main); if(!u) return null;
     let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
     if(get()!==1) return null; const dec=new TextDecoder(), nS=get(), S=new Array(nS); for(let i=0;i<nS;i++){ const l=get(); S[i]=dec.decode(u.subarray(q,q+l)); q+=l }
     const n=get(), T=new Uint8Array(n), N=new Int32Array(n), Z=new Int32Array(n), LA=new Int32Array(n), LO=new Int32Array(n), W=new Float32Array(n), H=new Array(n); let L=0,O=0;
@@ -3670,20 +3672,26 @@ async function osmWalkArea(me,stop,strict=false){
 // Chemins à pied : section « walk » du moteur adresses & lieux (geo/<pays>/o/<n°>.bin, déjà téléchargé pour la recherche)
 const WCLS=[{highway:'footway'},{railway:'platform'},{highway:'steps'},{highway:'steps',conveying:'yes'},{highway:'cycleway',foot:'yes'},{highway:'cycleway'},{highway:'living_street'},{highway:'residential',sidewalk:'both'},{highway:'residential'},{highway:'primary',sidewalk:'both'},{highway:'primary'}];
 const walkEngMem=new Map(); let walkCCs=null;
-function walkEngine(cc,rk){ const wk=cc+'/'+(rk||''); if(walkEngMem.has(wk)) return walkEngMem.get(wk);
-  const p=(async()=>{ const m=await geoMan(cc); const e0=m?.engine, e=rk?e0?.reg?.[rk]:e0; if(!e?.off?.walk) return null;
-    window.bdCrumb&&bdCrumb('décodage des chemins à pied'); let u=await geoBin(cc,e.h); if(!u) return null;
-    u=u.subarray(e.off.walk[0],e.off.walk[0]+e.off.walk[1]); let q=0;
-    const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
-    const n=get(), U=get(), cls=u.slice(q,q+n); q+=n; /* U : unité des coordonnées (×1e-5°) */ const S=new Int32Array(n+1); for(let i=0;i<n;i++) S[i+1]=S[i]+get()+2;
-    const C=new Int32Array(S[n]*2); let fa=0,fb=0;
-    for(let i=0;i<n;i++){ let a=fa+gz(), b=fb+gz(); fa=a; fb=b; C[2*S[i]]=a*U; C[2*S[i]+1]=b*U; for(let k=S[i]+1;k<S[i+1];k++){ a+=gz(); b+=gz(); C[2*k]=a*U; C[2*k+1]=b*U } }
-    const ne=get(), EV=new Int32Array(ne*2); { let a=0,b=0; for(let i=0;i<ne;i++){ a+=gz(); b+=gz(); EV[2*i]=a*U; EV[2*i+1]=b*U } }
-    const g0=new Map(); // zones de 0,02° → tronçons qui y passent (clé numérique)
-    for(let i=0;i<n;i++){ let last=-1; for(let k=S[i];k<S[i+1];k++){ const key=Math.floor(C[2*k]/2000)*100000+Math.floor(C[2*k+1]/2000); if(key===last) continue; last=key; const a=g0.get(key); if(a){ if(a[a.length-1]!==i) a.push(i) } else g0.set(key,[i]) } }
-    const grid={ get:(k)=>{ const [a,b]=String(k).split('_'); return g0.get(+a*100000+(+b)) } };
-    return {cls,S,C,EV,grid} })().catch(()=>null);
+function walkIndex(cc,rk){ const wk=cc+'/'+(rk||''); if(walkEngMem.has(wk)) return walkEngMem.get(wk);
+  const p=(async()=>{ const m=await geoMan(cc); const e0=m?.engine, e=rk?e0?.reg?.[rk]:e0; if(!e?.off?.walki) return null;
+    const u=await geoBin(cc,e.h,e.off.walki); if(!u) return null;
+    let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 };
+    const n=get(), K=new Int32Array(n), O=new Int32Array(n+1); let pk=0,pos=e.off.walki[0]+e.off.walki[1];
+    for(let i=0;i<n;i++){ K[i]=pk+=get(); O[i]=pos; pos+=get() } O[n]=pos;
+    return {cc,h:e.h,K,O,n,cache:new Map()} })().catch(()=>null);
   walkEngMem.set(wk,p); if(walkEngMem.size>3) walkEngMem.delete(walkEngMem.keys().next().value); return p }
+async function walkTile(W,key){ let els=W.cache.get(key); if(els) return els;
+  let lo=0,hi=W.n-1,mi=-1; while(lo<=hi){ const m=(lo+hi)>>1; if(W.K[m]<key) lo=m+1; else if(W.K[m]>key) hi=m-1; else { mi=m; break } }
+  if(mi<0) return [];
+  const u=await geoBin(W.cc,W.h,[W.O[mi],W.O[mi+1]-W.O[mi]]); if(!u) return [];
+  let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
+  const n=get(), U=get(), cls=u.slice(q,q+n); q+=n; const S=new Int32Array(n+1); for(let i=0;i<n;i++) S[i+1]=S[i]+get()+2;
+  const C=new Int32Array(S[n]*2); let fa=0,fb=0;
+  for(let i=0;i<n;i++){ let a=fa+gz(), b=fb+gz(); fa=a; fb=b; C[2*S[i]]=a*U; C[2*S[i]+1]=b*U; for(let k=S[i]+1;k<S[i+1];k++){ a+=gz(); b+=gz(); C[2*k]=a*U; C[2*k+1]=b*U } }
+  const ne=get(), EV=new Int32Array(ne*2); { let a=0,b=0; for(let i=0;i<ne;i++){ a+=gz(); b+=gz(); EV[2*i]=a*U; EV[2*i+1]=b*U } }
+  els=[]; for(let i=0;i<n;i++){ const g=[]; for(let j=S[i];j<S[i+1];j++) g.push({lat:C[2*j]/1e5,lon:C[2*j+1]/1e5}); els.push({tags:WCLS[cls[i]]||WCLS[0],geometry:g}) }
+  for(let e=0;e<EV.length/2;e++) els.push({tags:{highway:'elevator'},geometry:[{lon:EV[2*e+1]/1e5,lat:EV[2*e]/1e5}],point:true});
+  W.cache.set(key,els); return els }
 async function walkTilesArea(b){
   try{ if(!walkCCs){ const ix=(await r2json('geo/index.json').catch(()=>null))||{countries:{}}; walkCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.walk).map(([c])=>c) }
     if(!walkCCs.length) return null;
@@ -3693,10 +3701,8 @@ async function walkTilesArea(b){
     const rks=new Set(); for(const a of [b[0],b[2]]) for(const c of [b[1],b[3]]) rks.add(Math.floor(a*2)+'_'+Math.floor(c*2));
     const WS=[]; for(const cc of walkCCs){ const m=await geoMan(cc); if(m?.engine?.reg){ for(const k of rks) if(m.engine.reg[k]) WS.push([cc,k]) } else WS.push([cc,'']) }
     const seenW=new Set();
-    for(const [cc,rk] of WS){ const W=await walkEngine(cc,rk); if(!W) continue; const seen=new Set();
-      for(const k of keys) for(const i of W.grid.get(k)||[]){ if(seen.has(i)) continue; seen.add(i); const g=[];
-        for(let j=W.S[i];j<W.S[i+1];j++) g.push({lat:W.C[2*j]/1e5,lon:W.C[2*j+1]/1e5}); els.push({tags:WCLS[W.cls[i]]||WCLS[0],geometry:g}) }
-      for(let e=0;e<W.EV.length/2;e++){ const la=W.EV[2*e]/1e5, lo=W.EV[2*e+1]/1e5; if(la<b[0]||la>b[2]||lo<b[1]||lo>b[3]) continue; els.push({tags:{highway:'elevator'},geometry:[{lon:lo,lat:la}],point:true}) } }
+    for(const [cc,rk] of WS){ const W=await walkIndex(cc,rk); if(!W) continue;
+      for(const k of keys){ const [la,lo]=k.split('_').map(Number); els.push(...await walkTile(W,la*100000+lo)) } }
     return els.length?els:null }catch{ return null } }
 function heapPush(h,x){ h.push(x); let i=h.length-1; while(i){ const j=(i-1)>>1; if(h[j][0]<=h[i][0]) break; [h[i],h[j]]=[h[j],h[i]]; i=j } }
 function heapPop(h){ const top=h[0], last=h.pop(); if(h.length){ h[0]=last; let i=0; for(;;){ const l=2*i+1, r=l+1; let m=i; if(l<h.length&&h[l][0]<h[m][0]) m=l; if(r<h.length&&h[r][0]<h[m][0]) m=r; if(m===i) break; [h[i],h[m]]=[h[m],h[i]]; i=m } } return top }

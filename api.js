@@ -279,18 +279,20 @@ function trimSeg(c, a, b) {
 // Tracés des lignes : section « sh » du moteur adresses & lieux (geo/<pays>/manifest.json → engine.off.sh)
 function shEngine(env, cc, rk) { const mk = 'eng:' + cc + '/' + (rk || ''); let p = mem.geoSh.get(mk); if (p !== undefined) return p;
   p = (async () => { const mo = await env.BUCKET.get(`geo/${cc}/manifest.json`).catch(() => null); if (!mo) return null;
-    const m = JSON.parse(new TextDecoder().decode(await bytesOf(mo))), e0 = m && m.engine, e = e0 && e0.reg ? rk && e0.reg[rk] : e0; if (!e || !e.off || !e.off.sh) return null; // moteur découpé : région du tronçon
-    const o = await env.BUCKET.get(`geo/${cc}/o/${e.h}.bin`).catch(() => null); if (!o) return null;
-    const u = (await bytesOf(o)).subarray(e.off.sh[0], e.off.sh[0] + e.off.sh[1]); let q = 0;
-    const get = () => { let x = 0, sh = 0, b; do { b = u[q++]; x |= (b & 127) << sh; sh += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
-    const n = get(), H = new Uint32Array(n), N = new Int32Array(n), S = new Int32Array(n + 1); let ph = 0;
-    for (let i = 0; i < n; i++) H[i] = ph = (ph + get()) >>> 0;
-    for (let i = 0; i < n; i++) { N[i] = get(); S[i + 1] = S[i] + N[i]; }
-    const C = new Int32Array(S[n] * 2); for (let i = 0; i < C.length; i++) C[i] = gz();
-    return { H, S, C, n }; })().catch(() => null);
+    const m = JSON.parse(new TextDecoder().decode(await bytesOf(mo))), e0 = m && m.engine, e = e0 && e0.reg ? rk && e0.reg[rk] : e0; if (!e || !e.off || !e.off.shi) return null;
+    const u = await rangeOf(env, `geo/${cc}/o/${e.h}.bin`, e.off.shi[0], e.off.shi[1]).then((x) => x && unbr(x, 'br')).catch(() => null); if (!u) return null;
+    let q = 0; const get = () => { let x = 0, sh = 0, b; do { b = u[q++]; x |= (b & 127) << sh; sh += 7; } while (b & 128); return x >>> 0; };
+    const n = get(), H = new Uint32Array(n), O = new Int32Array(n + 1); let ph = 0, pos = e.off.shi[0] + e.off.shi[1];
+    for (let i = 0; i < n; i++) { H[i] = ph = (ph + get()) >>> 0; O[i] = pos; pos += get(); } O[n] = pos;
+    return { H, O, n, key: `geo/${cc}/o/${e.h}.bin`, cache: new Map() }; })().catch(() => null);
   mem.geoSh.set(mk, p); return p; }
-function shLookup(P, h, a) { let lo = 0, hi = P.n - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (P.H[m] < h) lo = m + 1; else if (P.H[m] > h) hi = m - 1; else {
-    const out = []; let la = Math.round(a[1] * 1e5), ln = Math.round(a[0] * 1e5); for (let k = P.S[m]; k < P.S[m + 1]; k++) { la += P.C[2 * k]; ln += P.C[2 * k + 1]; out.push([ln / 1e5, la / 1e5]); } return out; } }
+async function shLookup(env, P, h, a) { let lo = 0, hi = P.n - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (P.H[m] < h) lo = m + 1; else if (P.H[m] > h) hi = m - 1; else {
+    let out = P.cache.get(h); if (out) return out;
+    const u = await rangeOf(env, P.key, P.O[m], P.O[m + 1] - P.O[m]).then((x) => x && unbr(x, 'br')).catch(() => null); if (!u) return null;
+    let q = 0; const get = () => { let x = 0, sh = 0, b; do { b = u[q++]; x |= (b & 127) << sh; sh += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
+    const cnt = get(); out = []; let la = Math.round(a[1] * 1e5), ln = Math.round(a[0] * 1e5);
+    for (let k = 0; k < cnt; k++) { la += gz(); ln += gz(); out.push([ln / 1e5, la / 1e5]); }
+    P.cache.set(h, out); return out; } }
   return null; }
 async function geoShape(env, I, rtype, pts) {
   const k = segKind(rtype); let cc = String(I.country || '').toUpperCase(); if (!cc) { const f = (await config(env)).find((x) => x.id === I.id); cc = String(f?.country || '').toUpperCase(); } if (!k || !cc || pts.length < 2) return null;
@@ -298,8 +300,8 @@ async function geoShape(env, I, rtype, pts) {
   for (let j = 0; j + 1 < pts.length; j++) {
     const a = pts[j], b = pts[j + 1], h = fnv(k + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5));
     const pack = await shEngine(env, cc, Math.floor(a[1] * 2) + '_' + Math.floor(a[0] * 2)); // région de l'arrêt de départ du tronçon
-    let enc = pack && shLookup(pack, h, a);
-    if (!enc) { /* retour identique à l'aller : seul l'aller est stocké (dans la région de l'autre arrêt), lu à l'envers */ const hr = fnv(k + b[0].toFixed(5) + ',' + b[1].toFixed(5) + ';' + a[0].toFixed(5) + ',' + a[1].toFixed(5)), pb = await shEngine(env, cc, Math.floor(b[1] * 2) + '_' + Math.floor(b[0] * 2)), er = pb && shLookup(pb, hr, b); if (er) enc = er.slice().reverse(); }
+    let enc = pack && await shLookup(env, pack, h, a);
+    if (!enc) { /* retour identique à l'aller : seul l'aller est stocké (dans la région de l'autre arrêt), lu à l'envers */ const hr = fnv(k + b[0].toFixed(5) + ',' + b[1].toFixed(5) + ';' + a[0].toFixed(5) + ',' + a[1].toFixed(5)), pb = await shEngine(env, cc, Math.floor(b[1] * 2) + '_' + Math.floor(b[0] * 2)), er = pb && await shLookup(env, pb, hr, b); if (er) enc = er.slice().reverse(); }
     if (enc) { const sg = trimSeg(enc, a, b), dm0 = (p, q) => Math.hypot((p[0] - q[0]) * Math.cos(q[1] * Math.PI / 180), p[1] - q[1]) * 111320;
       /* tracé calculé sur la carte d'un seul pays : il s'arrête à la frontière → on rejoint l'arrêt (sinon la ligne s'arrête « n'importe où ») */
       const fa = sg.length ? dm0(sg[0], a) : 1e9, fb = sg.length ? dm0(sg[sg.length - 1], b) : 1e9;
