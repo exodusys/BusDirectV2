@@ -324,7 +324,7 @@ async function brText(r) { const u = new Uint8Array(await r.arrayBuffer());
   if (u[0] === 0x73 && u[1] === 0x68 || u[0] === 0x74 && u[1] === 0x72) return new TextDecoder().decode(u); // déjà décompressé par le navigateur
   return new TextDecoder().decode(await unbr(u, 'br')); } // R2 public ne renvoie pas Content-Encoding: br, décompression côté téléphone
 async function pfaedleShape(env, I, tr, B, i0, i1) {
-  const cc = String(I.country || '').toUpperCase(); if (!cc || typeof fetch === 'undefined') return null;
+  let cc = String(I.country || '').toUpperCase(); if (!cc) { const f = (await config(env)).find((x) => x.id === I.id); cc = String(f?.country || '').toUpperCase(); } if (!cc || typeof fetch === 'undefined') return null;
   const key = cc + '/' + I.id; let P = pfCache.get(key);
   if (!P) { P = (async () => { try {
       const base = 'https://pub-a30426a765f644d5abe4071160287a10.r2.dev/geo/' + cc + '/pfaedle/' + encodeURIComponent(I.id) + '/';
