@@ -279,7 +279,17 @@ function trimSeg(c, a, b) {
 // Tracés des lignes : section « sh » du moteur adresses & lieux (geo/<pays>/manifest.json → engine.off.sh)
 function shEngine(env, cc, rk) { const mk = 'eng:' + cc + '/' + (rk || ''); let p = mem.geoSh.get(mk); if (p !== undefined) return p;
   p = (async () => { const mo = await env.BUCKET.get(`geo/${cc}/manifest.json`).catch(() => null); if (!mo) return null;
-    const m = JSON.parse(new TextDecoder().decode(await bytesOf(mo))), e0 = m && m.engine, e = e0 && e0.reg ? rk && e0.reg[rk] : e0; if (!e || !e.off || !e.off.shi) return null;
+    const m = JSON.parse(new TextDecoder().decode(await bytesOf(mo))), e0 = m && m.engine, e = e0 && e0.reg ? rk && e0.reg[rk] : e0; if (!e || !e.off || (!e.off.shi && !e.off.sh)) return null;
+    if (!e.off.shi) { /* ancien format (avant v288) : section « sh » dans le fichier entier décompressé, lu jusqu'à la prochaine indexation du pays */
+      const o = await env.BUCKET.get(`geo/${cc}/o/${e.h}.bin`).catch(() => null); if (!o) return null;
+      let w = await bytesOf(o); if (w[0] !== 1) w = await unbr(w, 'br').catch(() => w);
+      const u = w.subarray(e.off.sh[0], e.off.sh[0] + e.off.sh[1]); let q = 0;
+      const get = () => { let x = 0, sh = 0, b; do { b = u[q++]; x |= (b & 127) << sh; sh += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
+      const n = get(), H = new Uint32Array(n), N = new Int32Array(n), S = new Int32Array(n + 1); let ph = 0;
+      for (let i = 0; i < n; i++) H[i] = ph = (ph + get()) >>> 0;
+      for (let i = 0; i < n; i++) { N[i] = get(); S[i + 1] = S[i] + N[i]; }
+      const C = new Int32Array(S[n] * 2); for (let i = 0; i < C.length; i++) C[i] = gz();
+      return { H, S, C, n, old: true }; }
     const u = await rangeOf(env, `geo/${cc}/o/${e.h}.bin`, e.off.shi[0], e.off.shi[1]).then((x) => x && unbr(x, 'br')).catch(() => null); if (!u) return null;
     let q = 0; const get = () => { let x = 0, sh = 0, b; do { b = u[q++]; x |= (b & 127) << sh; sh += 7; } while (b & 128); return x >>> 0; };
     const n = get(), H = new Uint32Array(n), O = new Int32Array(n + 1); let ph = 0, pos = e.off.shi[0] + e.off.shi[1];
@@ -287,6 +297,7 @@ function shEngine(env, cc, rk) { const mk = 'eng:' + cc + '/' + (rk || ''); let 
     return { H, O, n, key: `geo/${cc}/o/${e.h}.bin`, cache: new Map() }; })().catch(() => null);
   mem.geoSh.set(mk, p); return p; }
 async function shLookup(env, P, h, a) { let lo = 0, hi = P.n - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (P.H[m] < h) lo = m + 1; else if (P.H[m] > h) hi = m - 1; else {
+    if (P.old) { const out = []; let la = Math.round(a[1] * 1e5), ln = Math.round(a[0] * 1e5); for (let k = P.S[m]; k < P.S[m + 1]; k++) { la += P.C[2 * k]; ln += P.C[2 * k + 1]; out.push([ln / 1e5, la / 1e5]); } return out; }
     let out = P.cache.get(h); if (out) return out;
     const u = await rangeOf(env, P.key, P.O[m], P.O[m + 1] - P.O[m]).then((x) => x && unbr(x, 'br')).catch(() => null); if (!u) return null;
     let q = 0; const get = () => { let x = 0, sh = 0, b; do { b = u[q++]; x |= (b & 127) << sh; sh += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };

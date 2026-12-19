@@ -196,7 +196,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-19-00290'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-19-00291'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -3672,8 +3672,17 @@ async function osmWalkArea(me,stop,strict=false){
 // Chemins à pied : section « walk » du moteur adresses & lieux (geo/<pays>/o/<n°>.bin, déjà téléchargé pour la recherche)
 const WCLS=[{highway:'footway'},{railway:'platform'},{highway:'steps'},{highway:'steps',conveying:'yes'},{highway:'cycleway',foot:'yes'},{highway:'cycleway'},{highway:'living_street'},{highway:'residential',sidewalk:'both'},{highway:'residential'},{highway:'primary',sidewalk:'both'},{highway:'primary'}];
 const walkEngMem=new Map(); let walkCCs=null;
+function walkDecode(u){ let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
+  const n=get(), U=get(), cls=u.slice(q,q+n); q+=n; const S=new Int32Array(n+1); for(let i=0;i<n;i++) S[i+1]=S[i]+get()+2;
+  const C=new Int32Array(S[n]*2); let fa=0,fb=0;
+  for(let i=0;i<n;i++){ let a=fa+gz(), b=fb+gz(); fa=a; fb=b; C[2*S[i]]=a*U; C[2*S[i]+1]=b*U; for(let k=S[i]+1;k<S[i+1];k++){ a+=gz(); b+=gz(); C[2*k]=a*U; C[2*k+1]=b*U } }
+  const ne=get(), EV=new Int32Array(ne*2); { let a=0,b=0; for(let i=0;i<ne;i++){ a+=gz(); b+=gz(); EV[2*i]=a*U; EV[2*i+1]=b*U } }
+  const els=[]; for(let i=0;i<n;i++){ const g=[]; for(let j=S[i];j<S[i+1];j++) g.push({lat:C[2*j]/1e5,lon:C[2*j+1]/1e5}); els.push({tags:WCLS[cls[i]]||WCLS[0],geometry:g}) }
+  for(let e=0;e<EV.length/2;e++) els.push({tags:{highway:'elevator'},geometry:[{lon:EV[2*e+1]/1e5,lat:EV[2*e]/1e5}],point:true});
+  return els }
 function walkIndex(cc,rk){ const wk=cc+'/'+(rk||''); if(walkEngMem.has(wk)) return walkEngMem.get(wk);
-  const p=(async()=>{ const m=await geoMan(cc); const e0=m?.engine, e=rk?e0?.reg?.[rk]:e0; if(!e?.off?.walki) return null;
+  const p=(async()=>{ const m=await geoMan(cc); const e0=m?.engine, e=rk?e0?.reg?.[rk]:e0; if(!e?.off?.walki&&!e?.off?.walk) return null;
+    if(!e.off.walki){ const w=await geoBin(cc,e.h); if(!w) return null; return {oldEls:walkDecode(w.subarray(e.off.walk[0],e.off.walk[0]+e.off.walk[1]))} } /* ancien format, jusqu'à la prochaine indexation du pays */
     const u=await geoBin(cc,e.h,e.off.walki); if(!u) return null;
     let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 };
     const n=get(), K=new Int32Array(n), O=new Int32Array(n+1); let pk=0,pos=e.off.walki[0]+e.off.walki[1];
@@ -3684,14 +3693,7 @@ async function walkTile(W,key){ let els=W.cache.get(key); if(els) return els;
   let lo=0,hi=W.n-1,mi=-1; while(lo<=hi){ const m=(lo+hi)>>1; if(W.K[m]<key) lo=m+1; else if(W.K[m]>key) hi=m-1; else { mi=m; break } }
   if(mi<0) return [];
   const u=await geoBin(W.cc,W.h,[W.O[mi],W.O[mi+1]-W.O[mi]]); if(!u) return [];
-  let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
-  const n=get(), U=get(), cls=u.slice(q,q+n); q+=n; const S=new Int32Array(n+1); for(let i=0;i<n;i++) S[i+1]=S[i]+get()+2;
-  const C=new Int32Array(S[n]*2); let fa=0,fb=0;
-  for(let i=0;i<n;i++){ let a=fa+gz(), b=fb+gz(); fa=a; fb=b; C[2*S[i]]=a*U; C[2*S[i]+1]=b*U; for(let k=S[i]+1;k<S[i+1];k++){ a+=gz(); b+=gz(); C[2*k]=a*U; C[2*k+1]=b*U } }
-  const ne=get(), EV=new Int32Array(ne*2); { let a=0,b=0; for(let i=0;i<ne;i++){ a+=gz(); b+=gz(); EV[2*i]=a*U; EV[2*i+1]=b*U } }
-  els=[]; for(let i=0;i<n;i++){ const g=[]; for(let j=S[i];j<S[i+1];j++) g.push({lat:C[2*j]/1e5,lon:C[2*j+1]/1e5}); els.push({tags:WCLS[cls[i]]||WCLS[0],geometry:g}) }
-  for(let e=0;e<EV.length/2;e++) els.push({tags:{highway:'elevator'},geometry:[{lon:EV[2*e+1]/1e5,lat:EV[2*e]/1e5}],point:true});
-  W.cache.set(key,els); return els }
+  els=walkDecode(u); W.cache.set(key,els); return els }
 async function walkTilesArea(b){
   try{ if(!walkCCs){ const ix=(await r2json('geo/index.json').catch(()=>null))||{countries:{}}; walkCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.walk).map(([c])=>c) }
     if(!walkCCs.length) return null;
@@ -3700,9 +3702,10 @@ async function walkTilesArea(b){
     const els=[];
     const rks=new Set(); for(const a of [b[0],b[2]]) for(const c of [b[1],b[3]]) rks.add(Math.floor(a*2)+'_'+Math.floor(c*2));
     const WS=[]; for(const cc of walkCCs){ const m=await geoMan(cc); if(m?.engine?.reg){ for(const k of rks) if(m.engine.reg[k]) WS.push([cc,k]) } else WS.push([cc,'']) }
-    const seenW=new Set();
+    const seenW=new Set(), addW=el=>{ const g=el.geometry, k=JSON.stringify(el.tags)+'|'+g.map(p=>p.lat+','+p.lon).join(';'); if(!seenW.has(k)){ seenW.add(k); els.push(el) } }; /* un tronçon à cheval sur deux tuiles ou régions n'est gardé qu'une fois */
     for(const [cc,rk] of WS){ const W=await walkIndex(cc,rk); if(!W) continue;
-      for(const k of keys){ const [la,lo]=k.split('_').map(Number); els.push(...await walkTile(W,la*100000+lo)) } }
+      if(W.oldEls){ const ks=new Set(keys); for(const el of W.oldEls) if(el.geometry.some(p=>ks.has(Math.floor(p.lat*50)+'_'+Math.floor(p.lon*50)))) addW(el); continue }
+      for(const k of keys){ const [la,lo]=k.split('_').map(Number); for(const el of await walkTile(W,la*100000+lo)) addW(el) } }
     return els.length?els:null }catch{ return null } }
 function heapPush(h,x){ h.push(x); let i=h.length-1; while(i){ const j=(i-1)>>1; if(h[j][0]<=h[i][0]) break; [h[i],h[j]]=[h[j],h[i]]; i=j } }
 function heapPop(h){ const top=h[0], last=h.pop(); if(h.length){ h[0]=last; let i=0; for(;;){ const l=2*i+1, r=l+1; let m=i; if(l<h.length&&h[l][0]<h[m][0]) m=l; if(r<h.length&&h[r][0]<h[m][0]) m=r; if(m===i) break; [h[i],h[m]]=[h[m],h[i]]; i=m } } return top }
