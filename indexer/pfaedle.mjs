@@ -29,23 +29,21 @@ async function compact(shapesPath, tripsPath) {
       for (let i = i0 + 1; i < i1; i++) { const dist = Math.abs((pts[i][0] - x0) * dy - (pts[i][1] - y0) * dx) / L; if (dist > bd) { bd = dist; bi = i; } }
       if (bi > 0) { keep[bi] = 1; stack.push([i0, bi], [bi, i1]); } }
     return pts.filter((_, i) => keep[i]); };
-  const seen = new Map(), remap = new Map(), chunks = ['shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n'];
-  let n = 0, buf = '';
+  const seen = new Map(), remap = new Map(), perShape = [];
+  let n = 0;
   for (const [id, rows] of byId) { rows.sort((x, y) => x[0] - y[0]);
     const pts = simp(rows.map((r) => [r[1], r[2]])).map(([lo, la]) => [lo.toFixed(5), la.toFixed(5)]);
     const key = pts.map((q) => q.join(',')).join(';');
     if (seen.has(key)) { remap.set(id, seen.get(key)); continue; }
     const nid = String(++n); seen.set(key, nid); remap.set(id, nid);
-    pts.forEach(([lo, la], i) => { buf += `${nid},${la},${lo},${i + 1}\n`; });
-    if (buf.length > 1e6) { chunks.push(buf); buf = ''; } }
-  if (buf) chunks.push(buf);
+    perShape.push([nid, pts.map(([lo, la], i) => `${nid},${la},${lo},${i + 1}`).join('\n') + '\n']); }
   let trips = null;
   if (tripsPath && existsSync(tripsPath)) { const rows = ['trip_id,shape_id']; let ti, si, f2 = true;
     for await (const line of createInterface({ input: createReadStream(tripsPath) })) {
       if (f2) { const th = line.split(','); ti = th.indexOf('trip_id'); si = th.indexOf('shape_id'); f2 = false; continue; }
       const c = line.split(','); if (c[ti] && c[si] && remap.has(c[si])) rows.push(`${c[ti]},${remap.get(c[si])}`); }
     trips = rows.join('\n') + '\n'; }
-  return { shapes: Buffer.concat(chunks.map((c) => Buffer.from(c))), trips, kept: n, total: byId.size };
+  return { perShape, trips, kept: n, total: byId.size };
 }
 export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
   if (!pbf || !existsSync(pbf)) throw new Error('carte OpenStreetMap absente pour pfaedle');
@@ -68,11 +66,17 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
       '--user', `${process.getuid()}:${process.getgid()}`, 'ghcr.io/ad-freiburg/pfaedle:latest', '-D', '-x', '/osm/map.osm.pbf', '-i', '/gtfs/feed.zip']);
     const shp = `${D}/out/shapes.txt`, trp = `${D}/out/trips.txt`;
     if (!ok || !existsSync(shp)) { fails.push(`${f.id} : aucun shapes.txt produit`); console.error(`pfaedle ${f.id} : aucun shapes.txt produit`); continue; }
-    const cp = await compact(shp, existsSync(trp) ? trp : null), raw = cp.shapes, br = await br11(raw);
-    console.log(`pfaedle ${f.id} : compactage ${cp.total} tracés → ${cp.kept} uniques, ${raw.length} octets avant Brotli`);
-    await B.put(`geo/${cc}/pfaedle/${f.id}/shapes.txt.br`, br, { httpMetadata: { contentType: 'text/plain; charset=utf-8', contentEncoding: 'br', cacheControl: 'no-cache' } });
-    bytes += br.length;
-    console.log(`pfaedle ${f.id} : shapes.txt ${raw.length} octets → Brotli 11 : ${br.length} octets`);
+    const cp = await compact(shp, existsSync(trp) ? trp : null);
+    // Un membre Brotli 11 par tracé, concaténés dans shapes.txt.br + index des positions :
+    // le téléphone télécharge par Range uniquement le tracé du parcours sélectionné.
+    const parts = [], index = {}; let offset = 0, rawLen = 0;
+    for (const [nid, txt] of cp.perShape) { const b = await br11(Buffer.from(txt)); index[nid] = [offset, b.length]; parts.push(b); offset += b.length; rawLen += txt.length; }
+    const br = Buffer.concat(parts), ibr = await br11(Buffer.from(JSON.stringify(index)));
+    console.log(`pfaedle ${f.id} : compactage ${cp.total} tracés → ${cp.kept} uniques, ${rawLen} octets avant Brotli`);
+    await B.put(`geo/${cc}/pfaedle/${f.id}/shapes.txt.br`, br, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
+    await B.put(`geo/${cc}/pfaedle/${f.id}/shapes-index.json.br`, ibr, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
+    bytes += br.length + ibr.length;
+    console.log(`pfaedle ${f.id} : shapes.txt ${rawLen} octets → Brotli 11 par tracé : ${br.length} octets, index ${ibr.length} octets`);
     if (cp.trips) { const traw = Buffer.from(cp.trips), tbr = await br11(traw);
       await B.put(`geo/${cc}/pfaedle/${f.id}/trips.txt.br`, tbr, { httpMetadata: { contentType: 'text/plain; charset=utf-8', contentEncoding: 'br', cacheControl: 'no-cache' } });
       bytes += tbr.length;
