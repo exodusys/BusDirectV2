@@ -1,29 +1,83 @@
 // Tracés pfaedle : accroche chaque course GTFS au réseau OpenStreetMap (route et rail),
 // produit shapes.txt, compressé en Brotli niveau 11, rangé dans R2 geo/<CC>/pfaedle/<source>/shapes.txt.br
+// trips.txt (avec le shape_id de chaque course) est rangé à côté, sinon shapes.txt est inutilisable.
 // pfaedle : GPL-3.0, exécuté comme outil séparé (Docker) ; tracés © contributeurs OpenStreetMap (ODbL)
+// Usage Docker officiel (README ad-freiburg/pfaedle) : monter /osm, /gtfs et /gtfs-out,
+// lancer avec « -x /osm/<carte> -i /gtfs/<feed>.zip » ; la sortie va dans /gtfs-out (pas d'option -o).
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { brotliCompress, constants as ZC } from 'node:zlib';
+import { withAuth } from '../auth.js';
 const br11 = (b) => new Promise((res, rej) => brotliCompress(b, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: b.length } }, (e, x) => (e ? rej(e) : res(x))));
 const run = (cmd, args) => new Promise((res) => { const ch = spawn(cmd, args, { stdio: 'inherit' }); ch.on('exit', (c) => res(c === 0)); ch.on('error', () => res(false)); });
+
+// Compactage avant stockage : simplification ~8 m, coordonnées 5 décimales (~1 m),
+// tracés identiques dédupliqués (un seul shape_id gardé, trips.txt remappé),
+// trips.txt réduit à trip_id,shape_id. Sans ça, shapes.txt suisse = 66 Mo en Brotli.
+function compact(shapesTxt, tripsTxt) {
+  const sl = shapesTxt.split('\n'), sh = sl[0].split(',');
+  const a = sh.indexOf('shape_id'), b = sh.indexOf('shape_pt_lat'), d = sh.indexOf('shape_pt_lon'), e = sh.indexOf('shape_pt_sequence');
+  const byId = new Map();
+  for (let i = 1; i < sl.length; i++) { const c = sl[i].split(','); if (!c[a]) continue;
+    let arr = byId.get(c[a]); if (!arr) byId.set(c[a], arr = []); arr.push([+c[e] || 0, +c[d], +c[b]]); }
+  const simp = (pts) => { if (pts.length < 3) return pts; const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+    const stack = [[0, pts.length - 1]], EPS = 0.00008;
+    while (stack.length) { const [i0, i1] = stack.pop(), [x0, y0] = pts[i0], [x1, y1] = pts[i1];
+      const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy) || 1e-12; let bi = -1, bd = EPS;
+      for (let i = i0 + 1; i < i1; i++) { const dist = Math.abs((pts[i][0] - x0) * dy - (pts[i][1] - y0) * dx) / L; if (dist > bd) { bd = dist; bi = i; } }
+      if (bi > 0) { keep[bi] = 1; stack.push([i0, bi], [bi, i1]); } }
+    return pts.filter((_, i) => keep[i]); };
+  const seen = new Map(), remap = new Map(), out = ['shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence'];
+  let n = 0;
+  for (const [id, rows] of byId) { rows.sort((x, y) => x[0] - y[0]);
+    const pts = simp(rows.map((r) => [r[1], r[2]])).map(([lo, la]) => [lo.toFixed(5), la.toFixed(5)]);
+    const key = pts.map((q) => q.join(',')).join(';');
+    if (seen.has(key)) { remap.set(id, seen.get(key)); continue; }
+    const nid = String(++n); seen.set(key, nid); remap.set(id, nid);
+    pts.forEach(([lo, la], i) => out.push(`${nid},${la},${lo},${i + 1}`)); }
+  let trips = null;
+  if (tripsTxt) { const tl = tripsTxt.split('\n'), th = tl[0].split(',');
+    const ti = th.indexOf('trip_id'), si = th.indexOf('shape_id'), rows = ['trip_id,shape_id'];
+    for (let i = 1; i < tl.length; i++) { const c = tl[i].split(','); if (c[ti] && c[si] && remap.has(c[si])) rows.push(`${c[ti]},${remap.get(c[si])}`); }
+    trips = rows.join('\n') + '\n'; }
+  return { shapes: out.join('\n') + '\n', trips, kept: n, total: byId.size };
+}
+
 export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
   if (!pbf || !existsSync(pbf)) throw new Error('carte OpenStreetMap absente pour pfaedle');
-  let bytes = 0, count = 0;
+  let bytes = 0, count = 0; const fails = [];
   for (const f of feeds) {
-    if (!f.url) continue;
     prog(30, `pfaedle : ${f.name || f.id}`);
-    const D = `/tmp/pfaedle-${cc}-${f.id}`; rmSync(D, { recursive: true, force: true }); mkdirSync(D, { recursive: true });
-    const r = await fetch(f.url).catch(() => null);
-    if (!r || !r.ok) { console.error(`pfaedle ${f.id} : téléchargement GTFS impossible`); continue; }
-    writeFileSync(`${D}/feed.zip`, Buffer.from(await r.arrayBuffer()));
-    const ok = await run('docker', ['run', '--rm', '-v', `${D}:/work`, '-v', `${pbf}:/work/map.osm.pbf:ro`, 'ghcr.io/ad-freiburg/pfaedle:latest', '-x', '/work/map.osm.pbf', '-i', '/work/feed.zip', '-o', '/work/out']);
-    const shp = `${D}/out/shapes.txt`;
-    if (!ok || !existsSync(shp)) { console.error(`pfaedle ${f.id} : aucun shapes.txt produit`); continue; }
-    const raw = readFileSync(shp), br = await br11(raw);
+    const D = `/tmp/pfaedle-${cc}-${f.id}`; rmSync(D, { recursive: true, force: true });
+    mkdirSync(`${D}/gtfs`, { recursive: true }); mkdirSync(`${D}/out`, { recursive: true });
+    // GTFS : fichier importé lu dans R2, sinon téléchargement avec la clé API de la source
+    let zip = null;
+    if (f.uploaded) { const o = await B.get(`gtfs/${f.id}.zip`).catch(() => null); if (o) zip = Buffer.from(await o.arrayBuffer()); }
+    else if (f.url) { const [u, h] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-indexer' });
+      const r = await fetch(u, { headers: h, redirect: 'follow' }).catch(() => null);
+      if (r && r.ok) zip = Buffer.from(await r.arrayBuffer()); else fails.push(`${f.id} : téléchargement GTFS impossible (${r ? 'HTTP ' + r.status : 'réseau'})`); }
+    if (!zip) { if (!f.uploaded && !f.url) fails.push(`${f.id} : aucune adresse GTFS`); if (f.uploaded) fails.push(`${f.id} : fichier importé introuvable dans R2`); console.error(`pfaedle ${f.id} : GTFS indisponible`); continue; }
+    writeFileSync(`${D}/gtfs/feed.zip`, zip);
+    // -D : remplace aussi les shapes déjà présents dans le GTFS, pour que tous les tracés suivent OSM
+    const ok = await run('docker', ['run', '--rm', '--name', `pfaedle-${cc}`,
+      '-v', `${pbf}:/osm/map.osm.pbf:ro`, '-v', `${D}/gtfs:/gtfs`, '-v', `${D}/out:/gtfs-out`,
+      'ghcr.io/ad-freiburg/pfaedle:latest', '-D', '-x', '/osm/map.osm.pbf', '-i', '/gtfs/feed.zip']);
+    const shp = `${D}/out/shapes.txt`, trp = `${D}/out/trips.txt`;
+    if (!ok || !existsSync(shp)) { fails.push(`${f.id} : aucun shapes.txt produit`); console.error(`pfaedle ${f.id} : aucun shapes.txt produit`); continue; }
+    const raw0 = readFileSync(shp, 'utf8'), traw0 = existsSync(trp) ? readFileSync(trp, 'utf8') : null;
+    const cp = compact(raw0, traw0), raw = Buffer.from(cp.shapes), br = await br11(raw);
+    console.log(`pfaedle ${f.id} : compactage ${cp.total} tracés → ${cp.kept} uniques, ${raw0.length} → ${raw.length} octets`);
     await B.put(`geo/${cc}/pfaedle/${f.id}/shapes.txt.br`, br, { httpMetadata: { contentType: 'text/plain; charset=utf-8', contentEncoding: 'br', cacheControl: 'no-cache' } });
-    bytes += br.length; count++;
+    bytes += br.length;
     console.log(`pfaedle ${f.id} : shapes.txt ${raw.length} octets → Brotli 11 : ${br.length} octets`);
+    if (cp.trips) { const traw = Buffer.from(cp.trips), tbr = await br11(traw);
+      await B.put(`geo/${cc}/pfaedle/${f.id}/trips.txt.br`, tbr, { httpMetadata: { contentType: 'text/plain; charset=utf-8', contentEncoding: 'br', cacheControl: 'no-cache' } });
+      bytes += tbr.length;
+      console.log(`pfaedle ${f.id} : trips.txt ${traw.length} octets → Brotli 11 : ${tbr.length} octets`); }
+    count++;
     rmSync(D, { recursive: true, force: true });
   }
+  if (feeds.length && !count) throw new Error(fails.join(' ; ') || 'aucun tracé produit');
+  if (fails.length) console.error('pfaedle, sources en échec : ' + fails.join(' ; '));
   return { bytes, count };
 }
