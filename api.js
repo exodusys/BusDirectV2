@@ -320,24 +320,34 @@ async function geoShape(env, I, rtype, pts) {
 // Tracé d'un tronçon de course : celui de la source s'il est détaillé, sinon celui posé sur la route / les voies (OSRM).
 // Beaucoup de sources (trains suisses notamment) donnent un « tracé » qui relie simplement les gares en ligne droite.
 const pfCache = new Map();
+async function brText(r) { const u = new Uint8Array(await r.arrayBuffer());
+  if (u[0] === 0x73 && u[1] === 0x68 || u[0] === 0x74 && u[1] === 0x72) return new TextDecoder().decode(u); // déjà décompressé par le navigateur
+  return new TextDecoder().decode(await unbr(u, 'br')); } // R2 public ne renvoie pas Content-Encoding: br, décompression côté téléphone
 async function pfaedleShape(env, I, tr, B, i0, i1) {
   const cc = String(I.country || '').toUpperCase(); if (!cc || typeof fetch === 'undefined') return null;
   const key = cc + '/' + I.id; let P = pfCache.get(key);
   if (!P) { P = (async () => { try {
       const base = 'https://pub-a30426a765f644d5abe4071160287a10.r2.dev/geo/' + cc + '/pfaedle/' + encodeURIComponent(I.id) + '/';
-      const [rt, rs] = await Promise.all([fetch(base + 'trips.txt.br'), fetch(base + 'shapes.txt.br')]);
-      if (!rt.ok || !rs.ok) return null;
-      const trips = new Map(); const tl = (await rt.text()).split('\n'); const th = tl[0].split(','); const ti = th.indexOf('trip_id'), si = th.indexOf('shape_id');
+      const [rt, ri] = await Promise.all([fetch(base + 'trips.txt.br'), fetch(base + 'shapes-index.json.br')]);
+      if (!rt.ok || !ri.ok) return null;
+      const trips = new Map(); const tl = (await brText(rt)).split('\n'); const th = tl[0].split(','); const ti = th.indexOf('trip_id'), si = th.indexOf('shape_id');
       for (let i = 1; i < tl.length; i++) { const c = tl[i].split(','); if (c[ti] && c[si]) trips.set(c[ti], c[si]); }
-      const shapes = new Map(); const sl = (await rs.text()).split('\n'); const sh = sl[0].split(','); const a = sh.indexOf('shape_id'), b = sh.indexOf('shape_pt_lat'), d = sh.indexOf('shape_pt_lon'), e = sh.indexOf('shape_pt_sequence');
-      const rows = [];
-      for (let i = 1; i < sl.length; i++) { const c = sl[i].split(','); if (c[a]) rows.push([c[a], +c[e] || 0, +c[d], +c[b]]); }
-      rows.sort((x, y) => x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] - y[1]);
-      for (const r of rows) { let arr = shapes.get(r[0]); if (!arr) shapes.set(r[0], arr = []); arr.push([r[2], r[3]]); }
-      return { trips, shapes };
+      const index = JSON.parse(await brText(ri));
+      return { trips, index, base, cache: new Map() };
     } catch { return null; } })(); pfCache.set(key, P); }
-  const data = await P; if (!data) { pfCache.delete(key); return null; } // pas de cache d'échec : réessai au prochain affichage (ex. après indexation pfaedle)
-  const sid = data.trips.get(tr[0]); const c = sid && data.shapes.get(sid); if (!c || c.length < 2) return null;
+  const data = await P; if (!data) { pfCache.delete(key); return null; }
+  const sid = data.trips.get(tr[0]), e = sid && data.index[sid]; if (!e) return null;
+  let c = data.cache.get(sid);
+  if (!c) { try { // Range : uniquement le tracé du parcours sélectionné
+      const r = await fetch(data.base + 'shapes.txt.br', { headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } });
+      if (!r.ok && r.status !== 206) return null;
+      let u = new Uint8Array(await r.arrayBuffer());
+      if (r.status === 200 && u.length > e[1]) u = u.subarray(e[0], e[0] + e[1]);
+      const txt = new TextDecoder().decode(await unbr(u, 'br'));
+      c = txt.trim().split('\n').map((l) => { const x = l.split(','); return [+x[2], +x[1]]; });
+      data.cache.set(sid, c);
+    } catch { return null; } }
+  if (!c || c.length < 2) return null;
   const st = tr[4], A = B.s[st[i0][0]], Z = B.s[st[i1][0]];
   const near = (s, from) => { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const dd = (c[i][0] - s[3]) ** 2 + (c[i][1] - s[2]) ** 2; if (dd < bd) { bd = dd; bi = i; } } return bi; };
   let p0 = near(A, 0), p = p0;
