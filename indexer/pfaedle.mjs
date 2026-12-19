@@ -15,7 +15,9 @@ const run = (cmd, args) => new Promise((res) => { const ch = spawn(cmd, args, { 
 // Compactage avant stockage : simplification ~8 m, coordonnées 5 décimales (~1 m),
 // tracés identiques dédupliqués (un seul shape_id gardé, trips.txt remappé),
 // trips.txt réduit à trip_id,shape_id. Sans ça, shapes.txt suisse = 66 Mo en Brotli.
-async function compact(shapesPath, tripsPath) {
+const h32 = (s) => { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
+const stopBase = (id) => { id = String(id || ''); const m = /^(\d{7})/.exec(id); if (m) return m[1]; const x = /^(ch:1:sloid:\d+)/.exec(id); return x ? x[1] : id; };
+async function compact(shapesPath, tripsPath, stopTimesPath) {
   // Lecture en flux : shapes.txt suisse dépasse 512 Mo, impossible en une seule chaîne
   const byId = new Map(); let a, b, d, e, first = true;
   for await (const line of createInterface({ input: createReadStream(shapesPath) })) {
@@ -37,11 +39,20 @@ async function compact(shapesPath, tripsPath) {
     if (seen.has(key)) { remap.set(id, seen.get(key)); continue; }
     const nid = String(++n); seen.set(key, nid); remap.set(id, nid);
     perShape.push([nid, pts.map(([lo, la], i) => `${nid},${la},${lo},${i + 1}`).join('\n') + '\n']); }
+  // Clé par suite d'arrêts : l'identifiant de course du moteur du téléphone ne correspond pas
+  // toujours à celui du GTFS pfaedle (versions différentes), la suite d'arrêts, elle, correspond.
+  const seqOf = new Map();
+  if (stopTimesPath && existsSync(stopTimesPath)) { let ti2, si2, qi, f3 = true; const byTrip = new Map();
+    for await (const line of createInterface({ input: createReadStream(stopTimesPath) })) {
+      if (f3) { const th = line.split(','); ti2 = th.indexOf('trip_id'); si2 = th.indexOf('stop_id'); qi = th.indexOf('stop_sequence'); f3 = false; continue; }
+      const c = line.split(','); if (!c[ti2] || !c[si2]) continue;
+      let a = byTrip.get(c[ti2]); if (!a) byTrip.set(c[ti2], a = []); a.push([+c[qi] || 0, '#' + h32(stopBase(c[si2]))]); }
+    for (const [t, a] of byTrip) { a.sort((x, y) => x[0] - y[0]); seqOf.set(t, a.map((x) => x[1]).join(',')); } }
   let trips = null;
-  if (tripsPath && existsSync(tripsPath)) { const rows = ['trip_id,shape_id']; let ti, si, f2 = true;
+  if (tripsPath && existsSync(tripsPath)) { const rows = ['shape_id,seq'], seenSeq = new Set(); let ti, si, f2 = true;
     for await (const line of createInterface({ input: createReadStream(tripsPath) })) {
       if (f2) { const th = line.split(','); ti = th.indexOf('trip_id'); si = th.indexOf('shape_id'); f2 = false; continue; }
-      const c = line.split(','); if (c[ti] && c[si] && remap.has(c[si])) rows.push(`${c[ti]},${remap.get(c[si])}`); }
+      const c = line.split(','); const sq = seqOf.get(c[ti]); if (sq && c[si] && remap.has(c[si]) && !seenSeq.has(sq)) { seenSeq.add(sq); rows.push(`${remap.get(c[si])},${sq}`); } }
     trips = rows.join('\n') + '\n'; }
   return { perShape, trips, kept: n, total: byId.size };
 }
@@ -66,21 +77,20 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
       '--user', `${process.getuid()}:${process.getgid()}`, 'ghcr.io/ad-freiburg/pfaedle:latest', '-D', '-x', '/osm/map.osm.pbf', '-i', '/gtfs/feed.zip']);
     const shp = `${D}/out/shapes.txt`, trp = `${D}/out/trips.txt`;
     if (!ok || !existsSync(shp)) { fails.push(`${f.id} : aucun shapes.txt produit`); console.error(`pfaedle ${f.id} : aucun shapes.txt produit`); continue; }
-    const cp = await compact(shp, existsSync(trp) ? trp : null);
+    const stp = `${D}/out/stop_times.txt`; const cp = await compact(shp, existsSync(trp) ? trp : null, existsSync(stp) ? stp : null);
     // Un membre Brotli 11 par tracé, concaténés dans shapes.txt.br + index des positions :
     // le téléphone télécharge par Range uniquement le tracé du parcours sélectionné.
     const parts = [], index = {}; let offset = 0, rawLen = 0;
     for (const [nid, txt] of cp.perShape) { const b = await br11(Buffer.from(txt)); index[nid] = [offset, b.length]; parts.push(b); offset += b.length; rawLen += txt.length; }
-    const br = Buffer.concat(parts), ibr = await br11(Buffer.from(JSON.stringify(index)));
+    const br = Buffer.concat(parts);
+    // Correspondance suite d'arrêts → tracé fusionnée dans l'index (plus de trips.txt séparé)
+    const seqMap = {}; if (cp.trips) for (const l of cp.trips.split('\n').slice(1)) { const i = l.indexOf(','); if (i > 0) seqMap[l.slice(i + 1)] = l.slice(0, i); }
+    const ibr = await br11(Buffer.from(JSON.stringify({ s: index, q: seqMap })));
     console.log(`pfaedle ${f.id} : compactage ${cp.total} tracés → ${cp.kept} uniques, ${rawLen} octets avant Brotli`);
     await B.put(`geo/${cc}/pfaedle/${f.id}/shapes.txt.br`, br, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
     await B.put(`geo/${cc}/pfaedle/${f.id}/shapes-index.json.br`, ibr, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
     bytes += br.length + ibr.length;
     console.log(`pfaedle ${f.id} : shapes.txt ${rawLen} octets → Brotli 11 par tracé : ${br.length} octets, index ${ibr.length} octets`);
-    if (cp.trips) { const traw = Buffer.from(cp.trips), tbr = await br11(traw);
-      await B.put(`geo/${cc}/pfaedle/${f.id}/trips.txt.br`, tbr, { httpMetadata: { contentType: 'text/plain; charset=utf-8', contentEncoding: 'br', cacheControl: 'no-cache' } });
-      bytes += tbr.length;
-      console.log(`pfaedle ${f.id} : trips.txt ${traw.length} octets → Brotli 11 : ${tbr.length} octets`); }
     count++;
     try { rmSync(D, { recursive: true, force: true }); } catch {} // nettoyage best-effort, jamais un échec
   }
