@@ -319,7 +319,12 @@ async function geoShape(env, I, rtype, pts) {
 }
 // Tracé d'un tronçon de course : celui de la source s'il est détaillé, sinon celui posé sur la route / les voies (OSRM).
 // Beaucoup de sources (trains suisses notamment) donnent un « tracé » qui relie simplement les gares en ligne droite.
-const pfCache = new Map();
+const pfCache = new Map(), pfLogged = new Set();
+// Le moteur du téléphone ne garde pas l'identifiant GTFS de la course : tr[0] vaut « # » + numéro
+// (tripHash tronqué à 40 bits, comme le temps réel dans rt.js). trips.txt pfaedle, lui, contient
+// l'identifiant texte : on indexe donc chaque course sous les deux clés, sinon aucune ne correspond.
+const pfHash = (s) => { let h1 = 0xdeadbeef, h2 = 0x41c6ce57; s = String(s); for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); } h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909); h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909); return '#' + ((4294967296 * (2097151 & h2) + (h1 >>> 0)) % 1099511627776); };
+const pfLogOnce = (k, t) => { if (pfLogged.has(k)) return; pfLogged.add(k); if (typeof window !== 'undefined' && window.bdLog) window.bdLog(t); };
 async function brText(r) { const u = new Uint8Array(await r.arrayBuffer());
   if (u[0] === 0x7b || u[0] === 0x74 && u[1] === 0x72) return new TextDecoder().decode(u); // déjà décompressé par le navigateur (JSON ou trips.txt)
   try { return new TextDecoder().decode(await unbr(u, 'br')); } catch { return new TextDecoder().decode(u); } } // R2 public ne renvoie pas toujours Content-Encoding: br, décompression côté téléphone
@@ -331,12 +336,12 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
       const [rt, ri] = await Promise.all([fetch(base + 'trips.txt.br'), fetch(base + 'shapes-index.json.br')]);
       if (!rt.ok || !ri.ok) return null;
       const trips = new Map(); const tl = (await brText(rt)).split('\n'); const th = tl[0].split(','); const ti = th.indexOf('trip_id'), si = th.indexOf('shape_id');
-      for (let i = 1; i < tl.length; i++) { const c = tl[i].split(','); if (c[ti] && c[si]) trips.set(c[ti], c[si]); }
+      for (let i = 1; i < tl.length; i++) { const c = tl[i].split(','); if (c[ti] && c[si]) { trips.set(c[ti], c[si]); trips.set(pfHash(c[ti]), c[si]); } }
       const index = JSON.parse(await brText(ri));
       return { trips, index, base, cache: new Map() };
     } catch { return null; } })(); pfCache.set(key, P); }
-  let data = await P; if (!data) { pfCache.delete(key); return null; }
-  let sid = data.trips.get(tr[0]), e = sid && data.index[sid]; if (!e) return null;
+  let data = await P; if (!data) { pfCache.delete(key); pfLogOnce(key + ':files', 'tracé pfaedle : fichiers introuvables pour ' + key); return null; }
+  let sid = data.trips.get(tr[0]), e = sid && data.index[sid]; if (!e) { pfLogOnce(key + ':' + tr[0], 'tracé pfaedle : course ' + tr[0] + ' absente de trips.txt (' + key + ')'); return null; }
   let c = data.cache.get(sid);
   for (let attempt = 0; !c && attempt < 2; attempt++) { try { // Range : uniquement le tracé du parcours sélectionné
       const r = await fetch(data.base + 'shapes.txt.br', { cache: 'no-store', headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } });
@@ -354,7 +359,7 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
         const [rt, ri] = await Promise.all([fetch(base + 'trips.txt.br', { cache: 'no-store' }), fetch(base + 'shapes-index.json.br', { cache: 'no-store' })]);
         if (!rt.ok || !ri.ok) return null;
         const trips = new Map(); const tl = (await brText(rt)).split('\n'); const th = tl[0].split(','); const ti = th.indexOf('trip_id'), si = th.indexOf('shape_id');
-        for (let i = 1; i < tl.length; i++) { const cc2 = tl[i].split(','); if (cc2[ti] && cc2[si]) trips.set(cc2[ti], cc2[si]); }
+        for (let i = 1; i < tl.length; i++) { const cc2 = tl[i].split(','); if (cc2[ti] && cc2[si]) { trips.set(cc2[ti], cc2[si]); trips.set(pfHash(cc2[ti]), cc2[si]); } }
         return { trips, index: JSON.parse(await brText(ri)), base, cache: new Map() };
       } catch { return null; } })(); pfCache.set(key, P2); data = await P2; if (!data) { pfCache.delete(key); return null; }
       sid = data.trips.get(tr[0]); e = sid && data.index[sid]; if (!e) return null; c = data.cache.get(sid); } }
