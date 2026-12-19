@@ -10,7 +10,7 @@ import { withAuth } from '../auth.js';
 const env = withCfg({ BUCKET: await r2Buckets() });
 const settings = await getSettings(env).catch(() => ({}));
 if (settings.rtMode !== 'github') { console.log('Temps réel : mode Worker, rien à faire dans GitHub Actions.'); process.exit(0); }
-const feeds = (await getConfig(env)).filter((f) => f.kind === 'rt' && f.url && !/gtfs-sa|alert/i.test(f.url));
+let feeds = (await getConfig(env)).filter((f) => f.kind === 'rt' && f.url && !/gtfs-sa|alert/i.test(f.url));
 const end = Date.now() + 55 * 60e3, next = new Map(), members = new Map();
 async function publish() {
   if (!members.size) return;
@@ -22,7 +22,12 @@ async function publish() {
   await env.BUCKET.put('rt/index.json', JSON.stringify(index), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
   console.log(`rt/all.pb.gz : ${offset} octets, ${parts.length} flux`);
 }
+let lastCfg = Date.now();
 while (Date.now() < end) {
+  if (Date.now() - lastCfg > 60e3) { lastCfg = Date.now(); // relire le réglage : bascule Worker = arrêt sous une minute, sans relever en double
+    const s = await getSettings(env).catch(() => ({}));
+    if (s.rtMode !== 'github') { console.log('Temps réel : mode repassé sur Worker, arrêt de la boucle GitHub.'); break; }
+    feeds = (await getConfig(env)).filter((f) => f.kind === 'rt' && f.url && !/gtfs-sa|alert/i.test(f.url)); }
   let changed = false;
   for (const f of feeds) {
     if (Date.now() < (next.get(f.id) || 0)) continue;
