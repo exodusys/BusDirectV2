@@ -333,15 +333,14 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
   const key = cc + '/' + I.id; let P = pfCache.get(key);
   if (!P) { P = (async () => { try {
       const base = 'https://pub-a30426a765f644d5abe4071160287a10.r2.dev/geo/' + cc + '/pfaedle/' + encodeURIComponent(I.id) + '/';
-      const [rt, ri] = await Promise.all([fetch(base + 'trips.txt.br'), fetch(base + 'shapes-index.json.br')]);
-      if (!rt.ok || !ri.ok) return null;
-      const trips = new Map(); const tl = (await brText(rt)).split('\n'); const th = tl[0].split(','); const ti = th.indexOf('trip_id'), si = th.indexOf('shape_id');
-      for (let i = 1; i < tl.length; i++) { const c = tl[i].split(','); if (c[ti] && c[si]) { trips.set(c[ti], c[si]); trips.set(pfHash(c[ti]), c[si]); } }
-      const index = JSON.parse(await brText(ri));
+      const ri = await fetch(base + 'shapes-index.json.br');
+      if (!ri.ok) return null;
+      const J = JSON.parse(await brText(ri)), index = J.s || J, trips = new Map();
+      for (const [k, v] of Object.entries(J.q || {})) trips.set('seq:' + k, v);
       return { trips, index, base, cache: new Map() };
     } catch { return null; } })(); pfCache.set(key, P); }
   let data = await P; if (!data) { pfCache.delete(key); pfLogOnce(key + ':files', 'tracé pfaedle : fichiers introuvables pour ' + key); return null; }
-  let sid = data.trips.get(tr[0]), e = sid && data.index[sid]; if (!e) { pfLogOnce(key + ':' + tr[0], 'tracé pfaedle : course ' + tr[0] + ' absente de trips.txt (' + key + ')'); return null; }
+  let sid = data.trips.get(tr[0]) || data.trips.get('seq:' + tr[4].map((x) => B.s[x[0]][0]).join(',')), e = sid && data.index[sid]; if (!e) { pfLogOnce(key + ':' + tr[0], 'tracé pfaedle : course ' + tr[0] + ' absente de l index pfaedle (' + key + ')'); return null; }
   let c = data.cache.get(sid);
   for (let attempt = 0; !c && attempt < 2; attempt++) { try { // Range : uniquement le tracé du parcours sélectionné
       const r = await fetch(data.base + 'shapes.txt.br', { cache: 'no-store', headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } });
@@ -356,13 +355,13 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
     } catch { if (attempt) return null; pfCache.delete(key); // relire trips + index une fois, puis réessayer le Range
       const P2 = (async () => { try {
         const base = 'https://pub-a30426a765f644d5abe4071160287a10.r2.dev/geo/' + cc + '/pfaedle/' + encodeURIComponent(I.id) + '/';
-        const [rt, ri] = await Promise.all([fetch(base + 'trips.txt.br', { cache: 'no-store' }), fetch(base + 'shapes-index.json.br', { cache: 'no-store' })]);
-        if (!rt.ok || !ri.ok) return null;
-        const trips = new Map(); const tl = (await brText(rt)).split('\n'); const th = tl[0].split(','); const ti = th.indexOf('trip_id'), si = th.indexOf('shape_id');
-        for (let i = 1; i < tl.length; i++) { const cc2 = tl[i].split(','); if (cc2[ti] && cc2[si]) { trips.set(cc2[ti], cc2[si]); trips.set(pfHash(cc2[ti]), cc2[si]); } }
-        return { trips, index: JSON.parse(await brText(ri)), base, cache: new Map() };
+        const ri = await fetch(base + 'shapes-index.json.br', { cache: 'no-store' });
+        if (!ri.ok) return null;
+        const J = JSON.parse(await brText(ri)), trips = new Map();
+        for (const [k, v] of Object.entries(J.q || {})) trips.set('seq:' + k, v);
+        return { trips, index: J.s || J, base, cache: new Map() };
       } catch { return null; } })(); pfCache.set(key, P2); data = await P2; if (!data) { pfCache.delete(key); return null; }
-      sid = data.trips.get(tr[0]); e = sid && data.index[sid]; if (!e) return null; c = data.cache.get(sid); } }
+      sid = data.trips.get(tr[0]) || data.trips.get('seq:' + tr[4].map((x) => B.s[x[0]][0]).join(',')); e = sid && data.index[sid]; if (!e) return null; c = data.cache.get(sid); } }
   if (!c || c.length < 2) return null;
   const st = tr[4], A = B.s[st[i0][0]], Z = B.s[st[i1][0]];
   const near = (s, from) => { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const dd = (c[i][0] - s[3]) ** 2 + (c[i][1] - s[2]) ** 2; if (dd < bd) { bd = dd; bi = i; } } return bi; };
@@ -371,7 +370,7 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
   const p1 = near(Z, p); if (p1 <= p0) return null;
   return [[A[3], A[2]], ...c.slice(p0, p1 + 1), [Z[3], Z[2]]];
 }
-async function legShape(env, I, tr, r, B, i0, i1) { if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : demande ' + I.id + ' pays ' + (I.country || '?') + ' course ' + tr[0]);
+async function legShape(env, I, tr, r, B, i0, i1) {
   const st = tr[4], S = (j) => B.s[st[j][0]];
   // tracé de la source s'il est détaillé (il suit le vrai parcours du bus, ex. TPG) ; sinon celui posé sur la route / les voies
   const pf = await pfaedleShape(env, I, tr, B, i0, i1).catch(() => null);
