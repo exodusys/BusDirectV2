@@ -304,11 +304,11 @@ async function writeCountry(B, cc) {
       for (const b of comp) { bufs.push(b); pos += b.length; }
       off.walk = [start, pos - start]; }
     const gz = Buffer.concat(bufs);
-    const h = createHash('sha1').update(all).digest('hex').slice(0, 16), k = `${pre}${h}.bin`; used.add(k);
+    const h = createHash('sha1').update(gz).digest('hex').slice(0, 16), k = `${pre}${h}.bin`; used.add(k); // empreinte du fichier complet : tracés et marche compris, sinon un changement de section seule réutiliserait l'ancien fichier
     if (!have.has(k)) await B.put(k, gz, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } });
     return { h, b: gz.length, off }; };
   const RG = 2, rkOf = (la, lo) => Math.floor(la * RG) + '_' + Math.floor(lo * RG);
-  const PL = [...places.values()], base = encEng([], PL.filter((p) => (p[6] || 'p') === 'p'), colorRows, null, null), bp = await putEng(base.all);
+  const PL = [...places.values()], base = encEng([], PL.filter((p) => (p[6] || 'p') === 'p'), colorRows, null, null), bp = await putEng(base);
   const RGN = new Map(), rg = (k) => RGN.get(k) || RGN.set(k, { s: [], p: [], sh: [], w: [], e: [] }).get(k);
   for (const s of streets.values()) { let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } rg(rkOf(la / s.h.length, lo / s.h.length)).s.push(s); }
   for (const p of PL) if ((p[6] || 'p') !== 'p') rg(rkOf(p[2], p[3])).p.push(p);
