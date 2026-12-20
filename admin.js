@@ -76,7 +76,7 @@
         httpMetadata: { contentType: r.headers.get('content-type') || '', contentEncoding: r.headers.get('content-encoding') || '' } };
     },
     async put(k, v, opt = {}) {
-      const r = await s3('PUT', bucketFor(k), k, { body: v, contentType: opt.httpMetadata?.contentType || 'application/json', headers: opt.httpMetadata?.cacheControl ? { 'Cache-Control': opt.httpMetadata.cacheControl } : {} });
+      const r = await s3('PUT', bucketFor(k), k, { body: v, contentType: opt.httpMetadata?.contentType || 'application/json', headers: { ...(opt.httpMetadata?.cacheControl ? { 'Cache-Control': opt.httpMetadata.cacheControl } : {}), ...(opt.httpMetadata?.contentEncoding ? { 'Content-Encoding': opt.httpMetadata.contentEncoding } : {}) } });
       if (!r.ok) throw new Error('R2 ' + r.status + ' en écrivant ' + k);
     },
     async delete(keys) {
