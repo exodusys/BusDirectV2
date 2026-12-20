@@ -299,7 +299,7 @@ function shEngine(env, cc, rk) { const mk = 'eng:' + cc + '/' + (rk || ''); let 
 async function shLookup(env, P, h, a) { let lo = 0, hi = P.n - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (P.H[m] < h) lo = m + 1; else if (P.H[m] > h) hi = m - 1; else {
     if (P.old) { const out = []; let la = Math.round(a[1] * 1e5), ln = Math.round(a[0] * 1e5); for (let k = P.S[m]; k < P.S[m + 1]; k++) { la += P.C[2 * k]; ln += P.C[2 * k + 1]; out.push([ln / 1e5, la / 1e5]); } return out; }
     let out = P.cache.get(h); if (out) return out;
-    const u = await rangeOf(env, P.key, P.O[m], P.O[m + 1] - P.O[m]).then((x) => x && unbr(x, 'br')).catch(() => null); if (!u) return null;
+    const u = await rangeOf(env, P.key, P.O[m], P.O[m + 1] - P.O[m]).then((x) => x && unbr(x, 'br')).catch(() => null); if (!u) return null; /* un seul tronçon OSM téléchargé */
     let q = 0; const get = () => { let x = 0, sh = 0, b; do { b = u[q++]; x |= (b & 127) << sh; sh += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
     const cnt = get(); out = []; let la = Math.round(a[1] * 1e5), ln = Math.round(a[0] * 1e5);
     for (let k = 0; k < cnt; k++) { la += gz(); ln += gz(); out.push([ln / 1e5, la / 1e5]); }
@@ -350,13 +350,13 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
       if (!ri.ok) return null;
       const J = JSON.parse(await brText(ri)), index = J.s || J, trips = new Map();
       for (const [k, v] of Object.entries(J.q || {})) trips.set('seq:' + k, v);
-      return { trips, index, base, cache: new Map() };
+return { trips, index, base, cache: new Map() };
     } catch { return null; } })(); pfCache.set(key, P); }
   let data = await P; if (!data) { pfCache.delete(key); pfLogOnce(key + ':files', 'tracé pfaedle : fichiers introuvables pour ' + key); return null; }
   let sid = data.trips.get(tr[0]) || data.trips.get('seq:' + tr[4].map((x) => B.s[x[0]][0]).join(',')), e = sid && data.index[sid]; if (!e) { pfLogOnce(key + ':' + tr[0], 'tracé pfaedle : course ' + tr[0] + ' absente de l index pfaedle (' + key + ')'); return null; }
   let c = data.cache.get(sid);
   for (let attempt = 0; !c && attempt < 2; attempt++) { try { // Range : uniquement le tracé du parcours sélectionné
-      const r = await fetch(data.base + 'shapes.txt.br', { cache: 'no-store', headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } });
+      const r = await fetch(data.base + 'shapes.txt.br', { cache: 'no-store', headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } }); /* un seul tracé par tronçon */
       if (!r.ok && r.status !== 206) throw new Error('range ' + r.status);
       let u = new Uint8Array(await r.arrayBuffer());
       if (r.status === 200 && u.length > e[1]) u = u.subarray(e[0], e[0] + e[1]);
@@ -372,7 +372,7 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
         if (!ri.ok) return null;
         const J = JSON.parse(await brText(ri)), trips = new Map();
         for (const [k, v] of Object.entries(J.q || {})) trips.set('seq:' + k, v);
-        return { trips, index: J.s || J, base, cache: new Map() };
+return { trips, index: J.s || J, base, cache: new Map() };
       } catch { return null; } })(); pfCache.set(key, P2); data = await P2; if (!data) { pfCache.delete(key); return null; }
       sid = data.trips.get(tr[0]) || data.trips.get('seq:' + tr[4].map((x) => B.s[x[0]][0]).join(',')); e = sid && data.index[sid]; if (!e) return null; c = data.cache.get(sid); } }
   if (!c || c.length < 2) return null;
