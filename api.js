@@ -352,7 +352,7 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
       if (!ri.ok) return null;
       const J = JSON.parse(await brText(ri)), trips = new Map();
       for (const [k, v] of Object.entries(J.q || {})) trips.set('seq:' + k, v);
-      return { trips, index: J.s || J, base, cache: new Map(), packs: new Map() };
+      return { trips, index: J.s || J, fmt: J.f || 0, base, cache: new Map(), packs: new Map() };
     } catch { return null; } };
   let P = pfCache.get(key);
   if (!P) { P = load(false); pfCache.set(key, P); }
@@ -364,7 +364,15 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
     let c = data.cache.get(sid); if (c && !attempt) return c;
     let u;
     const rk = Array.isArray(lookup()) ? e[1] : e[2], off = Array.isArray(lookup()) ? e[2] : e[3], len = Array.isArray(lookup()) ? e[0] : e[1];
-    if (rk) { /* un seul fichier par région : tous les tronçons des parcours de la région */
+    if (rk && data.fmt >= 2) { /* pack en un seul Brotli 11 : téléchargé et décompressé une fois, tronçons lus par offset brut */
+      let pk = data.packs.get(rk);
+      if (!pk || attempt) { pk = (async () => { const r = await fetch(data.base + 'reg/' + rk + '.br', attempt ? { cache: 'reload' } : undefined); return r.ok ? await unbr(new Uint8Array(await r.arrayBuffer()), 'br') : null; })(); data.packs.set(rk, pk); }
+      const all = await pk; if (!all) throw new Error('pack région absent');
+      const lines = new TextDecoder().decode(all.subarray(off, off + len)).trim().split('\n');
+      if (lines[0] !== String(sid)) throw new Error('index périmé'); // réindexation entre index et pack
+      c = lines.slice(1).map((l) => { const x = l.split(','); return [+x[1], +x[0]]; });
+      data.cache.set(sid, c); return c;
+    } else if (rk) { /* ancien format : un membre Brotli par tracé/tronçon dans le pack régional */
       let pk = data.packs.get(rk);
       if (!pk || attempt) { pk = (async () => { const r = await fetch(data.base + 'reg/' + rk + '.br', attempt ? { cache: 'reload' } : undefined); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; })(); data.packs.set(rk, pk); }
       const all = await pk; if (!all) throw new Error('pack région absent');
