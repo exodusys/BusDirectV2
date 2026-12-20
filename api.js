@@ -381,7 +381,11 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
   let p0 = near(A, 0), p = p0;
   for (let j = i0 + 1; j < i1; j++) p = near(B.s[st[j][0]], p);
   const p1 = near(Z, p); if (p1 <= p0) return null;
-  return [[A[3], A[2]], ...c.slice(p0, p1 + 1), [Z[3], Z[2]]];
+  const proj = (s, i) => { let best = c[i], bd = Infinity;
+    for (const j of [i - 1, i]) { if (j < 0 || j + 1 >= c.length) continue; const [x0, y0] = c[j], dx = c[j + 1][0] - x0, dy = c[j + 1][1] - y0, L = dx * dx + dy * dy || 1e-12;
+      const t = Math.max(0, Math.min(1, ((s[3] - x0) * dx + (s[2] - y0) * dy) / L)), q = [x0 + dx * t, y0 + dy * t], d = (q[0] - s[3]) ** 2 + (q[1] - s[2]) ** 2;
+      if (d < bd) { bd = d; best = q; } } return best; };
+  return [proj(A, p0), ...c.slice(p0 + 1, p1), proj(Z, p1)];
 }
 async function legShape(env, I, tr, r, B, i0, i1) {
   const st = tr[4], S = (j) => B.s[st[j][0]];
