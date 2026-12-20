@@ -12,7 +12,7 @@ import { withAuth } from '../auth.js';
 const br11 = (b) => new Promise((res, rej) => brotliCompress(b, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: b.length } }, (e, x) => (e ? rej(e) : res(x))));
 const run = (cmd, args) => new Promise((res) => { const ch = spawn(cmd, args, { stdio: 'inherit' }); ch.on('exit', (c) => res(c === 0)); ch.on('error', () => res(false)); });
 
-// Compactage avant stockage : simplification ~8 m, coordonnées 5 décimales (~1 m),
+// Compactage avant stockage : simplification ~1 m, coordonnées 5 décimales (~1 m),
 // tracés identiques dédupliqués (un seul shape_id gardé, trips.txt remappé),
 // trips.txt réduit à trip_id,shape_id. Sans ça, shapes.txt suisse = 66 Mo en Brotli.
 const h32 = (s) => { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
@@ -36,7 +36,7 @@ async function compact(shapesPath, tripsPath, stopTimesPath) {
     const c = csv(line); if (!c[a]) continue;
     let arr = byId.get(c[a]); if (!arr) byId.set(c[a], arr = []); arr.push([+c[e] || 0, +c[d], +c[b]]); }
   const simp = (pts) => { if (pts.length < 3) return pts; const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
-    const stack = [[0, pts.length - 1]], EPS = 0.00008;
+    const stack = [[0, pts.length - 1]], EPS = 0.00001;
     while (stack.length) { const [i0, i1] = stack.pop(), [x0, y0] = pts[i0], [x1, y1] = pts[i1];
       const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy) || 1e-12; let bi = -1, bd = EPS;
       for (let i = i0 + 1; i < i1; i++) { const dist = Math.abs((pts[i][0] - x0) * dy - (pts[i][1] - y0) * dx) / L; if (dist > bd) { bd = dist; bi = i; } }
