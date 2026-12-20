@@ -84,7 +84,7 @@ const lines = (cmd, args) => { const p = spawn(cmd, args, { stdio: ['ignore', 'p
 // ---------- Collecte ----------
 export const GEO_TYPES = ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'pfaedle', 'walk', 'near'], GEO_DEFAULT = ['places', 'addr', 'poi', 'colors'];
 let TYPES = new Set(GEO_DEFAULT); // données choisies pour le pays en cours
-let colorsB = 0, colorRows = null, shapeSec = null, walkSec = null, shapeRows = null, walkData = null; // sections du moteur // taille du fichier des couleurs (affichée dans la page)
+let colorsB = 0, colorRows = null, shapeSec = null, walkSec = null, shapeRows = null, walkData = null, walkStops = []; // arrêts OSM pour limiter la marche, même si « arrêts » n'est pas coché // sections du moteur // taille du fichier des couleurs (affichée dans la page)
 const streets = new Map(); // « rue|localité » → { n, z, c, h: [[numéro, lat, lon]] }
 const places = new Map();  // « nom|lat≈|lon≈ » → [nom, détail, lat, lon, poids]
 function addAddr(cc, street, num, loc, la, lo, canton = '') {
@@ -123,7 +123,7 @@ async function osm(cc, withAddr) {
   const f = `/tmp/geo-${cc}.osm.pbf`, g = `/tmp/geo-${cc}-f.osm.pbf`;
   const filters = [];
   if (TYPES.has('places')) filters.push('nwr/place=city,town,village,suburb,quarter,neighbourhood,hamlet,locality');
-  if (TYPES.has('stops')) filters.push('nwr/highway=bus_stop', 'nwr/public_transport=platform,stop_position,station', 'nwr/railway=station,halt,tram_stop', 'nwr/amenity=ferry_terminal', 'nwr/aerialway=station');
+  if (TYPES.has('stops') || TYPES.has('walk')) filters.push('nwr/highway=bus_stop', 'nwr/public_transport=platform,stop_position,station', 'nwr/railway=station,halt,tram_stop', 'nwr/amenity=ferry_terminal', 'nwr/aerialway=station');
   if (TYPES.has('poi')) filters.push('nwr/amenity', 'nwr/tourism', 'nwr/shop', 'nwr/leisure=park,stadium,sports_centre,swimming_pool', 'nwr/aeroway=aerodrome,terminal', 'nwr/building=train_station,hospital,university,school', 'nwr/historic', 'nwr/office');
   if (withAddr && TYPES.has('addr')) filters.push('nwr/addr:housenumber');
   if (!filters.length) return;
@@ -142,9 +142,9 @@ async function osm(cc, withAddr) {
     if (withAddr && TYPES.has('addr') && t['addr:housenumber'] && (t['addr:street'] || t['addr:place'])) {
       addAddr(cc, t['addr:street'] || t['addr:place'], t['addr:housenumber'], [t['addr:postcode'], t['addr:city'] || t['addr:place'] || ''].filter(Boolean).join(' '), la, lo); na++;
     }
+    if (STOP_TAGS(t)) { if (TYPES.has('walk')) walkStops.push([lo, la]); if (TYPES.has('stops') && t.name) { addPlace(cc, t.name, t.railway === 'station' ? 'gare' : t.railway || t.highway || t.public_transport || 'arrêt', la, lo, t.railway === 'station' ? 6 : 3, 's'); np++; } continue; }
     const name = t.name; if (!name) continue;
     if (t.place && PLACE_W[t.place]) { if (TYPES.has('places')) { addPlace(cc, name, [t.place, t['addr:postcode']].filter(Boolean).join(' · '), la, lo, PLACE_W[t.place], 'p'); np++; } continue; }
-    if (STOP_TAGS(t)) { if (TYPES.has('stops')) { addPlace(cc, name, t.railway === 'station' ? 'gare' : t.railway || t.highway || t.public_transport || 'arrêt', la, lo, t.railway === 'station' ? 6 : 3, 's'); np++; } continue; }
     if (TYPES.has('poi') && (t.amenity || t.tourism || t.shop || t.leisure || t.aeroway || t.building || t.historic || t.office)) {
       const kind = t.amenity || t.tourism || t.shop || t.leisure || t.aeroway || t.historic || t.office || t.building;
       addPlace(cc, name, [String(kind).replace(/_/g, ' '), t['addr:city'] || ''].filter(Boolean).join(' · '), la, lo, t.aeroway ? 6 : 2, 'o'); np++;
@@ -424,12 +424,17 @@ export async function main(B) {
       continue;
     }
     try {
+      walkStops = []; // arrêts du pays en cours, collectés par osm()
       if (cc === 'CH' || cc === 'LI') { if (TYPES.has('addr')) await swisstopo(cc, cc === 'CH' ? SWISSTOPO_CSV : SWISSTOPO_LI); await osm(cc, false); }
       else await osm(cc, true);
       let colors = 0; colorsB = 0; colorRows = null; shapeSec = null; walkSec = null; shapeRows = null; walkData = null;
       if (TYPES.has('colors')) colors = await osmColors(cc);
       // tracés des lignes (OSRM) et chemins à pied (osmium) calculés EN MÊME TEMPS (indépendants, tous les cœurs utilisés)
       let shapes = null, walk = null;
+      // Carte OSM téléchargée AVANT tracés/marche/pfaedle : sinon, quand seuls pfaedle + marche
+      // sont cochés, osm() ne télécharge rien et la marche échouait sur « carte absente » (run #468,
+      // 2026-12-20 : types [pfaedle, walk], walk 0, moteur vide).
+      if (TYPES.has('walk') || TYPES.has('shapes') || TYPES.has('pfaedle')) await pbf(cc, `/tmp/geo-${cc}.osm.pbf`);
       const shapesP = (async () => { if (TYPES.has('shapes')) { // tracés des lignes qui suivent la route / les voies (OSRM)
         await status(`${cc} : tracés des lignes et chemins à pied`, cc);
         const { buildShapes } = await import('./osrm.mjs');
@@ -439,7 +444,7 @@ export async function main(B) {
       } else { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); } })();
       const walkP = (async () => { const W = await import('./walk.mjs');
         if (TYPES.has('walk')) {
-          const stopsP = shapesP.then(() => { const s = []; for (const p of places.values()) if (p[6] === 's') s.push([p[3], p[2]]); if (shapes?.stops) for (const x of shapes.stops) s.push(x); return s; });
+          const stopsP = shapesP.then(() => { const s = [...walkStops]; for (const p of places.values()) if (p[6] === 's') s.push([p[3], p[2]]); if (shapes?.stops) for (const x of shapes.stops) s.push(x); return s; });
           try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopsP); walkSec = walk?.sec || null; walkData = walk ? { ways: walk.ways, elev: walk.elev } : null; }
           catch (e) { console.error(`${cc} chemins à pied : ${e.message}`); st.errors[cc] = 'chemins à pied : ' + e.message; } }
         else await W.removeWalk(B, cc).catch(() => {}); })();

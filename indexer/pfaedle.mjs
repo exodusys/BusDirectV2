@@ -49,7 +49,7 @@ async function compact(shapesPath, tripsPath, stopTimesPath) {
     const key = pts.map((q) => q.join(',')).join(';');
     if (seen.has(key)) { remap.set(id, seen.get(key)); continue; }
     const nid = String(++n); seen.set(key, nid); remap.set(id, nid);
-    perShape.push([nid, pts.map(([lo, la], i) => `${nid},${la},${lo},${i + 1}`).join('\n') + '\n']); }
+    perShape.push([nid, pts.map(([lo, la], i) => `${nid},${la},${lo},${i + 1}`).join('\n') + '\n', pts[0]]); }
   // Clé par suite d'arrêts : l'identifiant de course du moteur du téléphone ne correspond pas
   // toujours à celui du GTFS pfaedle (versions différentes), la suite d'arrêts, elle, correspond.
   const seqOf = new Map();
@@ -91,9 +91,17 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
     const stp = `${D}/out/stop_times.txt`; const cp = await compact(shp, existsSync(trp) ? trp : null, existsSync(stp) ? stp : null);
     // Un membre Brotli 11 par tracé, concaténés dans shapes.txt.br + index des positions :
     // le téléphone télécharge par Range uniquement le tracé du parcours sélectionné.
-    const parts = [], index = {}; let offset = 0, rawLen = 0;
-    for (const [nid, txt] of cp.perShape) { const b = await br11(Buffer.from(txt)); index[nid] = [offset, b.length]; parts.push(b); offset += b.length; rawLen += txt.length; }
+    const parts = [], index = {}, packs = {}; let offset = 0, rawLen = 0;
+    for (const [nid, txt, first] of cp.perShape) { const b = await br11(Buffer.from(txt));
+      const rk = Math.floor(+first[1] * 2) + '_' + Math.floor(+first[0] * 2);
+      const pk = packs[rk] || (packs[rk] = { parts: [], off: 0 });
+      index[nid] = [offset, b.length, rk, pk.off]; pk.parts.push(b); pk.off += b.length;
+      parts.push(b); offset += b.length; rawLen += txt.length; }
     const br = Buffer.concat(parts);
+    /* un fichier par région : le téléphone télécharge en une fois tous les tracés de ses parcours */
+    for (const [rk, pk] of Object.entries(packs)) { const pb = Buffer.concat(pk.parts);
+      await B.put(`geo/${cc}/pfaedle/${f.id}/reg/${rk}.br`, pb, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
+      bytes += pb.length; }
     // Correspondance suite d'arrêts → tracé fusionnée dans l'index (plus de trips.txt séparé)
     const seqMap = {}; if (cp.trips) for (const l of cp.trips.split('\n').slice(1)) { const i = l.indexOf(','); if (i > 0) seqMap[l.slice(i + 1)] = l.slice(0, i); }
     const ibr = await br11(Buffer.from(JSON.stringify({ s: index, q: seqMap })));
