@@ -87,7 +87,12 @@ export async function publishPub(env) {
   await combineEngines(env).catch((e) => console.warn('moteurs combinés : ' + e.message));
   const [cfg, st] = await Promise.all([getConfig(env), getStatus(env)]);
   const feedsArr = cfg.map(({ auth, headers, ...f }) => f);
-  const searchArr = cfg.filter((f) => f.kind === 'static' && st[f.id]?.search).map((f) => ({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at }));
+  const searchArr = [];
+  for (const f of cfg.filter((x) => x.kind === 'static' && st[x.id]?.search)) {
+    let bbox = null;
+    try { const mo = await env.BUCKET.get(`idx/${f.id}/meta.json`); if (mo) bbox = (await gunzipJson(mo))?.bbox || null; } catch {}
+    searchArr.push({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at, bbox });
+  }
   const feeds = JSON.stringify(feedsArr), search = JSON.stringify(searchArr);
   const headKeys = [...cfg.filter((f) => f.kind === 'static').flatMap((f) => [`idx/${f.id}/meta.json`, `idx/${f.id}/search.json`]), 'geo/index.json'];
   const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));

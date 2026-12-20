@@ -197,7 +197,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-20-00311'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-20-00312'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -238,7 +238,9 @@ async function r2fetch(k){
    est lu directement sur R2 comme avant. Aucune demande ne passe par le Worker dans les deux cas. */
 const BD_START_KEYS=/^(pub\/(feeds|search)\.json|idx\/[^/]+\/(meta|search)\.json|geo\/(index\.json|EU\/colors\.json|[^/]+\/manifest\.json))$/;
 let bdStart=null, bdStartP=null;
+const bdHasTiles=()=>{ try{ const d=JSON.parse(localStorage.getItem('bd_dests')||'[]'); return Array.isArray(d)&&d.length>0 }catch{ return false } };
 function bdStartLoad(){
+  if(bdHasTiles()) return Promise.resolve(null); /* dalles enregistrées : jamais le groupé complet, chaque source lue directement à la demande (Suisse seule si parcours suisses) */
   return bdStartP||=(async()=>{
     try{
       const r=await r2fetchDirect('pub/start.json');
@@ -251,7 +253,7 @@ function bdStartLoad(){
     }catch{ return null }
   })();
 }
-bdStartLoad(); /* préchargé dès l'ouverture : les meta/manifestes l'attendent au lieu de partir en direct */
+if(!bdHasTiles()) bdStartLoad(); else if(self.caches) caches.keys().then(ns=>Promise.all(ns.filter(n=>/^bd[-_]/i.test(n)).map(async n=>{ const c=await caches.open(n); for(const req of await c.keys()) if(/pub\/start\.json/.test(req.url)) await c.delete(req) }))).catch(()=>{}); /* préchargé dès l'ouverture sans dalles seulement : les meta/manifestes l'attendent au lieu de partir en direct */
 async function r2fetchNet(k){
   if(BD_START_KEYS.test(k)){
     const b=await bdStartLoad().catch(()=>null); /* pas de délai de repli : attendre le groupé évite les lectures en double */
@@ -561,14 +563,16 @@ function loadStopIdx(){
   if(gtfsIdx) return Promise.resolve(gtfsIdx);
   return gtfsIdxP||=(async()=>{
     // fichiers de recherche des arrêts : lus dans le compartiment public (plus d'appel au Worker)
-    const list=await r2json('pub/search.json').catch(()=>null)||[]; // dans le fichier de démarrage groupé, sinon direct sur R2
+    let list=await r2json('pub/search.json').catch(()=>null)||[]; // direct sur R2
+    const pts=(typeof tileRoutePoints==='function'?tileRoutePoints():[])||[];
+    if(pts.length&&list.some(x=>x.bbox)) list=list.filter(x=>!x.bbox||pts.some(p=>p.lat>=x.bbox[0]-0.05&&p.lat<=x.bbox[2]+0.05&&p.lon>=x.bbox[1]-0.05&&p.lon<=x.bbox[3]+0.05)); /* uniquement les sources des parcours enregistrés */
     const files=await Promise.all(list.map(x=>r2json('idx/'+x.id+'/search.json').catch(()=>null)));
     const out=[];
     for(const F of files) if(F) for(const [name,lat,lon,g,k] of F.s) out.push({name,lat,lon,id:F.f+'|'+g+'|'+k,key:snrm(name),c:F.c});
     gtfsIdx=out; return out;
   })().catch(e=>{gtfsIdxP=null;throw e});
 }
-loadStopIdx().catch(()=>{}); // préchargement en arrière-plan
+/* pas de préchargement : recherche d'arrêts chargée à la demande seulement */
 async function geocodeGTFS(text){
   const idx=await loadStopIdx(), q=snrm(text); if(!q) return [];
   const toks=q.split(' '), res=[];
