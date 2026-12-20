@@ -315,7 +315,7 @@ export async function cleanOrphans(env, log = () => {}) {
     keep.add(`geo/${cc}/manifest.json`);
     for (const h of Object.values(man.shards || {})) keep.add(`geo/${cc}/o/${h}.json`);
     if (man.engine?.h) keep.add(`geo/${cc}/o/${man.engine.h}.bin`);
-    for (const f of statics) if (String(f.country || '').toUpperCase() === cc) { keep.add(`geo/${cc}/pfaedle/${f.id}/shapes.txt.br`); keep.add(`geo/${cc}/pfaedle/${f.id}/shapes-index.json.br`); keepPrefix.push(`geo/${cc}/pfaedle/${f.id}/reg/`); } // tracés pfaedle : jamais balayés tant que la source est installée
+    for (const f of statics) if (String(f.country || '').toUpperCase() === cc) { keep.add(`geo/${cc}/pfaedle/${f.id}/shapes-index.json.br`); keepPrefix.push(`geo/${cc}/pfaedle/${f.id}/reg/`); } // tracés pfaedle : jamais balayés tant que la source est installée
     for (const r of Object.values(man.engine?.reg || {})) if (r.h) keep.add(`geo/${cc}/o/${r.h}.bin`);
   }
   const installed = new Set(cfg.map((f) => f.id)), doomed = [];

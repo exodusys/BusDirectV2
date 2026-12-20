@@ -345,45 +345,53 @@ async function brText(r) { const u = new Uint8Array(await r.arrayBuffer());
   try { return new TextDecoder().decode(await unbr(u, 'br')); } catch { return new TextDecoder().decode(u); } } // R2 public ne renvoie pas toujours Content-Encoding: br, décompression côté téléphone
 async function pfaedleShape(env, I, tr, B, i0, i1) {
   let cc = String(I.country || '').toUpperCase(); if (!cc) { const f = (await config(env)).find((x) => x.id === I.id); cc = String(f?.country || '').toUpperCase(); } if (!cc || typeof fetch === 'undefined') { pfLogOnce('nocc:' + I.id, 'tracé pfaedle : pays introuvable pour ' + I.id); return null; }
-  const key = cc + '/' + I.id; let P = pfCache.get(key);
-  if (!P) { P = (async () => { try {
+  const key = cc + '/' + I.id;
+  const load = async (reload) => { try {
       const base = 'https://pub-a30426a765f644d5abe4071160287a10.r2.dev/geo/' + cc + '/pfaedle/' + encodeURIComponent(I.id) + '/';
-      const ri = await fetch(base + 'shapes-index.json.br');
+      const ri = await fetch(base + 'shapes-index.json.br', reload ? { cache: 'reload' } : undefined);
       if (!ri.ok) return null;
-      const J = JSON.parse(await brText(ri)), index = J.s || J, trips = new Map();
+      const J = JSON.parse(await brText(ri)), trips = new Map();
       for (const [k, v] of Object.entries(J.q || {})) trips.set('seq:' + k, v);
-return { trips, index, base, cache: new Map() };
-    } catch { return null; } })(); pfCache.set(key, P); }
+      return { trips, index: J.s || J, base, cache: new Map(), packs: new Map() };
+    } catch { return null; } };
+  let P = pfCache.get(key);
+  if (!P) { P = load(false); pfCache.set(key, P); }
   let data = await P; if (!data) { pfCache.delete(key); pfLogOnce(key + ':files', 'tracé pfaedle : fichiers introuvables pour ' + key); return null; }
-  let sid = data.trips.get(tr[0]) || data.trips.get('seq:' + tr[4].map((x) => B.s[x[0]][0]).join(',')), e = sid && data.index[sid]; if (!e) { pfLogOnce(key + ':' + tr[0], 'tracé pfaedle : course ' + tr[0] + ' absente de l index pfaedle (' + key + ')'); return null; }
-  let c = data.cache.get(sid);
+  const seqKey = 'seq:' + tr[4].map((x) => B.s[x[0]][0]).join(',');
+  const lookup = () => data.trips.get(tr[0]) || data.trips.get(seqKey);
+  // Un tronçon (ou, ancien format, un tracé entier) lu dans le pack régional téléchargé une fois
+  const readPiece = async (sid, e, attempt) => {
+    let c = data.cache.get(sid); if (c && !attempt) return c;
+    let u;
+    const rk = Array.isArray(lookup()) ? e[1] : e[2], off = Array.isArray(lookup()) ? e[2] : e[3], len = Array.isArray(lookup()) ? e[0] : e[1];
+    if (rk) { /* un seul fichier par région : tous les tronçons des parcours de la région */
+      let pk = data.packs.get(rk);
+      if (!pk || attempt) { pk = (async () => { const r = await fetch(data.base + 'reg/' + rk + '.br', attempt ? { cache: 'reload' } : undefined); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; })(); data.packs.set(rk, pk); }
+      const all = await pk; if (!all) throw new Error('pack région absent');
+      u = all.subarray(off, off + len);
+    } else { const r = await fetch(data.base + 'shapes.txt.br', { cache: 'no-store', headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } });
+      if (!r.ok && r.status !== 206) throw new Error('range ' + r.status);
+      u = new Uint8Array(await r.arrayBuffer());
+      if (r.status === 200 && u.length > e[1]) u = u.subarray(e[0], e[0] + e[1]); }
+    const txt = new TextDecoder().decode(await unbr(u, 'br'));
+    const lines = txt.trim().split('\n');
+    if (lines[0].split(',')[0] !== String(sid)) throw new Error('index périmé'); // réindexation entre index et pack
+    c = lines.map((l) => { const x = l.split(','); return [+x[2], +x[1]]; });
+    data.cache.set(sid, c); return c; };
+  let c = null;
   for (let attempt = 0; !c && attempt < 2; attempt++) { try {
-      let u;
-      if (e[2]) { /* un seul fichier par région : tous les tracés des parcours de la région, téléchargés une fois */
-        if (!data.packs) data.packs = new Map();
-        let pk = data.packs.get(e[2]);
-        if (!pk) { pk = (async () => { const r = await fetch(data.base + 'reg/' + e[2] + '.br'); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; })(); data.packs.set(e[2], pk); }
-        const all = await pk; if (!all) throw new Error('pack région absent');
-        u = all.subarray(e[3], e[3] + e[1]);
-      } else { const r = await fetch(data.base + 'shapes.txt.br', { cache: 'no-store', headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } });
-        if (!r.ok && r.status !== 206) throw new Error('range ' + r.status);
-        u = new Uint8Array(await r.arrayBuffer());
-        if (r.status === 200 && u.length > e[1]) u = u.subarray(e[0], e[0] + e[1]); }
-      const txt = new TextDecoder().decode(await unbr(u, 'br'));
-      const lines = txt.trim().split('\n');
-      if (lines[0].split(',')[0] !== String(sid)) throw new Error('index périmé'); // fichier réécrit entre index et Range (indexation en cours)
-      c = lines.map((l) => { const x = l.split(','); return [+x[2], +x[1]]; });
-      data.cache.set(sid, c);
-    } catch { if (attempt) return null; pfCache.delete(key); // relire trips + index une fois, puis réessayer le Range
-      const P2 = (async () => { try {
-        const base = 'https://pub-a30426a765f644d5abe4071160287a10.r2.dev/geo/' + cc + '/pfaedle/' + encodeURIComponent(I.id) + '/';
-        const ri = await fetch(base + 'shapes-index.json.br', { cache: 'no-store' });
-        if (!ri.ok) return null;
-        const J = JSON.parse(await brText(ri)), trips = new Map();
-        for (const [k, v] of Object.entries(J.q || {})) trips.set('seq:' + k, v);
-return { trips, index: J.s || J, base, cache: new Map() };
-      } catch { return null; } })(); pfCache.set(key, P2); data = await P2; if (!data) { pfCache.delete(key); return null; }
-      sid = data.trips.get(tr[0]) || data.trips.get('seq:' + tr[4].map((x) => B.s[x[0]][0]).join(',')); e = sid && data.index[sid]; if (!e) return null; c = data.cache.get(sid); } }
+      const v = lookup();
+      if (!v) { pfLogOnce(key + ':' + tr[0], 'tracé pfaedle : course ' + tr[0] + ' absente de l index pfaedle (' + key + ')'); return null; }
+      if (Array.isArray(v)) { /* nouveau format : tronçons entre arrêts, recollés dans l'ordre du parcours */
+        const ids = v.length === tr[4].length - 1 ? v.slice(i0, i1) : v;
+        c = [];
+        for (const sid of ids) { const e = data.index[sid]; if (!e) throw new Error('tronçon absent');
+          const seg = await readPiece(sid, e, attempt);
+          for (const pt of seg) { const last = c[c.length - 1];
+            if (!last || Math.abs(last[0] - pt[0]) > 1e-9 || Math.abs(last[1] - pt[1]) > 1e-9) c.push(pt); } }
+      } else { const e = data.index[v]; if (!e) return null; c = await readPiece(v, e, attempt); } /* ancien format : tracé entier */
+    } catch { if (attempt) return null; pfCache.delete(key); data = await load(true); /* index + pack relus en force une fois */
+      if (!data) return null; pfCache.set(key, Promise.resolve(data)); c = null; } }
   if (!c || c.length < 2) return null;
   const st = tr[4], A = B.s[st[i0][0]], Z = B.s[st[i1][0]];
   const near = (s, from) => { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const dd = (c[i][0] - s[3]) ** 2 + (c[i][1] - s[2]) ** 2; if (dd < bd) { bd = dd; bi = i; } } return bi; };
@@ -394,7 +402,7 @@ return { trips, index: J.s || J, base, cache: new Map() };
     for (const j of [i - 1, i]) { if (j < 0 || j + 1 >= c.length) continue; const [x0, y0] = c[j], dx = c[j + 1][0] - x0, dy = c[j + 1][1] - y0, L = dx * dx + dy * dy || 1e-12;
       const t = Math.max(0, Math.min(1, ((s[3] - x0) * dx + (s[2] - y0) * dy) / L)), q = [x0 + dx * t, y0 + dy * t], d = (q[0] - s[3]) ** 2 + (q[1] - s[2]) ** 2;
       if (d < bd) { bd = d; best = q; } } return best; };
-  return [proj(A, p0), ...c.slice(p0 + 1, p1), proj(Z, p1)];
+  return [proj(A, p0), ...c.slice(p0 + 1, p1), proj(Z, p1)]; /* coupé à hauteur des arrêts de montée et de descente */
 }
 async function legShape(env, I, tr, r, B, i0, i1) {
   const st = tr[4], S = (j) => B.s[st[j][0]];
