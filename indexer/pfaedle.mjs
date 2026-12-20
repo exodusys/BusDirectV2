@@ -12,7 +12,7 @@ import { withAuth } from '../auth.js';
 const br11 = (b) => new Promise((res, rej) => brotliCompress(b, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: b.length } }, (e, x) => (e ? rej(e) : res(x))));
 const run = (cmd, args) => new Promise((res) => { const ch = spawn(cmd, args, { stdio: 'inherit' }); ch.on('exit', (c) => res(c === 0)); ch.on('error', () => res(false)); });
 
-// Compactage avant stockage : simplification ~1 m, coordonnées 5 décimales (~1 m),
+// Compactage avant stockage : simplification ~3 m, coordonnées 5 décimales (~1 m),
 // tracés identiques dédupliqués (un seul shape_id gardé, trips.txt remappé),
 // trips.txt réduit à trip_id,shape_id. Sans ça, shapes.txt suisse = 66 Mo en Brotli.
 const h32 = (s) => { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
@@ -28,7 +28,7 @@ const csv = (line) => { if (!line.includes('"')) return line.split(',');
     else if (ch === ',') { out.push(cur); cur = ''; }
     else cur += ch; }
   out.push(cur); return out; };
-async function compact(shapesPath, tripsPath, stopTimesPath) {
+export async function compact(shapesPath, tripsPath, stopTimesPath, stopsPath) {
   // Lecture en flux : shapes.txt suisse dépasse 512 Mo, impossible en une seule chaîne
   const byId = new Map(); let a, b, d, e, first = true;
   for await (const line of createInterface({ input: createReadStream(shapesPath) })) {
@@ -36,7 +36,7 @@ async function compact(shapesPath, tripsPath, stopTimesPath) {
     const c = csv(line); if (!c[a]) continue;
     let arr = byId.get(c[a]); if (!arr) byId.set(c[a], arr = []); arr.push([+c[e] || 0, +c[d], +c[b]]); }
   const simp = (pts) => { if (pts.length < 3) return pts; const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
-    const stack = [[0, pts.length - 1]], EPS = 0.00001;
+    const stack = [[0, pts.length - 1]], EPS = 0.00003;
     while (stack.length) { const [i0, i1] = stack.pop(), [x0, y0] = pts[i0], [x1, y1] = pts[i1];
       const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy) || 1e-12; let bi = -1, bd = EPS;
       for (let i = i0 + 1; i < i1; i++) { const dist = Math.abs((pts[i][0] - x0) * dy - (pts[i][1] - y0) * dx) / L; if (dist > bd) { bd = dist; bi = i; } }
@@ -49,23 +49,60 @@ async function compact(shapesPath, tripsPath, stopTimesPath) {
     const key = pts.map((q) => q.join(',')).join(';');
     if (seen.has(key)) { remap.set(id, seen.get(key)); continue; }
     const nid = String(++n); seen.set(key, nid); remap.set(id, nid);
-    perShape.push([nid, pts.map(([lo, la], i) => `${nid},${la},${lo},${i + 1}`).join('\n') + '\n', pts[0]]); }
+    perShape.push([nid, pts.map(([lo, la]) => [+lo, +la])]); }
   // Clé par suite d'arrêts : l'identifiant de course du moteur du téléphone ne correspond pas
   // toujours à celui du GTFS pfaedle (versions différentes), la suite d'arrêts, elle, correspond.
-  const seqOf = new Map();
-  if (stopTimesPath && existsSync(stopTimesPath)) { let ti2, si2, qi, f3 = true; const byTrip = new Map();
+  const stopCoord = new Map();
+  if (stopsPath && existsSync(stopsPath)) { let ii, la2, lo2, f0 = true;
+    for await (const line of createInterface({ input: createReadStream(stopsPath) })) {
+      if (f0) { const th = csv(line); ii = th.indexOf('stop_id'); la2 = th.indexOf('stop_lat'); lo2 = th.indexOf('stop_lon'); f0 = false; continue; }
+      const c = csv(line); if (c[ii] && c[la2] && c[lo2]) stopCoord.set(c[ii], [+c[lo2], +c[la2]]); } }
+  const byTrip = new Map();
+  if (stopTimesPath && existsSync(stopTimesPath)) { let ti2, si2, qi, f3 = true;
     for await (const line of createInterface({ input: createReadStream(stopTimesPath) })) {
       if (f3) { const th = csv(line); ti2 = th.indexOf('trip_id'); si2 = th.indexOf('stop_id'); qi = th.indexOf('stop_sequence'); f3 = false; continue; }
       const c = csv(line); if (!c[ti2] || !c[si2]) continue;
-      let a = byTrip.get(c[ti2]); if (!a) byTrip.set(c[ti2], a = []); a.push([+c[qi] || 0, '#' + h32(stopBase(c[si2]))]); }
-    for (const [t, a] of byTrip) { a.sort((x, y) => x[0] - y[0]); seqOf.set(t, a.map((x) => x[1]).join(',')); } }
-  let trips = null;
-  if (tripsPath && existsSync(tripsPath)) { const rows = ['shape_id,seq'], seenSeq = new Set(); let ti, si, f2 = true;
+      let a = byTrip.get(c[ti2]); if (!a) byTrip.set(c[ti2], a = []); a.push([+c[qi] || 0, c[si2]]); }
+    for (const a of byTrip.values()) a.sort((x, y) => x[0] - y[0]); }
+  const shapePts = new Map(perShape);
+  // Projection monotone d'un arrêt sur le tracé : point le plus proche à partir de l'arrêt précédent
+  const projIdx = (pts, s, from) => { let bi = from, bd = Infinity;
+    for (let i = from; i < pts.length; i++) { const dd = (pts[i][0] - s[0]) ** 2 + (pts[i][1] - s[1]) ** 2;
+      if (dd < bd) { bd = dd; bi = i; } else if (i > bi + 60 && dd > bd * 4) break; }
+    let best = pts[bi], bdd = bd;
+    for (const j of [bi - 1, bi]) { if (j < 0 || j + 1 >= pts.length) continue;
+      const [x0, y0] = pts[j], dx = pts[j + 1][0] - x0, dy = pts[j + 1][1] - y0, L = dx * dx + dy * dy || 1e-12;
+      const t = Math.max(0, Math.min(1, ((s[0] - x0) * dx + (s[1] - y0) * dy) / L));
+      const q = [x0 + dx * t, y0 + dy * t], dd = (q[0] - s[0]) ** 2 + (q[1] - s[1]) ** 2;
+      if (dd < bdd) { bdd = dd; best = q; } }
+    return [bi, [+best[0].toFixed(5), +best[1].toFixed(5)]]; };
+  // Découpage en tronçons entre arrêts consécutifs, dédupliqués comme les tracés OSM :
+  // le même bout de route partagé par plusieurs lignes n'est stocké qu'une fois.
+  const segSeen = new Map(), segments = []; let segN = 0;
+  const segId = (pts) => { const key = pts.map((q) => q[0].toFixed(5) + ',' + q[1].toFixed(5)).join(';');
+    let id = segSeen.get(key); if (id) return id;
+    id = String(++segN); segSeen.set(key, id);
+    segments.push([id, pts.map(([lo, la], i) => `${id},${la.toFixed(5)},${lo.toFixed(5)},${i + 1}`).join('\n') + '\n', pts[0]]);
+    return id; };
+  const seqMap = {}; let seqs = 0;
+  if (tripsPath && existsSync(tripsPath)) { let ti, si, f2 = true;
     for await (const line of createInterface({ input: createReadStream(tripsPath) })) {
       if (f2) { const th = csv(line); ti = th.indexOf('trip_id'); si = th.indexOf('shape_id'); f2 = false; continue; }
-      const c = csv(line); const sq = seqOf.get(c[ti]); if (sq && c[si] && remap.has(c[si]) && !seenSeq.has(sq)) { seenSeq.add(sq); rows.push(`${remap.get(c[si])},${sq}`); } }
-    trips = rows.join('\n') + '\n'; }
-  return { perShape, trips, kept: n, total: byId.size, seqs: trips ? trips.split('\n').length - 2 : 0 };
+      const c = csv(line), stops = byTrip.get(c[ti]);
+      if (!stops || !stops.length || !c[si] || !remap.has(c[si])) continue;
+      const seq = stops.map((x) => '#' + h32(stopBase(x[1]))).join(',');
+      if (seqMap[seq]) continue;
+      const pts = shapePts.get(remap.get(c[si])); if (!pts || pts.length < 2) continue;
+      const coords = stops.map((x) => stopCoord.get(x[1]));
+      if (coords.some((x) => !x) || coords.length < 2) { seqMap[seq] = [segId(pts)]; seqs++; continue; } // repli : tracé entier en un tronçon
+      const cuts = []; let from = 0;
+      for (const s of coords) { const [bi, q] = projIdx(pts, s, from); cuts.push([bi, q]); from = bi; }
+      const ids = [];
+      for (let k = 0; k + 1 < cuts.length; k++) { const [ia, qa] = cuts[k], [ib, qb] = cuts[k + 1];
+        const seg = ib > ia ? [qa, ...pts.slice(ia + 1, ib), qb] : [qa, qb];
+        ids.push(segId(seg)); }
+      seqMap[seq] = ids; seqs++; } }
+  return { segments, seqMap, kept: n, total: byId.size, seqs };
 }
 export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
   if (!pbf || !existsSync(pbf)) throw new Error('carte OpenStreetMap absente pour pfaedle');
@@ -88,28 +125,24 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
       '--user', `${process.getuid()}:${process.getgid()}`, 'ghcr.io/ad-freiburg/pfaedle:latest', '-D', '-x', '/osm/map.osm.pbf', '-i', '/gtfs/feed.zip']);
     const shp = `${D}/out/shapes.txt`, trp = `${D}/out/trips.txt`;
     if (!ok || !existsSync(shp)) { fails.push(`${f.id} : aucun shapes.txt produit`); console.error(`pfaedle ${f.id} : aucun shapes.txt produit`); continue; }
-    const stp = `${D}/out/stop_times.txt`; const cp = await compact(shp, existsSync(trp) ? trp : null, existsSync(stp) ? stp : null);
-    // Un membre Brotli 11 par tracé, concaténés dans shapes.txt.br + index des positions :
-    // le téléphone télécharge par Range uniquement le tracé du parcours sélectionné.
-    const parts = [], index = {}, packs = {}; let offset = 0, rawLen = 0;
-    for (const [nid, txt, first] of cp.perShape) { const b = await br11(Buffer.from(txt));
-      const rk = Math.floor(+first[1] * 2) + '_' + Math.floor(+first[0] * 2);
+    const stp = `${D}/out/stop_times.txt`, sop = `${D}/out/stops.txt`; const cp = await compact(shp, existsSync(trp) ? trp : null, existsSync(stp) ? stp : null, existsSync(sop) ? sop : null);
+    // Un membre Brotli 11 par tronçon unique entre arrêts, concaténés dans le pack de sa région :
+    // le téléphone télécharge un seul fichier régional pour tous ses parcours enregistrés.
+    const index = {}, packs = {}; let rawLen = 0;
+    for (const [nid, txt, first] of cp.segments) { const b = await br11(Buffer.from(txt));
+      const rk = Math.floor(first[1] * 2) + '_' + Math.floor(first[0] * 2);
       const pk = packs[rk] || (packs[rk] = { parts: [], off: 0 });
-      index[nid] = [offset, b.length, rk, pk.off]; pk.parts.push(b); pk.off += b.length;
-      parts.push(b); offset += b.length; rawLen += txt.length; }
-    const br = Buffer.concat(parts);
-    /* un fichier par région : le téléphone télécharge en une fois tous les tracés de ses parcours */
+      index[nid] = [b.length, rk, pk.off]; pk.parts.push(b); pk.off += b.length; rawLen += txt.length; }
+    let packBytes = 0;
     for (const [rk, pk] of Object.entries(packs)) { const pb = Buffer.concat(pk.parts);
       await B.put(`geo/${cc}/pfaedle/${f.id}/reg/${rk}.br`, pb, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
-      bytes += pb.length; }
-    // Correspondance suite d'arrêts → tracé fusionnée dans l'index (plus de trips.txt séparé)
-    const seqMap = {}; if (cp.trips) for (const l of cp.trips.split('\n').slice(1)) { const i = l.indexOf(','); if (i > 0) seqMap[l.slice(i + 1)] = l.slice(0, i); }
-    const ibr = await br11(Buffer.from(JSON.stringify({ s: index, q: seqMap })));
-    console.log(`pfaedle ${f.id} : compactage ${cp.total} tracés → ${cp.kept} uniques, ${cp.seqs} suites d'arrêts, ${rawLen} octets avant Brotli`);
-    await B.put(`geo/${cc}/pfaedle/${f.id}/shapes.txt.br`, br, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
+      bytes += pb.length; packBytes += pb.length; }
+    // q : suite d'arrêts → tronçons dans l'ordre ; s : tronçon → [longueur, région, offset dans le pack]
+    const ibr = await br11(Buffer.from(JSON.stringify({ s: index, q: cp.seqMap })));
+    console.log(`pfaedle ${f.id} : ${cp.total} tracés → ${cp.kept} uniques, ${cp.seqs} suites d'arrêts, ${cp.segments.length} tronçons uniques, ${rawLen} octets avant Brotli`);
     await B.put(`geo/${cc}/pfaedle/${f.id}/shapes-index.json.br`, ibr, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
-    bytes += br.length + ibr.length;
-    console.log(`pfaedle ${f.id} : shapes.txt ${rawLen} octets → Brotli 11 par tracé : ${br.length} octets, index ${ibr.length} octets`);
+    bytes += ibr.length;
+    console.log(`pfaedle ${f.id} : tronçons Brotli 11 en ${Object.keys(packs).length} packs régionaux : ${packBytes} octets, index ${ibr.length} octets`);
     count++;
     try { rmSync(D, { recursive: true, force: true }); } catch {} // nettoyage best-effort, jamais un échec
   }
