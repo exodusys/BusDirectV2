@@ -82,7 +82,7 @@ export async function compact(shapesPath, tripsPath, stopTimesPath, stopsPath) {
   const segId = (pts) => { const key = pts.map((q) => q[0].toFixed(5) + ',' + q[1].toFixed(5)).join(';');
     let id = segSeen.get(key); if (id) return id;
     id = String(++segN); segSeen.set(key, id);
-    segments.push([id, pts.map(([lo, la], i) => `${id},${la.toFixed(5)},${lo.toFixed(5)},${i + 1}`).join('\n') + '\n', pts[0]]);
+    segments.push([id, id + '\n' + pts.map(([lo, la]) => `${la.toFixed(5)},${lo.toFixed(5)}`).join('\n') + '\n', pts[0]]); // texte allégé : id en 1re ligne (contrôle d'index périmé), puis lat,lon
     return id; };
   const seqMap = {}; let seqs = 0;
   if (tripsPath && existsSync(tripsPath)) { let ti, si, f2 = true;
@@ -126,19 +126,22 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
     const shp = `${D}/out/shapes.txt`, trp = `${D}/out/trips.txt`;
     if (!ok || !existsSync(shp)) { fails.push(`${f.id} : aucun shapes.txt produit`); console.error(`pfaedle ${f.id} : aucun shapes.txt produit`); continue; }
     const stp = `${D}/out/stop_times.txt`, sop = `${D}/out/stops.txt`; const cp = await compact(shp, existsSync(trp) ? trp : null, existsSync(stp) ? stp : null, existsSync(sop) ? sop : null);
-    // Un membre Brotli 11 par tronçon unique entre arrêts, concaténés dans le pack de sa région :
-    // le téléphone télécharge un seul fichier régional pour tous ses parcours enregistrés.
+    // Tronçons uniques entre arrêts concaténés en texte dans le pack de leur région, puis UN seul
+    // Brotli 11 pour tout le pack : le téléphone télécharge ce seul fichier régional pour tous ses
+    // parcours enregistrés, donc compresser tronçon par tronçon gaspillait la répétition des
+    // coordonnées entre tronçons (Genève mesurée le 2026-12-20 : 3,15 Mo en membres séparés,
+    // 0,15 Mo en un seul membre sur les mêmes tracés). index : [longueur brute, région, offset brut].
     const index = {}, packs = {}; let rawLen = 0;
-    for (const [nid, txt, first] of cp.segments) { const b = await br11(Buffer.from(txt));
+    for (const [nid, txt, first] of cp.segments) { const b = Buffer.from(txt);
       const rk = Math.floor(first[1] * 2) + '_' + Math.floor(first[0] * 2);
       const pk = packs[rk] || (packs[rk] = { parts: [], off: 0 });
       index[nid] = [b.length, rk, pk.off]; pk.parts.push(b); pk.off += b.length; rawLen += txt.length; }
     let packBytes = 0;
-    for (const [rk, pk] of Object.entries(packs)) { const pb = Buffer.concat(pk.parts);
+    for (const [rk, pk] of Object.entries(packs)) { const pb = await br11(Buffer.concat(pk.parts));
       await B.put(`geo/${cc}/pfaedle/${f.id}/reg/${rk}.br`, pb, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
       bytes += pb.length; packBytes += pb.length; }
     // q : suite d'arrêts → tronçons dans l'ordre ; s : tronçon → [longueur, région, offset dans le pack]
-    const ibr = await br11(Buffer.from(JSON.stringify({ s: index, q: cp.seqMap })));
+    const ibr = await br11(Buffer.from(JSON.stringify({ s: index, q: cp.seqMap, f: 2 }))); // f:2 = pack en un seul Brotli, offsets bruts
     console.log(`pfaedle ${f.id} : ${cp.total} tracés → ${cp.kept} uniques, ${cp.seqs} suites d'arrêts, ${cp.segments.length} tronçons uniques, ${rawLen} octets avant Brotli`);
     await B.put(`geo/${cc}/pfaedle/${f.id}/shapes-index.json.br`, ibr, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
     bytes += ibr.length;
