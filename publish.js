@@ -7,8 +7,14 @@ import { getConfig, getStatus } from './refresh.js';
 export async function gunzipJson(o) {
   let u = new Uint8Array(await o.arrayBuffer());
   const enc = o.httpMetadata?.contentEncoding;
-  if (u[0] === 0x1f && u[1] === 0x8b) u = await decompress(u, 'gzip');
-  else if (enc === 'br' || (u[0] !== 0x7b && u[0] !== 0x5b)) u = await decompress(u, 'brotli');
+  /* v317 : le client R2 (indexer/r2.mjs) décompresse déjà le corps Brotli/gzip mais garde
+     l'en-tête contentEncoding d'origine. Un JSON déjà en clair (commence par { ou [) ne doit
+     pas être décompressé une seconde fois : c'est ce qui faisait échouer la lecture du
+     manifeste geo (br) et retomber publishPub sur l'ancien manifeste sans régions,
+     donc aucun fichier pub/region/*.bin créé malgré l'indexation #476 réussie. */
+  if (u[0] === 0x7b || u[0] === 0x5b) { /* déjà en clair */ }
+  else if (u[0] === 0x1f && u[1] === 0x8b) u = await decompress(u, 'gzip');
+  else if (enc === 'br' || u.length) u = await decompress(u, 'brotli');
   return JSON.parse(new TextDecoder().decode(u));
 }
 async function decompress(u, format) {
@@ -109,9 +115,16 @@ export async function publishPub(env) {
       await env.BUCKET.put(k, gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } });
     } catch (e) { console.warn('search gzip ' + f.id + ' : ' + e.message); }
   }));
-  const headKeys = [...cfg.filter((f) => f.kind === 'static').map((f) => `idx/${f.id}/meta.json`), 'geo/index.json'];
+  /* v316 : la signature couvre aussi les manifestes pays et les index pfaedle des sources
+     statiques, sinon un manifeste ou un index pfaedle nouveau (geo/index.json inchangé)
+     ne reconstruisait pas les fichiers pays/région. Manifestes dédupliqués par pays. */
+  const statics = cfg.filter((f) => f.kind === 'static');
+  const ccOf = (f) => String(f.country || '').toUpperCase();
+  const headKeys = [...statics.map((f) => `idx/${f.id}/meta.json`), 'geo/index.json',
+    ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
+    ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
-  const sig = 'v314|' + [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
+  const sig = 'v317|' + [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
   if ((await env.CFG.get('pub_sig')) === sig) return false;
   // Ancien fichier groupé : ses entrées géographiques sont reprises si leur relecture échoue
   // (décompression Brotli impossible dans certains navigateurs), pour ne jamais publier un groupé incomplet.

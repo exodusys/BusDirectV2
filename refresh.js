@@ -282,7 +282,10 @@ async function readJsonMaybe(B, k) {
   let u = new Uint8Array(await o.arrayBuffer());
   const enc = o.httpMetadata?.contentEncoding || '';
   try {
-    if (u[0] === 0x1f && u[1] === 0x8b) { const { gunzipSync } = await import('node:zlib'); u = gunzipSync(u); }
+    /* v317 : même piège que publish.js — corps déjà décompressé par le client R2,
+       en-tête br conservé : ne pas décompresser un JSON déjà en clair. */
+    if (u[0] === 0x7b || u[0] === 0x5b) { /* déjà en clair */ }
+    else if (u[0] === 0x1f && u[1] === 0x8b) { const { gunzipSync } = await import('node:zlib'); u = gunzipSync(u); }
     else if (enc === 'br') { const { brotliDecompressSync } = await import('node:zlib'); u = brotliDecompressSync(u); }
     return JSON.parse(new TextDecoder().decode(u));
   } catch { return null; }
