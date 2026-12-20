@@ -388,12 +388,12 @@ async function legShape(env, I, tr, r, B, i0, i1) {
   // tracé de la source s'il est détaillé (il suit le vrai parcours du bus, ex. TPG) ; sinon celui posé sur la route / les voies
   const pf = await pfaedleShape(env, I, tr, B, i0, i1).catch(() => null);
   if (pf && pf.length >= 2) { mem.shSrc = 'pfaedle shapes.txt (' + pf.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : pfaedle ' + pf.length + ' pts'); return pf; }
-  const src = tr[5] >= 0 ? await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]])).catch(() => null) : null;
-  if (src && src.length >= 2) { mem.shSrc = 'GTFS shapes.txt (' + src.length + ' pts)'; return src; } // tracé du fichier GTFS (shapes.txt) toujours en priorité
   mem.shHit = 0; mem.shMiss = 0;
   const g = await geoShape(env, I, r[2], st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])).catch(() => null);
-  mem.shSrc = g ? 'OSRM (' + g.length + ' pts, tronçons trouvés ' + mem.shHit + ', manquants ' + mem.shMiss + ', kind ' + segKind(r[2]) + ' t' + r[2] + ')' : src ? 'horaire grossier (' + src.length + ' pts)' : 'aucun : lignes droites';
-  return g || src;
+  if (g && g.length >= 2) { mem.shSrc = 'OSRM (' + g.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : OSM ' + g.length + ' pts'); return g; }
+  const src = tr[5] >= 0 ? await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]])).catch(() => null) : null;
+  mem.shSrc = src ? 'GTFS shapes.txt (' + src.length + ' pts)' : 'aucun : lignes droites';
+  return src;
 }
 // Tracé d'une étape déjà affichée (la carte le redemande si la liste a été calculée avant que les tracés soient prêts)
 async function legShapeEp(env, q) {
