@@ -196,7 +196,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-20-00296'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-20-00298'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -831,7 +831,7 @@ async function autoCleanIdx(){ try{ if(!self.caches) return; const run=await loc
       try{ const r=await c.match(req); b+=+(r&&r.headers.get('content-length')||0) }catch{} await c.delete(req); n++ } }
   if(n&&window.bdLog) bdLog('cache : '+n+' ancien(s) fichier(s) moteur supprimé(s)'+(b?' ('+Math.round(b/1048576)+' Mo)':''));
 }catch(e){ window.bdLog&&bdLog('cache : nettoyage impossible '+(e&&e.message||e)) } }
-setTimeout(autoCleanIdx,15000);
+autoCleanIdx(); // suppression des anciens fichiers dès l'ouverture
 // rechargement de la page : on libère d'abord la mémoire du moteur, pour que Safari n'ait pas l'ancienne et la nouvelle page en même temps
 addEventListener('pagehide',()=>{ try{ window.bdLog&&bdLog('page fermée : mémoire libérée'); window.bdRelease&&window.bdRelease(); lastJourneys=[]; }catch{} });
 addEventListener('beforeunload',()=>{ try{ window.bdRelease&&window.bdRelease() }catch{} });
@@ -1576,8 +1576,9 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
         const rows=FILES.sort((a,b)=>b.n-a.n).map(f=>{ const m=/idx\/([^/]+)\/(?:o\/)?([^/?#]+?)(?:\.json)?(?:[?#]|$)/.exec(decodeURIComponent(f.u))||[], id=m[1]||'?', h=m[2]||'?', ok=used.has(h);
           return `· ${ok?'✅':FUT[h]?'📅':'🗑️'} ${esc(nm(id))} · <code>${esc(h.slice(0,16))}</code> · ${fmtMo(f.n)}${f.at?' · '+new Date(f.at).toLocaleString('fr-CH',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):''}${ok?' · utilisé aujourd’hui':h==='meta'?' · index':FUT[h]?' · pour les prochains jours (dès le '+dd(FUT[h])+')':' · ancien, plus utilisé'}` }).map(x=>x.replace('· 🗑️','· 🗑️'));
         const old2=FILES.filter(f=>{ const m=/\/o\/([^/?#]+?)\.json/.exec(decodeURIComponent(f.u)); return m&&!used.has(m[1])&&!FUT[m[1]] }); // les fichiers des prochains jours ne sont pas supprimés
-        if(rows.length){ D.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>🗂️ Fichiers d’horaires dans le téléphone</b><br>'+rows.join('<br>')+(old2.length?`<br><button class="btn ghost sm" id="rmOldIdx" style="margin-top:6px">Supprimer les ${old2.length} ancien${old2.length>1?'s':''} (${fmtMo(old2.reduce((a,f)=>a+f.n,0))})</button>`:'')+'</div>');
-          const b=document.getElementById('rmOldIdx'); if(b) b.onclick=async()=>{ for(const f of old2){ try{ await (await caches.open(f.cache)).delete(f.req) }catch{} } updateCacheInfo() } } } }catch{}
+        for(const f of old2){ try{ await (await caches.open(f.cache)).delete(f.req) }catch{} } // anciens supprimés automatiquement
+        const rows2=rows.filter(r=>!r.includes('ancien, plus utilisé'));
+        if(rows2.length){ D.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>🗂️ Fichiers d’horaires dans le téléphone</b><br>'+rows2.join('<br>')+(old2.length?`<br><span style="opacity:.7">${old2.length} ancien${old2.length>1?'s':''} supprimé${old2.length>1?'s':''} automatiquement (${fmtMo(old2.reduce((a,f)=>a+f.n,0))})</span>`:'')+'</div>') } } }catch{}
     /* fichier unique de 6 mois : morceaux gardés dans le téléphone (base, courses communes, morceaux de période) */
     try{ const run=await localApi(), E=await (run.engineInfo?run.engineInfo():[]), c=await r2Cache(); const P=E.filter(e=>e.packs); if(c&&P.length){ const rows=[]; const dd=y=>{ y=String(y); return y.slice(6)+'.'+y.slice(4,6)+'.'+y.slice(0,4) };
       for(const req of await c.keys()){ const m=/bd-range\.local\/idx\/([^/]+)\/o\/([0-9a-f]+)\.json\?(\d+)-(\d+)/.exec(req.url); if(!m) continue; const [,id,HF,off,len]=m; const e=P.find(x=>x.id===id), pk=e&&e.packs[HF]; let lbl='morceau';
