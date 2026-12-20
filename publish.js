@@ -124,8 +124,26 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
-  const sig = 'v317|' + [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
-  if ((await env.CFG.get('pub_sig')) === sig) return false;
+  const sig = 'v320|' + [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
+  if ((await env.CFG.get('pub_sig')) === sig) {
+    /* v320 : signature à jour ne suffit pas. Le 2026-12-20, la publication de 21 h 28 (code v315)
+       avait relu l'ancien manifeste sans régions, enregistré la signature, et aucun
+       pub/region/*.bin n'existait ; le correctif v317 déployé à 21 h 43 n'a été suivi
+       d'aucune publication, donc rien n'a été créé. Ici on vérifie que chaque région du
+       manifeste courant a bien son fichier régional, sinon on republie. */
+    let missing = 0;
+    try {
+      const gi = await (async () => { const o = await env.BUCKET.get('geo/index.json').catch(() => null); return o ? gunzipJson(o).catch(() => null) : null; })();
+      for (const cc of Object.keys(gi?.countries || {}).filter((c) => c !== 'EU')) {
+        const mo = await env.BUCKET.get(`geo/${cc}/manifest.json`).catch(() => null);
+        const man = mo ? await gunzipJson(mo).catch(() => null) : null;
+        for (const rk of Object.keys(man?.engine?.reg || {}))
+          if (!(await env.BUCKET.head(`pub/region/${cc}_${rk}.bin`).catch(() => null))) missing++;
+      }
+    } catch {}
+    if (!missing) return false;
+    console.warn(`publication : ${missing} fichier(s) régional(aux) manquant(s) malgré signature à jour, republication`);
+  }
   // Ancien fichier groupé : ses entrées géographiques sont reprises si leur relecture échoue
   // (décompression Brotli impossible dans certains navigateurs), pour ne jamais publier un groupé incomplet.
   let prevFiles = {};
@@ -136,12 +154,15 @@ export async function publishPub(env) {
     const meta = await readJson(`idx/${f.id}/meta.json`);
     if (meta) files[`idx/${f.id}/meta.json`] = meta; else if (prevFiles[`idx/${f.id}/meta.json`]) files[`idx/${f.id}/meta.json`] = prevFiles[`idx/${f.id}/meta.json`];
   }));
+  let incomplete = false; /* v320 : manifeste relu en repli ou région non écrite = signature NON enregistrée, la prochaine publication réessaie au lieu de rester bloquée */
   const geoIndex = await readJson('geo/index.json') || prevFiles['geo/index.json'] || null;
   if (geoIndex) {
     files['geo/index.json'] = geoIndex;
     await Promise.all(Object.keys(geoIndex.countries || {}).filter((cc) => cc !== 'EU').map(async (cc) => {
       const k = `geo/${cc}/manifest.json`;
-      const v = await readJson(k) || prevFiles[k];
+      const fresh = await readJson(k);
+      if (!fresh) { incomplete = true; console.warn(`publication : manifeste ${k} illisible, ancien exemplaire repris, signature non enregistrée`); }
+      const v = fresh || prevFiles[k];
       if (v) files[k] = v;
     })); // geo/EU/colors.json (2,4 Mo) lu directement sur R2, plus dans le démarrage groupé
   }
@@ -179,7 +200,7 @@ export async function publishPub(env) {
         await add(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`, await env.BUCKET.get(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`).catch(() => null));
         await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, await env.BUCKET.get(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`).catch(() => null));
       }
-      if (Object.keys(sections).length < 2) continue;
+      if (Object.keys(sections).length < 2) { incomplete = true; console.warn(`publication : région ${cc}_${rk} non écrite (sections insuffisantes)`); continue; }
       const head0 = { v: 1, cc, rk, at: Date.now(), sections: {} };
       let off = 0; const parts = [];
       for (const [k, b] of Object.entries(sections)) { head0.sections[k] = [off, b.length]; parts.push(b); off += b.length; }
@@ -191,7 +212,8 @@ export async function publishPub(env) {
       await env.BUCKET.put(`pub/region/${cc}_${rk}.bin`, out, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=30' } });
     }
   }
-  await env.CFG.put('pub_sig', sig);
+  if (incomplete) console.warn('publication incomplète : signature non enregistrée, réessai à la prochaine publication');
+  else await env.CFG.put('pub_sig', sig);
   return true;
 }
 
