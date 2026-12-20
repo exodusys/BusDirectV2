@@ -360,7 +360,7 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
     } catch { return null; } };
   let P = pfCache.get(key);
   if (!P) { P = load(false); pfCache.set(key, P); }
-  let data = await P; if (!data) { pfCache.delete(key); pfLogOnce(key + ':files', 'tracé pfaedle : fichiers introuvables pour ' + key); return null; }
+  let data = await P; if (!data) { /* v319 : absence gardée pour la visite, pas de nouvel essai à chaque étape */ pfLogOnce(key + ':files', 'tracé pfaedle : fichiers introuvables pour ' + key); return null; }
   const seqKey = 'seq:' + tr[4].map((x) => B.s[x[0]][0]).join(',');
   const lookup = () => data.trips.get(tr[0]) || data.trips.get(seqKey);
   // Un tronçon (ou, ancien format, un tracé entier) lu dans le pack régional téléchargé une fois
