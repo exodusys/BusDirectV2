@@ -133,14 +133,15 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
  async function get(u,o,k,isB){ let c=null; try{ c=self.caches&&await caches.open(CN) }catch{}
    const old=c&&await c.match(k).catch(()=>null), at=old&&+old.headers.get('X-BD-At')||0, ttl=phoneCacheTtl(); /* démarrage groupé compris : relu selon la « durée téléchargée par téléphone » (Sources) */
    // Tous les éléments persistants, y compris les fichiers immuables .bin, suivent la même durée réglée dans Sources.
-   const fresh=!!(old&&at&&Date.now()-at<ttl);
+   const fresh=!!(old&&at&&Date.now()-at<ttl&&(!isB||old.headers.get('X-BD-Whole'))); /* .bin sans marque = ancienne section Range gardée par erreur : ignorée */
    if(fresh) return old;
-   try{ const r=await F(u,o); if(r.ok&&c){ const b=await r.clone().blob(); if(/meta\.json/.test(u)) b.text().then(t=>{ const d=+JSON.parse(t).rtb; if(d>0) localStorage.setItem('bd_ttl',String(d*864e5)) }).catch(()=>{}); c.put(k,new Response(b,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); if(isB) prune(c) } else if(r.status===404&&c&&!isB){ /* l'absence est conservée pendant la durée configurée */ c.put(k,new Response('',{status:404,headers:{'X-BD-At':String(Date.now())}})).catch(()=>{}) } if(!r.ok&&old) return old; return r }
+   try{ const r=await F(u,o); if(r.ok&&c){ const b=await r.clone().blob(); if(/meta\.json/.test(u)) b.text().then(t=>{ const d=+JSON.parse(t).rtb; if(d>0) localStorage.setItem('bd_ttl',String(d*864e5)) }).catch(()=>{}); c.put(k,new Response(b,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','X-BD-At':String(Date.now()),...(isB?{'X-BD-Whole':'1'}:{})}})).catch(()=>{}); if(isB) prune(c) } else if(r.status===404&&c&&!isB){ /* l'absence est conservée pendant la durée configurée */ c.put(k,new Response('',{status:404,headers:{'X-BD-At':String(Date.now())}})).catch(()=>{}) } if(!r.ok&&old) return old; return r }
    catch(e){ if(old) return old; throw e } }
  let prT=0; async function prune(c){ if(Date.now()-prT<60e3) return; prT=Date.now(); try{ const ks=(await c.keys()).filter(q=>RB.test(q.url)); if(ks.length<=40) return; /* au plus 40 fichiers adresses (les plus anciens supprimés) */
    const L=await Promise.all(ks.map(async q=>[q,+((await c.match(q))?.headers.get('X-BD-At')||0)])); L.sort((a,b)=>a[1]-b[1]); for(const [q] of L.slice(0,L.length-40)) await c.delete(q) }catch{} }
  window.fetch=function(u,o){ try{ const url=typeof u==='string'?u:(u&&u.url)||''; const m=(o&&o.method)||(u&&u.method)||'GET';
-   if(m==='GET'&&!(o&&o.cache==='reload')){ const isB=RB.test(url); if(isB||RJ.test(url)){ const k=norm(url);
+   const hd=o&&o.headers, hasRange=!!(hd&&(typeof hd.get==='function'?hd.get('Range'):hd.Range||hd.range)); /* une section Range n'est pas le fichier entier : jamais le cache par URL (sinon la section « main » était servie pour « walk »/« sh ») */
+   if(m==='GET'&&!hasRange&&!(o&&o.cache==='reload')){ const isB=RB.test(url); if(isB||RJ.test(url)){ const k=norm(url);
      if(!INF.has(k)){ const p=get(u,o,k,isB); INF.set(k,p); p.finally(()=>setTimeout(()=>INF.delete(k),2000)) }
      return INF.get(k).then(r=>r.clone()) } } }catch{}
   /* fichier moteur introuvable (nouvelle version publiée, ancienne supprimée) : on oublie les listes gardées pour relire les nouvelles */
@@ -196,7 +197,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-20-00303'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-20-00307'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -601,9 +602,19 @@ function geoMan(cc){ if(geoMem.man[cc]) return Promise.resolve(geoMem.man[cc]); 
   return geoManP[cc]||(geoManP[cc]=r2json(`geo/${cc}/manifest.json`).catch(()=>null).then(m=>{ delete geoManP[cc]; if(m) geoMem.man[cc]=m; else geoManMiss[cc]=Date.now(); return m })) }
 const geoBinMem=new Map(), GEO_STATS=new Map(); // GEO_STATS : fichiers du moteur adresses & lieux chargés pendant cette visite (affichés dans Paramètres)
 let brotliP=null; const unbr=async u=>{ brotliP||=import('./brotli.js'); return (await brotliP).brotliDecode(u) };
+async function geoRange(cc,h,off){ /* un seul fichier par région, gardé dans le téléphone selon la durée Sources : pas de retéléchargement à chaque ouverture */
+  const ck='https://bd-range.local/geo/'+cc+'/o/'+h+'.bin?'+off[0]+'-'+off[1]; let c=null; try{ c=await r2Cache() }catch{}
+  if(c){ const hit=await c.match(ck).catch(()=>null), ttl=(window.bdPhoneTtl?window.bdPhoneTtl():2*864e5), at=hit&&+(hit.headers.get('X-BD-At')||0);
+    if(hit&&at&&Date.now()-at<ttl) return new Uint8Array(await hit.arrayBuffer());
+    if(hit) await c.delete(ck).catch(()=>{}); }
+  const r=await fetch(r2url(`geo/${cc}/o/${h}.bin`),{headers:{Range:`bytes=${off[0]}-${off[0]+off[1]-1}`}}); if(!r.ok&&r.status!==206) return null;
+  let u=new Uint8Array(await r.arrayBuffer()); if(r.status===200&&u.length>off[1]) u=u.slice(off[0],off[0]+off[1]);
+  if(c&&u.length===off[1]) c.put(ck,new Response(u,{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{});
+  return u }
 function geoBin(cc,h,off){ const k=cc+'/'+h+(off?'/'+off[0]:''); let p=geoBinMem.get(k); if(p) return p;
-  p=(async()=>{ const r=await fetch(r2url(`geo/${cc}/o/${h}.bin`),off?{headers:{Range:`bytes=${off[0]}-${off[0]+off[1]-1}`}}:undefined); if(!r.ok&&r.status!==206) return null; let u=new Uint8Array(await r.arrayBuffer());
-    if(off&&r.status===200&&u.length>off[1]) u=u.subarray(off[0],off[0]+off[1]);
+  p=(async()=>{ let u;
+    if(off){ u=await geoRange(cc,h,off); if(!u) return null }
+    else { const r=await fetch(r2url(`geo/${cc}/o/${h}.bin`)); if(!r.ok) return null; u=new Uint8Array(await r.arrayBuffer()) }
     try{ u=await unbr(u) }catch{ if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) }
     GEO_STATS.set(k,{cc,h,b:u.length,at:Date.now()}); return u })();
   geoBinMem.set(k,p); p.catch(()=>geoBinMem.delete(k)); setTimeout(()=>geoBinMem.delete(k),60e3); return p }
@@ -3684,16 +3695,18 @@ function walkDecode(u){ let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x
 function walkIndex(cc,rk){ const wk=cc+'/'+(rk||''); if(walkEngMem.has(wk)) return walkEngMem.get(wk);
   const p=(async()=>{ const m=await geoMan(cc); const e0=m?.engine, e=rk?e0?.reg?.[rk]:e0; if(!e?.off?.walki&&!e?.off?.walk) return null;
     if(!e.off.walki){ const w=await geoBin(cc,e.h); if(!w) return null; return {oldEls:walkDecode(w.subarray(e.off.walk[0],e.off.walk[0]+e.off.walk[1]))} } /* ancien format, jusqu'à la prochaine indexation du pays */
-    const u=await geoBin(cc,e.h,e.off.walki); if(!u) return null;
+    /* un seul fichier par région : toute la marche des parcours de la région */
+    const all=await geoRange(cc,e.h,[e.off.walki[0],e.off.walk[1]]); if(!all) return null;
+    const u=await unbr(all.subarray(0,e.off.walki[1])).catch(()=>null); if(!u) return null;
     let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 };
-    const n=get(), K=new Int32Array(n), O=new Int32Array(n+1); let pk=0,pos=e.off.walki[0]+e.off.walki[1];
+    const n=get(), K=new Int32Array(n), O=new Int32Array(n+1); let pk=0,pos=e.off.walki[1];
     for(let i=0;i<n;i++){ K[i]=pk+=get(); O[i]=pos; pos+=get() } O[n]=pos;
-    return {cc,h:e.h,K,O,n,cache:new Map()} })().catch(()=>null);
+    return {cc,h:e.h,K,O,n,all,cache:new Map()} })().catch(()=>null);
   walkEngMem.set(wk,p); if(walkEngMem.size>3) walkEngMem.delete(walkEngMem.keys().next().value); return p }
 async function walkTile(W,key){ let els=W.cache.get(key); if(els) return els;
   let lo=0,hi=W.n-1,mi=-1; while(lo<=hi){ const m=(lo+hi)>>1; if(W.K[m]<key) lo=m+1; else if(W.K[m]>key) hi=m-1; else { mi=m; break } }
   if(mi<0) return [];
-  const u=await geoBin(W.cc,W.h,[W.O[mi],W.O[mi+1]-W.O[mi]]); if(!u) return []; /* marche : une seule tuile par tronçon */
+  const u=await unbr(W.all.subarray(W.O[mi],W.O[mi+1])).catch(()=>null); if(!u) return [];
   els=walkDecode(u); W.cache.set(key,els); return els }
 async function walkTilesArea(b){
   try{ if(!walkCCs){ const ix=(await r2json('geo/index.json').catch(()=>null))||{countries:{}}; walkCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.walk).map(([c])=>c) }

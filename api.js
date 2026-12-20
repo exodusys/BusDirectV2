@@ -290,16 +290,18 @@ function shEngine(env, cc, rk) { const mk = 'eng:' + cc + '/' + (rk || ''); let 
       for (let i = 0; i < n; i++) { N[i] = get(); S[i + 1] = S[i] + N[i]; }
       const C = new Int32Array(S[n] * 2); for (let i = 0; i < C.length; i++) C[i] = gz();
       return { H, S, C, n, old: true }; }
-    const u = await rangeOf(env, `geo/${cc}/o/${e.h}.bin`, e.off.shi[0], e.off.shi[1]).then((x) => x && unbr(x, 'br')).catch(() => null); if (!u) return null;
+    /* un seul fichier par région : tous les tracés OSM des parcours de la région */
+    const all = await rangeOf(env, `geo/${cc}/o/${e.h}.bin`, e.off.shi[0], e.off.sh[1]).catch(() => null); if (!all) return null;
+    const u = await unbr(all.subarray(0, e.off.shi[1]), 'br').catch(() => null); if (!u) return null;
     let q = 0; const get = () => { let x = 0, sh = 0, b; do { b = u[q++]; x |= (b & 127) << sh; sh += 7; } while (b & 128); return x >>> 0; };
-    const n = get(), H = new Uint32Array(n), O = new Int32Array(n + 1); let ph = 0, pos = e.off.shi[0] + e.off.shi[1];
+    const n = get(), H = new Uint32Array(n), O = new Int32Array(n + 1); let ph = 0, pos = e.off.shi[1];
     for (let i = 0; i < n; i++) { H[i] = ph = (ph + get()) >>> 0; O[i] = pos; pos += get(); } O[n] = pos;
-    return { H, O, n, key: `geo/${cc}/o/${e.h}.bin`, cache: new Map() }; })().catch(() => null);
+    return { H, O, n, all, cache: new Map() }; })().catch(() => null);
   mem.geoSh.set(mk, p); return p; }
 async function shLookup(env, P, h, a) { let lo = 0, hi = P.n - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (P.H[m] < h) lo = m + 1; else if (P.H[m] > h) hi = m - 1; else {
     if (P.old) { const out = []; let la = Math.round(a[1] * 1e5), ln = Math.round(a[0] * 1e5); for (let k = P.S[m]; k < P.S[m + 1]; k++) { la += P.C[2 * k]; ln += P.C[2 * k + 1]; out.push([ln / 1e5, la / 1e5]); } return out; }
     let out = P.cache.get(h); if (out) return out;
-    const u = await rangeOf(env, P.key, P.O[m], P.O[m + 1] - P.O[m]).then((x) => x && unbr(x, 'br')).catch(() => null); if (!u) return null; /* un seul tronçon OSM téléchargé */
+    const u = await unbr(P.all.subarray(P.O[m], P.O[m + 1]), 'br').catch(() => null); if (!u) return null;
     let q = 0; const get = () => { let x = 0, sh = 0, b; do { b = u[q++]; x |= (b & 127) << sh; sh += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
     const cnt = get(); out = []; let la = Math.round(a[1] * 1e5), ln = Math.round(a[0] * 1e5);
     for (let k = 0; k < cnt; k++) { la += gz(); ln += gz(); out.push([ln / 1e5, la / 1e5]); }
@@ -355,11 +357,18 @@ return { trips, index, base, cache: new Map() };
   let data = await P; if (!data) { pfCache.delete(key); pfLogOnce(key + ':files', 'tracé pfaedle : fichiers introuvables pour ' + key); return null; }
   let sid = data.trips.get(tr[0]) || data.trips.get('seq:' + tr[4].map((x) => B.s[x[0]][0]).join(',')), e = sid && data.index[sid]; if (!e) { pfLogOnce(key + ':' + tr[0], 'tracé pfaedle : course ' + tr[0] + ' absente de l index pfaedle (' + key + ')'); return null; }
   let c = data.cache.get(sid);
-  for (let attempt = 0; !c && attempt < 2; attempt++) { try { // Range : uniquement le tracé du parcours sélectionné
-      const r = await fetch(data.base + 'shapes.txt.br', { cache: 'no-store', headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } }); /* un seul tracé par tronçon */
-      if (!r.ok && r.status !== 206) throw new Error('range ' + r.status);
-      let u = new Uint8Array(await r.arrayBuffer());
-      if (r.status === 200 && u.length > e[1]) u = u.subarray(e[0], e[0] + e[1]);
+  for (let attempt = 0; !c && attempt < 2; attempt++) { try {
+      let u;
+      if (e[2]) { /* un seul fichier par région : tous les tracés des parcours de la région, téléchargés une fois */
+        if (!data.packs) data.packs = new Map();
+        let pk = data.packs.get(e[2]);
+        if (!pk) { pk = (async () => { const r = await fetch(data.base + 'reg/' + e[2] + '.br'); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; })(); data.packs.set(e[2], pk); }
+        const all = await pk; if (!all) throw new Error('pack région absent');
+        u = all.subarray(e[3], e[3] + e[1]);
+      } else { const r = await fetch(data.base + 'shapes.txt.br', { cache: 'no-store', headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } });
+        if (!r.ok && r.status !== 206) throw new Error('range ' + r.status);
+        u = new Uint8Array(await r.arrayBuffer());
+        if (r.status === 200 && u.length > e[1]) u = u.subarray(e[0], e[0] + e[1]); }
       const txt = new TextDecoder().decode(await unbr(u, 'br'));
       const lines = txt.trim().split('\n');
       if (lines[0].split(',')[0] !== String(sid)) throw new Error('index périmé'); // fichier réécrit entre index et Range (indexation en cours)
