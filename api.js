@@ -343,12 +343,16 @@ const pfLogOnce = (k, t) => { if (pfLogged.has(k)) return; pfLogged.add(k); if (
 async function brText(r) { const u = new Uint8Array(await r.arrayBuffer());
   if (u[0] === 0x7b || u[0] === 0x74 && u[1] === 0x72) return new TextDecoder().decode(u); // déjà décompressé par le navigateur (JSON ou trips.txt)
   try { return new TextDecoder().decode(await unbr(u, 'br')); } catch { return new TextDecoder().decode(u); } } // R2 public ne renvoie pas toujours Content-Encoding: br, décompression côté téléphone
+async function pfFetch(url, opt) { /* v315 : section du fichier régional unique si présente, sinon réseau */
+  try { const m = /\/(geo\/[^?#]+)$/.exec(url); const sec = m && typeof window !== 'undefined' && window.bdRegionSections && window.bdRegionSections.get(decodeURIComponent(m[1]));
+    if (sec) return new Response(sec.slice(), { status: 200 }); } catch {}
+  return fetch(url, opt); }
 async function pfaedleShape(env, I, tr, B, i0, i1) {
   let cc = String(I.country || '').toUpperCase(); if (!cc) { const f = (await config(env)).find((x) => x.id === I.id); cc = String(f?.country || '').toUpperCase(); } if (!cc || typeof fetch === 'undefined') { pfLogOnce('nocc:' + I.id, 'tracé pfaedle : pays introuvable pour ' + I.id); return null; }
   const key = cc + '/' + I.id;
   const load = async (reload) => { try {
       const base = 'https://pub-a30426a765f644d5abe4071160287a10.r2.dev/geo/' + cc + '/pfaedle/' + encodeURIComponent(I.id) + '/';
-      const ri = await fetch(base + 'shapes-index.json.br', reload ? { cache: 'reload' } : undefined);
+      const ri = await pfFetch(base + 'shapes-index.json.br', reload ? { cache: 'reload' } : undefined);
       if (!ri.ok) return null;
       const J = JSON.parse(await brText(ri)), trips = new Map();
       for (const [k, v] of Object.entries(J.q || {})) trips.set('seq:' + k, v);
@@ -366,7 +370,7 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
     const rk = Array.isArray(lookup()) ? e[1] : e[2], off = Array.isArray(lookup()) ? e[2] : e[3], len = Array.isArray(lookup()) ? e[0] : e[1];
     if (rk && data.fmt >= 2) { /* pack en un seul Brotli 11 : téléchargé et décompressé une fois, tronçons lus par offset brut */
       let pk = data.packs.get(rk);
-      if (!pk || attempt) { pk = (async () => { const r = await fetch(data.base + 'reg/' + rk + '.br', attempt ? { cache: 'reload' } : undefined); return r.ok ? await unbr(new Uint8Array(await r.arrayBuffer()), 'br') : null; })(); data.packs.set(rk, pk); }
+      if (!pk || attempt) { pk = (async () => { const r = await pfFetch(data.base + 'reg/' + rk + '.br', attempt ? { cache: 'reload' } : undefined); return r.ok ? await unbr(new Uint8Array(await r.arrayBuffer()), 'br') : null; })(); data.packs.set(rk, pk); }
       const all = await pk; if (!all) throw new Error('pack région absent');
       const lines = new TextDecoder().decode(all.subarray(off, off + len)).trim().split('\n');
       if (lines[0] !== String(sid)) throw new Error('index périmé'); // réindexation entre index et pack
@@ -374,7 +378,7 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
       data.cache.set(sid, c); return c;
     } else if (rk) { /* ancien format : un membre Brotli par tracé/tronçon dans le pack régional */
       let pk = data.packs.get(rk);
-      if (!pk || attempt) { pk = (async () => { const r = await fetch(data.base + 'reg/' + rk + '.br', attempt ? { cache: 'reload' } : undefined); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; })(); data.packs.set(rk, pk); }
+      if (!pk || attempt) { pk = (async () => { const r = await pfFetch(data.base + 'reg/' + rk + '.br', attempt ? { cache: 'reload' } : undefined); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; })(); data.packs.set(rk, pk); }
       const all = await pk; if (!all) throw new Error('pack région absent');
       u = all.subarray(off, off + len);
     } else { const r = await fetch(data.base + 'shapes.txt.br', { cache: 'no-store', headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } });

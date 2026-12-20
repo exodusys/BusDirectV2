@@ -94,9 +94,24 @@ export async function publishPub(env) {
     searchArr.push({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at, bbox });
   }
   const feeds = JSON.stringify(feedsArr), search = JSON.stringify(searchArr);
-  const headKeys = [...cfg.filter((f) => f.kind === 'static').flatMap((f) => [`idx/${f.id}/meta.json`, `idx/${f.id}/search.json`]), 'geo/index.json'];
+  // Recherche d'arrêts : fichiers individuels en gzip, lus par le téléphone seulement à la première
+  // recherche. Ils ne sont plus dans le démarrage groupé (v313 : l'Allemagne seule pesait 14,6 Mo
+  // décompressés, démarrage groupé mesuré à 23,5 Mo / 7,3 Mo gzip le 2026-12-20).
+  await Promise.all(cfg.filter((f) => f.kind === 'static' && st[f.id]?.search).map(async (f) => {
+    const k = `idx/${f.id}/search.json`;
+    try {
+      const h = await env.BUCKET.head(k).catch(() => null);
+      if (!h || h.httpMetadata?.contentEncoding === 'gzip') return;
+      const o = await env.BUCKET.get(k).catch(() => null);
+      const j = o ? await gunzipJson(o).catch(() => null) : null;
+      if (!j) return;
+      const gz = await new Response(new Blob([JSON.stringify(j)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+      await env.BUCKET.put(k, gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } });
+    } catch (e) { console.warn('search gzip ' + f.id + ' : ' + e.message); }
+  }));
+  const headKeys = [...cfg.filter((f) => f.kind === 'static').map((f) => `idx/${f.id}/meta.json`), 'geo/index.json'];
   const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
-  const sig = [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
+  const sig = 'v314|' + [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
   if ((await env.CFG.get('pub_sig')) === sig) return false;
   // Ancien fichier groupé : ses entrées géographiques sont reprises si leur relecture échoue
   // (décompression Brotli impossible dans certains navigateurs), pour ne jamais publier un groupé incomplet.
@@ -105,24 +120,64 @@ export async function publishPub(env) {
   const files = { 'pub/feeds.json': feedsArr, 'pub/search.json': searchArr };
   const readJson = async (k) => { const o = await env.BUCKET.get(k).catch(() => null); return o ? gunzipJson(o).catch(() => null) : null; };
   await Promise.all(cfg.filter((f) => f.kind === 'static').map(async (f) => {
-    const [meta, srch] = await Promise.all([readJson(`idx/${f.id}/meta.json`), readJson(`idx/${f.id}/search.json`)]);
+    const meta = await readJson(`idx/${f.id}/meta.json`);
     if (meta) files[`idx/${f.id}/meta.json`] = meta; else if (prevFiles[`idx/${f.id}/meta.json`]) files[`idx/${f.id}/meta.json`] = prevFiles[`idx/${f.id}/meta.json`];
-    if (srch) files[`idx/${f.id}/search.json`] = srch; else if (prevFiles[`idx/${f.id}/search.json`]) files[`idx/${f.id}/search.json`] = prevFiles[`idx/${f.id}/search.json`];
   }));
   const geoIndex = await readJson('geo/index.json') || prevFiles['geo/index.json'] || null;
   if (geoIndex) {
     files['geo/index.json'] = geoIndex;
-    await Promise.all(Object.keys(geoIndex.countries || {}).map(async (cc) => {
-      const k = cc === 'EU' ? 'geo/EU/colors.json' : `geo/${cc}/manifest.json`;
+    await Promise.all(Object.keys(geoIndex.countries || {}).filter((cc) => cc !== 'EU').map(async (cc) => {
+      const k = `geo/${cc}/manifest.json`;
       const v = await readJson(k) || prevFiles[k];
       if (v) files[k] = v;
-    }));
+    })); // geo/EU/colors.json (2,4 Mo) lu directement sur R2, plus dans le démarrage groupé
   }
   const bundle = JSON.stringify({ v: 1, at: Date.now(), files });
   const gz = await new Response(new Blob([bundle]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
   const o = { httpMetadata: { contentType: 'application/json', cacheControl: 'public, max-age=30' } };
   await env.BUCKET.put('pub/feeds.json', feeds, o); await env.BUCKET.put('pub/search.json', search, o);
   await env.BUCKET.put('pub/start.json', gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } });
+  /* v314 : un fichier groupé par pays, lu en une demande par le téléphone pour les seuls pays
+     de ses parcours enregistrés (meta des sources du pays, manifeste, listes filtrées).
+     Pas de fichier de recherche d'arrêts dedans. */
+  const ccs = [...new Set(cfg.map((f) => String(f.country || '').toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))];
+  for (const cc of ccs) {
+    const ids = new Set(cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id));
+    const cf = { 'pub/feeds.json': feedsArr.filter((f) => ids.has(f.id)), 'pub/search.json': searchArr.filter((x) => ids.has(x.id)) };
+    for (const id of ids) if (files[`idx/${id}/meta.json`]) cf[`idx/${id}/meta.json`] = files[`idx/${id}/meta.json`];
+    if (files['geo/index.json']) cf['geo/index.json'] = { countries: { [cc]: (files['geo/index.json'].countries || {})[cc] } };
+    if (files[`geo/${cc}/manifest.json`]) cf[`geo/${cc}/manifest.json`] = files[`geo/${cc}/manifest.json`];
+    const cg = await new Response(new Blob([JSON.stringify({ v: 1, cc, at: Date.now(), files: cf })]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+    await env.BUCKET.put(`pub/country/${cc}.json`, cg, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } });
+  }
+  /* v315 : un seul fichier régional par région, sections avec index d'offsets en tête.
+     Contient le groupé pays, le moteur adresses régional (adresses, tracés OSM, marche),
+     l'index pfaedle et le pack pfaedle de la région. Le téléphone le lit en une demande. */
+  for (const cc of ccs) {
+    const man = files[`geo/${cc}/manifest.json`]; const regs = man?.engine?.reg || {};
+    const countryObj = await env.BUCKET.get(`pub/country/${cc}.json`).catch(() => null);
+    const countryBytes = countryObj ? new Uint8Array(await countryObj.arrayBuffer()) : null;
+    for (const [rk, r] of Object.entries(regs)) {
+      const sections = {};
+      const add = async (key, obj) => { if (!obj) return; const b = new Uint8Array(await obj.arrayBuffer()); if (b.length) sections[key] = b; };
+      if (countryBytes) sections[`pub/country/${cc}.json`] = countryBytes;
+      if (r.h) await add(`geo/${cc}/o/${r.h}.bin`, await env.BUCKET.get(`geo/${cc}/o/${r.h}.bin`).catch(() => null));
+      for (const id of cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id)) {
+        await add(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`, await env.BUCKET.get(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`).catch(() => null));
+        await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, await env.BUCKET.get(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`).catch(() => null));
+      }
+      if (Object.keys(sections).length < 2) continue;
+      const head0 = { v: 1, cc, rk, at: Date.now(), sections: {} };
+      let off = 0; const parts = [];
+      for (const [k, b] of Object.entries(sections)) { head0.sections[k] = [off, b.length]; parts.push(b); off += b.length; }
+      const head = new TextEncoder().encode(JSON.stringify(head0));
+      const out = new Uint8Array(4 + head.length + off);
+      new DataView(out.buffer).setUint32(0, head.length);
+      out.set(head, 4); let pos = 4 + head.length;
+      for (const b of parts) { out.set(b, pos); pos += b.length; }
+      await env.BUCKET.put(`pub/region/${cc}_${rk}.bin`, out, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=30' } });
+    }
+  }
   await env.CFG.put('pub_sig', sig);
   return true;
 }
