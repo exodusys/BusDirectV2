@@ -128,7 +128,7 @@
     const p = JSON.parse((await CFG.get('pending')) || '[]');
     await CFG.put('pending', JSON.stringify([...new Set([...ids, ...p])]));
   }
-  const getSettings = async () => ({ updateHours: 24, rtDays: 7, rtBlock: 1, rtSpread: 1, ...JSON.parse((await CFG.get('settings')) || '{}') });
+  const getSettings = async () => ({ updateHours: 24, rtDays: 7, rtBlock: 1, rtSpread: 1, showMapBtn: true, ...JSON.parse((await CFG.get('settings')) || '{}') });
   async function sweepGtfs() {
     const installed = new Set((await getConfig()).map((f) => f.id)), doomed = [];
     let cursor; do { const l = await B.list({ prefix: 'gtfs/', cursor, limit: 1000 });
@@ -416,6 +416,8 @@
         if (b.rtDays != null) { const x = +b.rtDays; if (!(x === 0 || (x >= 1 && x <= 400))) return err('nombre de jours invalide'); cur.rtDays = Math.round(x); }
         let rtSet = 0;
         if (b.rtMode != null) { if (!['worker','github'].includes(b.rtMode)) return err('mode temps réel invalide'); cur.rtMode = b.rtMode; const cfg = await getConfig(); for (const f of cfg) if (f.kind === 'rt') { f.rtMode = b.rtMode; rtSet++; } await CFG.put('feeds', JSON.stringify(cfg)); }
+        let mapChanged = false;
+        if (b.showMapBtn != null) { mapChanged = (cur.showMapBtn !== false) !== !!b.showMapBtn; cur.showMapBtn = !!b.showMapBtn; }
         if (b.rtGapAll != null) { const g = Math.round(+b.rtGapAll); if (!(g >= 10 && g <= 86400)) return err('rafraîchissement entre 10 s et 24 h'); cur.rtGapAll = g;
           const cfg = await getConfig(); for (const f of cfg) if (f.kind === 'rt') { f.rtGap = g; rtSet++; } await CFG.put('feeds', JSON.stringify(cfg)); }
         await CFG.put('settings', JSON.stringify(cur));
@@ -424,7 +426,7 @@
           const ids = (await getConfig()).filter((f) => f.kind === 'static').map((f) => f.id);
           if (ids.length) { await queue(ids); requeued = ids.length; kickIndex(); }
         }
-        if (rtSet) await publish();
+        if (rtSet || mapChanged) await publish(); /* v336 : bouton Carte global, republié pour tous les utilisateurs */
         let rtKick = null; // bascule vers GitHub : lancer la boucle tout de suite, sans attendre le passage horaire
         if (b.rtMode === 'github' && prevRtMode !== 'github') { try { await dispatch('busdirect-rt'); rtKick = 'lancé'; } catch (e) { rtKick = e.message; } }
         return json({ ok: true, requeued, rtSet, rtKick, ...cur });

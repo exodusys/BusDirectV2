@@ -124,7 +124,8 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
-  const sig = 'v332|' + [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
+  const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
+  const sig = 'v336|' + [feeds, search, 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
   if ((await env.CFG.get('pub_sig')) === sig) {
     /* v320 : signature à jour ne suffit pas. Le 2026-12-20, la publication de 21 h 28 (code v315)
        avait relu l'ancien manifeste sans régions, enregistré la signature, et aucun
@@ -149,7 +150,8 @@ export async function publishPub(env) {
   // (décompression Brotli impossible dans certains navigateurs), pour ne jamais publier un groupé incomplet.
   let prevFiles = {};
   try { const po = await env.BUCKET.get('pub/start.json'); if (po) prevFiles = (await gunzipJson(po)).files || {}; } catch {}
-  const files = { 'pub/feeds.json': feedsArr, 'pub/search.json': searchArr };
+  const gset = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
+  const files = { 'pub/feeds.json': feedsArr, 'pub/search.json': searchArr, 'pub/settings.json': { showMapBtn: gset.showMapBtn !== false } }; /* v336 : réglage global bouton Carte, lu par chaque utilisateur dans le groupé */
   const readJson = async (k) => { const o = await env.BUCKET.get(k).catch(() => null); return o ? gunzipJson(o).catch(() => null) : null; };
   await Promise.all(cfg.filter((f) => f.kind === 'static').map(async (f) => {
     const meta = await readJson(`idx/${f.id}/meta.json`);
@@ -182,6 +184,7 @@ export async function publishPub(env) {
     for (const id of ids) if (files[`idx/${id}/meta.json`]) cf[`idx/${id}/meta.json`] = files[`idx/${id}/meta.json`];
     if (files['geo/index.json']) cf['geo/index.json'] = { countries: { [cc]: (files['geo/index.json'].countries || {})[cc] } };
     if (files[`geo/${cc}/manifest.json`]) cf[`geo/${cc}/manifest.json`] = files[`geo/${cc}/manifest.json`];
+    cf['pub/settings.json'] = files['pub/settings.json'];
     const cg = await new Response(new Blob([JSON.stringify({ v: 1, cc, at: Date.now(), files: cf })]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
     await env.BUCKET.put(`pub/country/${cc}.json`, cg, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } });
   }
