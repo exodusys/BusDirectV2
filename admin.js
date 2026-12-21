@@ -167,7 +167,8 @@
   const WF = { 'busdirect-index': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'gtfs' }],
                'busdirect-geo': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'adresses' }],
                'busdirect-usage': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'consommation' }],
-               'busdirect-rt': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'temps-reel' }] };
+               'busdirect-rt': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'temps-reel' }],
+               'busdirect-publication': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'publication' }] };
   let ghBranch = null;
   async function dispatch(type) {
     const [files, inputs] = WF[type] || [];
@@ -426,10 +427,12 @@
           const ids = (await getConfig()).filter((f) => f.kind === 'static').map((f) => f.id);
           if (ids.length) { await queue(ids); requeued = ids.length; kickIndex(); }
         }
-        if (rtSet || mapChanged) await publish(); /* v336 : bouton Carte global, republié pour tous les utilisateurs */
+        if (rtSet) await publish();
+        let mapKick = null;
+        if (mapChanged) { try { await dispatch('busdirect-publication'); mapKick = 'lancé'; } catch (e) { mapKick = e.message; } } /* v343 : la case Carte lance le workflow publication (Chris) */
         let rtKick = null; // bascule vers GitHub : lancer la boucle tout de suite, sans attendre le passage horaire
         if (b.rtMode === 'github' && prevRtMode !== 'github') { try { await dispatch('busdirect-rt'); rtKick = 'lancé'; } catch (e) { rtKick = e.message; } }
-        return json({ ok: true, requeued, rtSet, rtKick, ...cur });
+        return json({ ok: true, requeued, rtSet, rtKick, mapKick, ...cur });
       }
     }
     if (p.startsWith('/upload/') && method === 'PUT') {
