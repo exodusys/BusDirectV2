@@ -220,6 +220,7 @@ export async function runBatch(env, opt = {}) {
   await env.CFG.put('lock', '0');
   await env.CFG.put('pending', JSON.stringify(left));
   const prev = JSON.parse((await env.CFG.get('lastRun')) || 'null');
+  if (res.length) await env.CFG.put('pub_pending', '1'); /* v335 : publication seulement après une indexation due (fréquence Sources), pas à chaque passage horaire (Chris) */
   await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res, remaining: Math.max(0, todo.length - done.length), batch: BATCH, by: opt.by || 'github', prev: prev?.at || null }));
   return res;
 }
