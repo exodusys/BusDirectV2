@@ -124,7 +124,7 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
-  const sig = 'v331|' + [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
+  const sig = 'v332|' + [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
   if ((await env.CFG.get('pub_sig')) === sig) {
     /* v320 : signature à jour ne suffit pas. Le 2026-12-20, la publication de 21 h 28 (code v315)
        avait relu l'ancien manifeste sans régions, enregistré la signature, et aucun
@@ -139,7 +139,7 @@ export async function publishPub(env) {
         const man = mo ? await gunzipJson(mo).catch(() => null) : null;
         for (const rk of Object.keys(man?.engine?.reg || {}))
           if (!(await env.BUCKET.head(`pub/region/${cc}_${rk}.bin`).catch(() => null))) missing++;
-        if (Object.keys(man?.engine?.reg || {}).length && !(await env.BUCKET.head(`pub/country/${cc}.bin`).catch(() => null))) missing++; /* v331 */
+        if (Object.keys(man?.engine?.reg || {}).length && !(await env.BUCKET.head(`pub/country/${cc}.bin`).catch(() => null))) missing++; /* v332 : couleurs Europe hors fichier pays/région (demande de Chris) */
       }
     } catch {}
     if (!missing) return false;
@@ -207,11 +207,10 @@ export async function publishPub(env) {
     })());
     return secCache.get(key);
   };
-  /* v331 : tous les téléchargements d'un pays réunis en un fichier, selon les parcours
+  /* v332 : couleurs Europe hors fichier (téléchargées séparément, v330). v331 : tous les téléchargements d'un pays réunis en un fichier, selon les parcours
      enregistrés. La publication ne connaît pas les extrémités (elles sont dans le téléphone),
      donc deux formes du même contenu, sections identiques :
-     - pub/region/<pays>_<région>.bin : groupé pays (meta, manifeste, listes), couleurs
-       Europe en gzip (~0,24 Mo mesurés), moteur adresses de la région (tracés OSM et
+     - pub/region/<pays>_<région>.bin : groupé pays (meta, manifeste, listes), moteur adresses de la région (tracés OSM et
        marche dedans), index et pack pfaedle de la région. Une demande si les extrémités
        des parcours sauvegardés sont dans une seule région du pays (cas de Chris, Genève).
      - pub/country/<pays>.bin : mêmes sections communes une seule fois + toutes les
@@ -220,12 +219,6 @@ export async function publishPub(env) {
        17 275 489 octets mesurés le 2026-12-21), gardé ensuite selon la durée Sources.
      Moteur horaires et temps réel hors fichier : le moteur dépend de la période et le
      temps réel change selon le réglage Sources, les inclure casserait leur fraîcheur. */
-  let colorsBytes = await readSection('geo/EU/colors.json');
-  if (colorsBytes && (colorsBytes[0] === 0x5b || colorsBytes[0] === 0x7b)) { /* JSON en clair (2,55 Mo) : section compressée, relue par r2json (Brotli ou gzip) */
-    try { const zlib = await import('node:zlib');
-      colorsBytes = new Uint8Array(zlib.brotliCompressSync(colorsBytes, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }));
-    } catch { colorsBytes = new Uint8Array(await new Response(new Blob([colorsBytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()); }
-  }
   const writeBin = async (key, cc, rk, sections) => {
     const head0 = { v: 2, cc, rk: rk || null, at: Date.now(), sections: {} };
     let off = 0; const parts = [];
@@ -246,7 +239,6 @@ export async function publishPub(env) {
     const ids = cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id);
     const common = {};
     if (countryBytes) common[`pub/country/${cc}.json`] = countryBytes;
-    if (colorsBytes) common['geo/EU/colors.json'] = colorsBytes;
     for (const id of ids) { const b = await readSection(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`); if (b) common[`geo/${cc}/pfaedle/${id}/shapes-index.json.br`] = b; }
     const countrySections = { ...common };
     for (const [rk, r] of Object.entries(regs)) {
