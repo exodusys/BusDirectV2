@@ -56,16 +56,16 @@
     if(errs.length){ T.push(''); T.push('Erreurs :'); errs.slice(-8).forEach(e=>T.push('  '+e)) }
     T.push(''); T.push('15 dernières étapes :'); L.slice(-15).forEach(e=>T.push('  '+e));
     const w=document.createElement('div'); w.style.cssText='position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.94);color:#e5e7eb;font:12px ui-monospace,Menlo,monospace;padding:56px 12px 24px;overflow:auto;white-space:pre-wrap;-webkit-user-select:text;user-select:text'; w.textContent=T.join('\n');
-    const b=document.createElement('button'); b.textContent='Fermer'; b.style.cssText='position:fixed;top:10px;right:10px;z-index:100001;padding:8px 14px;border-radius:10px;border:0;background:#dc2626;color:#fff;font:600 14px -apple-system';
-    const c=document.createElement('button'); c.textContent='Copier'; c.style.cssText='position:fixed;top:10px;right:100px;z-index:100001;padding:8px 14px;border-radius:10px;border:0;background:#374151;color:#fff;font:600 14px -apple-system';
+    const b=document.createElement('button'); b.textContent='Fermer'; b.style.cssText='position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);right:10px;z-index:100001;padding:8px 14px;border-radius:10px;border:0;background:#dc2626;color:#fff;font:600 14px -apple-system';
+    const c=document.createElement('button'); c.textContent='Copier'; c.style.cssText='position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);right:100px;z-index:100001;padding:8px 14px;border-radius:10px;border:0;background:#374151;color:#fff;font:600 14px -apple-system';
     b.onclick=()=>{w.remove();b.remove();c.remove()}; c.onclick=()=>{ try{ navigator.clipboard.writeText(w.textContent); c.textContent='Copié ✓' }catch{} };
     document.body.append(w,b,c) };
   window.bdShowLog=(which)=>{ const L=which==='prev'?PREV_LOG:LOG, w=document.createElement('div');
     w.style.cssText='position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.92);color:#e5e7eb;font:11px ui-monospace,Menlo,monospace;padding:50px 10px 20px;overflow:auto;white-space:pre-wrap;-webkit-user-select:text;user-select:text';
     w.textContent=(which==='prev'?'Journal de la visite précédente (avant le plantage)\n\n':'Journal de cette visite\n\n')+(L.join('\n')||'(vide)');
-    const b=document.createElement('button'); b.textContent='Fermer'; b.style.cssText='position:fixed;top:10px;right:10px;padding:8px 14px;border-radius:10px;border:0;background:#dc2626;color:#fff;font:600 14px -apple-system';
+    const b=document.createElement('button'); b.textContent='Fermer'; b.style.cssText='position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);right:10px;z-index:100001;padding:8px 14px;border-radius:10px;border:0;background:#dc2626;color:#fff;font:600 14px -apple-system';
     b.onclick=()=>{w.remove();b.remove();c.remove()};
-    const c=document.createElement('button'); c.textContent='Copier'; c.style.cssText='position:fixed;top:10px;right:100px;padding:8px 14px;border-radius:10px;border:0;background:#374151;color:#fff;font:600 14px -apple-system';
+    const c=document.createElement('button'); c.textContent='Copier'; c.style.cssText='position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);right:100px;z-index:100001;padding:8px 14px;border-radius:10px;border:0;background:#374151;color:#fff;font:600 14px -apple-system';
     c.onclick=()=>{ try{ navigator.clipboard.writeText(w.textContent); c.textContent='Copié ✓' }catch{} };
     document.body.append(w,b,c) };
   addEventListener('pagehide',()=>{ try{ const c=JSON.parse(localStorage.getItem(K)||'null'); if(c){ c.open=0; localStorage.setItem(K,JSON.stringify(c)) } }catch{} });
@@ -205,7 +205,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-21-00345'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-21-00346'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
