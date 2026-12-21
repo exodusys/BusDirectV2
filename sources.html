@@ -1126,7 +1126,13 @@ function useRender(j){
   }catch(e){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(e.message)+'</span>'; log('Consommation : '+e.message) } }
 document.addEventListener('click',async e=>{ if(e.target.id!=='wkLogBtn')return; const el=$('wkLog'); el.textContent='Lecture du journal…';
   try{ const r=await fetch('https://busdirectv2.zdhmch4gnb-2ab.workers.dev/log',{cache:'no-store'}); const list=await r.json();
-    el.innerHTML=list.length?list.map(x=>'<div>'+fmtD(x.at)+' · <b>'+esc(x.method)+' '+esc(x.path)+'</b>'+(x.country?' · '+esc(x.country)+(x.city?' '+esc(x.city):''):'')+'<br><span style="opacity:.7">'+esc(x.ua)+'</span></div>').join(''):'Journal vide pour le moment.';
+    const txt='Journal du Worker\n\n'+(list.length?list.map(x=>fmtD(x.at)+' · '+x.method+' '+x.path+(x.country?' · '+x.country+(x.city?' '+x.city:''):'')+'\n'+x.ua).join('\n'):'Journal vide pour le moment.');
+    el.textContent='';
+    const w=document.createElement('div'); w.style.cssText='position:fixed;inset:0;z-index:100000;background:#111;color:#eee;overflow:auto;padding:56px 14px 20px;white-space:pre-wrap;word-break:break-word;font:12px ui-monospace,monospace'; w.textContent=txt;
+    const b=document.createElement('button'); b.textContent='Fermer'; b.style.cssText='position:fixed;top:10px;right:10px;z-index:100001;padding:8px 14px;border-radius:10px;border:0;background:#dc2626;color:#fff;font:600 14px -apple-system';
+    const c=document.createElement('button'); c.textContent='Copier'; c.style.cssText='position:fixed;top:10px;right:100px;z-index:100001;padding:8px 14px;border-radius:10px;border:0;background:#374151;color:#fff;font:600 14px -apple-system';
+    b.onclick=()=>{w.remove();b.remove();c.remove()}; c.onclick=async()=>{try{await navigator.clipboard.writeText(txt);c.textContent='Copié ✓'}catch{c.textContent='Échec'}};
+    document.body.append(w,b,c); /* v345 : toutes les pages de journal ont Fermer et Copier (Chris) */
   }catch(err){ el.textContent='⚠️ '+err.message } });
 document.addEventListener('click',e=>{ const c=e.target.closest?.('[data-wkday]'); if(!c)return; const el=$('wkDay'); if(el) el.innerHTML='<b>'+c.dataset.wkday+'</b> : '+fmtN(+c.dataset.wkn)+' appels au Worker'; });
 async function loadUse(fresh){
