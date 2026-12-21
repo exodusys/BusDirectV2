@@ -176,19 +176,23 @@ async function osmColors(cc) {
 }
 // Couleurs des lignes de TOUTE l'Europe (bus, tram, métro, train…) : via l'API Overpass (aucune carte OSM téléchargée),
 // seules les relations « route » avec une couleur sont gardées → geo/EU/colors.json (un seul petit fichier, lu par tous les téléphones)
-async function europeColors(B, prog) {
-  const seen = new Map(), dec = (v) => v.replace(/%([0-9a-f]+)%/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))), all = Object.keys(GEOFABRIK); let k = 0;
-  for (const cc of all) { k++; prog(Math.round(k / all.length * 95), `couleurs Europe : ${cc} (${k}/${all.length})`);
+async function europeColors(B, prog, prevRows = 0) {
+  const seen = new Map(), dec = (v) => v.replace(/%([0-9a-f]+)%/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))), all = Object.keys(GEOFABRIK); let k = 0, failed = 0;
+  const queue=[...all]; const worker=async()=>{ while(queue.length){ const cc=queue.shift(); k++; prog(Math.round(k / all.length * 95), `couleurs Europe : ${cc} (${k}/${all.length})`);
     // Overpass API : seulement les étiquettes des lignes ayant une couleur (quelques Ko–Mo par pays), aucune carte téléchargée
-    const q = `[out:json][timeout:600];area["ISO3166-1"="${cc === 'UK' ? 'GB' : cc}"][admin_level=2]->.a;rel(area.a)[type=route][route~"^(bus|trolleybus|tram|subway|train|light_rail|monorail|ferry|funicular|aerialway)$"][~"^colou?r$"~"."];out tags;`;
-    for (let essai = 0; essai < 3; essai++) { try {
+    const q = `[out:json][timeout:120];area["ISO3166-1"="${cc === 'UK' ? 'GB' : cc}"][admin_level=2]->.a;rel(area.a)[type=route][route~"^(bus|trolleybus|tram|subway|train|light_rail|monorail|ferry|funicular|aerialway)$"][~"^colou?r$"~"."];out tags;`;
+    let okCc = false; for (let essai = 0; essai < 3; essai++) { try {
       const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'BusDirect-indexer' }, body: 'data=' + encodeURIComponent(q) });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       for (const el of (await r.json()).elements || []) { const t = el.tags || {}, col = t.colour || t.color; if (!t.ref || !col) continue;
         const row = [t.ref, t.network || '', t.operator || '', t.route, col, t['colour:text'] || t.text_colour || '', cc]; seen.set(row.slice(0, 4).join('|') + '|' + col + '|' + cc, row); }
-      break; } catch (e) { console.error(`couleurs Europe ${cc} (essai ${essai + 1}) : ${e.message}`); await new Promise((r) => setTimeout(r, 30000 * (essai + 1))); } }
-    await new Promise((r) => setTimeout(r, 5000)); } // politesse envers le serveur Overpass
-  const rows = [...seen.values()], z = await gzipA(JSON.stringify(rows));
+      okCc = true; break; } catch (e) { console.error(`couleurs Europe ${cc} (essai ${essai + 1}) : ${e.message}`); await new Promise((r) => setTimeout(r, 5000 * (essai + 1))); } }
+    if (!okCc) failed++; } }; await Promise.all([worker(),worker(),worker(),worker()]); /* v364 : 4 pays en parallèle, plus d'attente entre pays */
+  const rows = [...seen.values()];
+  // v363 : ne jamais publier vide (ou très incomplet) par-dessus les couleurs existantes.
+  // Run #493 (2026-12-21 23 h 04) : Overpass n'a rien rendu, colors.json 238 815 octets remplacé par [].
+  if (!rows.length || (prevRows > 0 && rows.length < prevRows / 2)) throw new Error(`couleurs Europe incomplètes : ${rows.length} lignes (${failed}/${all.length} pays en échec), ancien fichier conservé`);
+  const z = await gzipA(JSON.stringify(rows));
   await B.put('geo/EU/colors.json', z, { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
   console.log(`Europe : ${rows.length} couleurs de lignes (OpenStreetMap), ${(z.length / 1e6).toFixed(2)} Mo`);
   return { rows: rows.length, bytes: z.length };
@@ -399,7 +403,7 @@ export async function main(B) {
     st.cpct = 0; st.cstep = 'démarrage';
     await status(`${cc} : préparation (${st.done.length + 1}/${list.length})`, cc);
     TYPES = new Set((cfg.types && cfg.types[cc]) || GEO_DEFAULT);
-    if (cc === 'EU') { try { const n = await europeColors(B, (p, w) => PROG(p, w)); index.countries.EU = { at: new Date().toISOString(), colors: n.rows, sizes: { colors: n.bytes }, types: ['colors'] };
+    if (cc === 'EU') { try { const n = await europeColors(B, (p, w) => PROG(p, w), index.countries.EU?.colors || 0); index.countries.EU = { at: new Date().toISOString(), colors: n.rows, sizes: { colors: n.bytes }, types: ['colors'] };
         await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } }); st.done.push(cc); st.cpct = 100; }
       catch (e) { console.error('EU couleurs : ' + e.message); st.errors[cc] = 'couleurs Europe : ' + e.message; } continue; }
     // pfaedle seul coché (aucun type du moteur adresses & lieux) : on ne régénère que les tracés.
