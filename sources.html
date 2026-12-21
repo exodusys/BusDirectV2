@@ -70,6 +70,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <option value="ch">Suisse – opendata.swiss</option>
       <option value="fr">France – transport.data.gouv.fr</option>
       <option value="nap">Allemagne / Pays-Bas – flux nationaux</option>
+      <option value="transitous">Transitous (URLs d’origine par pays)</option>
       <option value="transitous-eu">Transitous Europe (communautaire, GTFS traités + GTFS-RT)</option>
       <option value="mdb">Mobility Database</option>
       <option value="transitland">Transitland</option>
@@ -975,7 +976,7 @@ function renderLic(){
 const saveSel=()=>SS('sel2',JSON.stringify([...sel]));
 const count=()=>{const ni=feeds.filter(isInst).length;$('count').textContent=sel.size+' sélectionnée(s) · '+feeds.length+' chargées';$('instCount').textContent=ni?'('+ni+' déjà installée(s)'+($('showInst').checked?')':', masquées)'):''};
 
-var SRC_CAT={officiel:'Liste officielle des pays',curated:'Sélection vérifiée',ch:'opendata.swiss',fr:'transport.data.gouv.fr',nap:'Flux nationaux','transitous-eu':'Transitous Europe (communautaire)',mdb:'Mobility Database',transitland:'Transitland',eu:'data.europa.eu',community:'Communautaire',gtfszone:'gtfs.zone'};
+var SRC_CAT={officiel:'Liste officielle des pays',curated:'Sélection vérifiée',ch:'opendata.swiss',fr:'transport.data.gouv.fr',nap:'Flux nationaux',transitous:'Transitous','transitous-eu':'Transitous Europe (communautaire)',mdb:'Mobility Database',transitland:'Transitland',eu:'data.europa.eu',community:'Communautaire',gtfszone:'gtfs.zone'};
 $('load').onclick=async()=>{
   // les 5 filtres (catalogue, licence, type, réseau, origine) ne s'appliquent qu'ici
   SS('src',$('src').value); SS('lic',$('lic').value);
@@ -984,7 +985,7 @@ $('load').onclick=async()=>{
   const want=SRC_CAT[$('src').value]; if(want&&feeds.some(f=>f.cat===want)){ log('Filtres appliqués.'); render(); return }
   $('log').textContent='';log('Chargement…');
   try{
-    const fn={officiel:loadOfficial,eu:loadEuropa,curated:loadCurated,community:loadCommunity,all:loadAll,fr:loadFrance,nap:loadNap,ch:loadSwiss,"transitous-eu":loadTransitousEurope,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
+    const fn={officiel:loadOfficial,eu:loadEuropa,curated:loadCurated,community:loadCommunity,all:loadAll,fr:loadFrance,nap:loadNap,ch:loadSwiss,transitous:loadTransitous,"transitous-eu":loadTransitousEurope,mdb:loadMdb,transitland:loadTransitland,gtfszone:loadGtfsZone}[$('src').value];
     const raw=await fn(), got=raw.map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url,f.id].join(' '))&&!/gbfs/i.test(f.id+f.url));
     if(raw.length>got.length)log((raw.length-got.length)+' source(s) écartée(s) : vélos, trottinettes, autopartage, avions, taxis…');
     // Fusion : on garde les sources des autres catalogues déjà chargées
