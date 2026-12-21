@@ -344,7 +344,8 @@ async function brText(r) { const u = new Uint8Array(await r.arrayBuffer());
   if (u[0] === 0x7b || u[0] === 0x74 && u[1] === 0x72) return new TextDecoder().decode(u); // déjà décompressé par le navigateur (JSON ou trips.txt)
   try { return new TextDecoder().decode(await unbr(u, 'br')); } catch { return new TextDecoder().decode(u); } } // R2 public ne renvoie pas toujours Content-Encoding: br, décompression côté téléphone
 async function pfFetch(url, opt) { /* v315 : section du fichier régional unique si présente, sinon réseau */
-  try { const m = /\/(geo\/[^?#]+)$/.exec(url); const sec = m && typeof window !== 'undefined' && window.bdRegionSections && window.bdRegionSections.get(decodeURIComponent(m[1]));
+  try { if (typeof window !== 'undefined' && window.bdRegionReady && !window.bdRegionSections) await window.bdRegionReady().catch(() => null); /* v321 : attendre le fichier régional (packs voisins inclus) avant tout pack séparé */
+    const m = /\/(geo\/[^?#]+)$/.exec(url); const sec = m && !(opt && opt.cache === 'reload') && typeof window !== 'undefined' && window.bdRegionSections && window.bdRegionSections.get(decodeURIComponent(m[1])); /* relecture forcée après incohérence : réseau, pas la section périmée */
     if (sec) return new Response(sec.slice(), { status: 200 }); } catch {}
   return fetch(url, opt); }
 async function pfaedleShape(env, I, tr, B, i0, i1) {
@@ -777,6 +778,7 @@ async function planOld(env, q, j) {
 async function planAt(env, q) {
   const T0 = Date.now(); // durée maximale du calcul : on s'arrête toujours avec ce qui a été trouvé
   const t0 = +new Date(q.get('pageCursor') || q.get('time') || Date.now());
+  const relaxWalk = !!q.get('pageCursor') || Math.abs(t0 - Date.now()) < 180e3; // maintenant : départs inattrapables à pied inclus, affichés en grisé sans trou (ex. 20 à 08:13, marche 10 min depuis 08:03)
   // moteur autonome chargé d'abord, seulement pour le pays/la région du trajet (coordonnées lues dans la demande)
   { const ll = (s) => { const m = /(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/.exec(String(s || '')); return m ? { lat: +m[1], lon: +m[2] } : null; };
     const pts = [ll(q.get('fromPlace')), ll(q.get('toPlace'))].filter(Boolean); await engineLoad(env, t0, pts.length ? pts : null); }
@@ -812,7 +814,7 @@ async function planAt(env, q) {
   if (!origins.length || !dests.size) return json(res);
 
   // Moteur rapide (horaire compact du jour en mémoire) : trajets en quelques dizaines de millisecondes ; sinon calcul classique ci-dessous
-  try { const its = await fastPlan(env, from, to, origins, dests, t0, win, n, dbg); if (its && its.length) { res.itineraries = dedupLoops(its); dbg.fast = true;
+  try { const its = await fastPlan(env, from, to, origins, dests, t0, win, n, dbg, relaxWalk); if (its && its.length) { res.itineraries = dedupLoops(its); dbg.fast = true;
     const last = its.at(-1); res.nextPageCursor = iso(+new Date(last.legs.find((l) => l.mode !== 'WALK').scheduledStartTime) + 60e3); return json(res); } }
   catch (e) { dbg.fastErr = String(e && e.message || e); }
 
@@ -826,7 +828,7 @@ async function planAt(env, q) {
     }
   // Trajets directs : une course de départ qui figure aussi dans les arrivées, plus loin sur son parcours
   const cands = [];
-  const oDeps = await pmap(origins, (o) => { const walk = o.d ? walkSec(o.d) * 1000 : 0; return departures(env, o, t0 + walk, t0 + walk + win); });
+  const oDeps = await pmap(origins, (o) => { const walk = o.d ? walkSec(o.d) * 1000 : 0; return departures(env, o, t0 + (relaxWalk ? 0 : walk), t0 + walk + win); });
   origins.forEach((o, i) => { for (const dep of oDeps[i]) cands.push({ o, dep }); });
   dbg.oDeps = cands.length; // départs depuis le point de départ dans le créneau
   cands.sort((a, b) => a.dep.ms - b.dep.ms);
@@ -989,7 +991,7 @@ async function planAt(env, q) {
     if (!dbg.skip && !res.itineraries.length && Date.now() - T0 < 30e3) {
       let tt = t0; const tR = Date.now();
       for (let k = 0; k < 1; k++) { // un seul calcul : les suivants via « plus tard » (3x plus rapide) // trajets suivants seulement si le premier a été rapide
-        const it = await raptor(env, from, to, origins, dests, tt, reach, null, dbg, q.get('maxTransfers') ? Math.max(4, +q.get('maxTransfers')) : 8, Math.max(5e3, 40e3 - (Date.now() - T0)));
+        const it = await raptor(env, from, to, origins, dests, tt, reach, relaxWalk, dbg, q.get('maxTransfers') ? Math.max(4, +q.get('maxTransfers')) : 8, Math.max(5e3, 40e3 - (Date.now() - T0)));
         if (!it) break;
         res.itineraries.push(it);
         const ft = it.legs.find((l) => l.mode !== 'WALK'); tt = +new Date(ft.scheduledStartTime || ft.startTime) - (ft.from && it.legs[0].mode === 'WALK' ? it.legs[0].duration * 1000 : 0) + 60e3;
@@ -1361,7 +1363,7 @@ function rtRaptor(D, starts, targets, t0s, K = 7) {
     return null; }
   return { chain, dest: bg, arr: bt, origin: s };
 }
-async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
+async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg, relaxWalk) {
   const I = origins[0]?.I; if (!I || !I.rt) return null;
   const ymd = localYmd(I.tz, t0), D = await rtData(env, I, ymd); if (!D) return null;
   const base = dayBase(I.tz, ymd), starts = [], targets = [];
@@ -1374,7 +1376,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
   const W0 = new Map(starts.map(([g, w]) => [g, w])); // temps de marche jusqu'à chaque arrêt de départ
   const scan = (D, ymd, base) => { let ts = Math.max(0, Math.round((t0 - base) / 1000)); const lim = (t0 - base) / 1000 + win / 1000;
     for (let k = found.length; k < Math.max(1, n) && ts < lim && Date.now() - T0 < 8e3; k++) {
-      const r = rtRaptor(D, starts, targets, ts); if (!r || !r.chain.length) break;
+      const r = rtRaptor(D, relaxWalk ? starts.map(([g]) => [g, 0]) : starts, targets, ts); /* marche non déduite : départ inattrapable calculé, affichage grisé */ if (!r || !r.chain.length) break;
       const segs = []; let ok = true;
       for (const c of r.chain) { if (c.walk) continue;
         const so = D.rSO[c.r], nn = D.rSO[c.r + 1] - so; let ap = -1; for (let p = c.bp + 1; p < nn; p++) if (D.rStops[so + p] === c.to) { ap = p; break; }
@@ -1425,14 +1427,14 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg) {
   return out;
 }
 const TENT = new WeakMap();
-async function raptor(env, from, to, origins, dests, t0, _a, _b, dbg = {}, maxTransfers = 8, BUDGET = 25e3) {
+async function raptor(env, from, to, origins, dests, t0, _a, relaxWalk, dbg = {}, maxTransfers = 8, BUDGET = 25e3) {
   const tStart = Date.now(); // au-delà de 25 s, on garde le meilleur trajet déjà trouvé
   const MIN_TR = 120e3, V = 40; // 40 m/s ≈ 144 km/h : borne de vitesse pour élaguer
   const lb = (s, t) => t + (km({ lat: s[2], lon: s[3] }, to) * 1000 / V) * 1000;
   const lab = new Map(); let marked = [], best = null, bestT = Infinity;
   const tryDest = (key, t) => { const d = dests.get(key); if (!d) return; const at = t + walkSec(d.d) * 1000; if (at < bestT) { bestT = at; best = { key, d }; } };
   for (const o of origins) {
-    const key = o.I.id + '|' + o.g, t = t0 + (o.d ? walkSec(o.d) * 1000 : 0);
+    const key = o.I.id + '|' + o.g, t = t0 + (relaxWalk ? 0 : o.d ? walkSec(o.d) * 1000 : 0);
     lab.set(key, { t, I: o.I, g: o.g, k: o.k, s: o.s, par: { kind: 'start', d: o.d || 0 } }); marked.push(key); tryDest(key, t);
   }
   dbg.rounds = []; 

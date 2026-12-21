@@ -124,7 +124,7 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
-  const sig = 'v320|' + [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
+  const sig = 'v321|' + [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
   if ((await env.CFG.get('pub_sig')) === sig) {
     /* v320 : signature à jour ne suffit pas. Le 2026-12-20, la publication de 21 h 28 (code v315)
        avait relu l'ancien manifeste sans régions, enregistré la signature, et aucun
@@ -186,19 +186,43 @@ export async function publishPub(env) {
   }
   /* v315 : un seul fichier régional par région, sections avec index d'offsets en tête.
      Contient le groupé pays, le moteur adresses régional (adresses, tracés OSM, marche),
-     l'index pfaedle et le pack pfaedle de la région. Le téléphone le lit en une demande. */
+     l'index pfaedle et le pack pfaedle de la région. Le téléphone le lit en une demande.
+     v321 : le fichier contient aussi les packs pfaedle des régions voisines/traversées
+     (grille de 0,5° : latitude ±1 cellule, longitude ±3 cellules, soit 21 cellules).
+     Un parcours enregistré traverse ces cellules (Genève 92_12 → 92_13, 92_14, 92_15
+     mesurés dans le journal du 2026-12-20, et 93_13/93_14/93_15 vers Lausanne) : sans
+     eux, chaque pack traversé était retéléchargé séparément après le fichier régional.
+     Le moteur marche/adresses des voisines n'est PAS embarqué : la marche ne sert
+     qu'autour des extrémités et correspondances (régions de la dalle et de la
+     destination, déjà chargées), et elle pèse lourd (92_13+92_14+92_15 = 1,25 Mo
+     mesurés le 2026-12-20, contre 277 Ko pour leurs trois packs pfaedle). */
+  const secCache = new Map(); /* v321 : chaque section lue une seule fois par publication, même si elle sert dans plusieurs fichiers régionaux (index pfaedle, packs voisins) */
+  const readSection = (key) => {
+    if (!secCache.has(key)) secCache.set(key, (async () => {
+      const o = await env.BUCKET.get(key).catch(() => null);
+      if (!o) return null;
+      const b = new Uint8Array(await o.arrayBuffer());
+      return b.length ? b : null;
+    })());
+    return secCache.get(key);
+  };
   for (const cc of ccs) {
     const man = files[`geo/${cc}/manifest.json`]; const regs = man?.engine?.reg || {};
     const countryObj = await env.BUCKET.get(`pub/country/${cc}.json`).catch(() => null);
     const countryBytes = countryObj ? new Uint8Array(await countryObj.arrayBuffer()) : null;
     for (const [rk, r] of Object.entries(regs)) {
       const sections = {};
-      const add = async (key, obj) => { if (!obj) return; const b = new Uint8Array(await obj.arrayBuffer()); if (b.length) sections[key] = b; };
+      const add = async (key) => { const b = await readSection(key); if (b) sections[key] = b; };
       if (countryBytes) sections[`pub/country/${cc}.json`] = countryBytes;
-      if (r.h) await add(`geo/${cc}/o/${r.h}.bin`, await env.BUCKET.get(`geo/${cc}/o/${r.h}.bin`).catch(() => null));
+      if (r.h) await add(`geo/${cc}/o/${r.h}.bin`);
+      const [la, lo] = rk.split('_').map(Number);
+      const near = [];
+      for (let dla = -1; dla <= 1; dla++) for (let dlo = -3; dlo <= 3; dlo++)
+        if (Number.isFinite(la) && Number.isFinite(lo)) near.push((la + dla) + '_' + (lo + dlo));
+      if (!near.length) near.push(rk);
       for (const id of cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id)) {
-        await add(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`, await env.BUCKET.get(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`).catch(() => null));
-        await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, await env.BUCKET.get(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`).catch(() => null));
+        await Promise.all([add(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`),
+          ...near.map((nk) => add(`geo/${cc}/pfaedle/${id}/reg/${nk}.br`))]); /* pack absent (404) = cellule sans tronçon, ignoré */
       }
       if (Object.keys(sections).length < 2) { incomplete = true; console.warn(`publication : région ${cc}_${rk} non écrite (sections insuffisantes)`); continue; }
       const head0 = { v: 1, cc, rk, at: Date.now(), sections: {} };
