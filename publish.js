@@ -173,7 +173,7 @@ export async function publishPub(env) {
   const readJson = async (k) => { const o = await env.BUCKET.get(k).catch(() => null); return o ? gunzipJson(o).catch(() => null) : null; };
   await Promise.all(cfg.filter((f) => f.kind === 'static').map(async (f) => {
     const meta = await readJson(`idx/${f.id}/meta.json`);
-    if (meta) files[`idx/${f.id}/meta.json`] = { ...meta, showMapBtn: files['pub/settings.json'].showMapBtn }; /* v342 : état du bouton Carte lu avec le flux GTFS, une seule demande (Chris) */ else if (prevFiles[`idx/${f.id}/meta.json`]) files[`idx/${f.id}/meta.json`] = prevFiles[`idx/${f.id}/meta.json`];
+    if (meta) { const { agencies, tiles, rtHist, months, ...slim } = meta; files[`idx/${f.id}/meta.json`] = { ...slim, showMapBtn: files['pub/settings.json'].showMapBtn }; } /* v355 : meta allégé dans le groupé (Chris) */ /* v342 : état du bouton Carte lu avec le flux GTFS, une seule demande (Chris) */ else if (prevFiles[`idx/${f.id}/meta.json`]) files[`idx/${f.id}/meta.json`] = prevFiles[`idx/${f.id}/meta.json`];
   }));
   let incomplete = false; /* v320 : manifeste relu en repli ou région non écrite = signature NON enregistrée, la prochaine publication réessaie au lieu de rester bloquée */
   const geoIndex = await readJson('geo/index.json') || prevFiles['geo/index.json'] || null;
