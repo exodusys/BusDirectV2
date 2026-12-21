@@ -10,7 +10,15 @@ const envOf = (rawBucket) => withCfg({ BUCKET: rawBucket, CF_ACCOUNT_ID: process
 
 export async function publishAll(rawBucket, usage = false) {
   const env = envOf(rawBucket);
+  /* v335 : au passage planifié, publication seulement si une indexation due selon la
+     fréquence Sources vient de traiter quelque chose (drapeau pub_pending posé par
+     refresh.js / geo.mjs). Lancement manuel ou depuis Sources : toujours. */
+  if (process.env.GITHUB_EVENT_NAME === 'schedule' && (await env.CFG.get('pub_pending').catch(() => null)) !== '1') {
+    console.log('publication : aucune mise à jour due selon la fréquence Sources, rien à publier');
+    return false;
+  }
   const changed = await publishPub(env);
+  await env.CFG.put('pub_pending', '0').catch(() => {});
   console.log(changed ? 'pub/start.json + listes republiés' : 'listes publiques inchangées');
   if (usage) await publishUsage(env, true).then((u) => { if (u) console.log('pub/usage.json republié'); })
     .catch((e) => console.warn('consommation : ' + e.message));

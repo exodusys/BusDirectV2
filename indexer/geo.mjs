@@ -465,6 +465,7 @@ export async function main(B) {
   }
   await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
   await cleanOrphans(env, console.log).catch((e) => console.warn('Nettoyage R2 : ' + e.message));
+  if (st.done?.length) await env.CFG.put('pub_pending', '1').catch(() => {}); /* v335 : idem adresses & lieux */
   st.running = false; st.endedAt = new Date().toISOString(); await status('terminé');
   await env.CFG.put('geo_stop', 'false');
 }
