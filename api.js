@@ -349,6 +349,7 @@ async function pfFetch(url, opt) { /* v315 : section du fichier régional unique
     if (sec) return new Response(sec.slice(), { status: 200 }); } catch {}
   return fetch(url, opt); }
 async function pfaedleShape(env, I, tr, B, i0, i1) {
+  try { if (typeof localStorage !== 'undefined' && localStorage.getItem('bd_show_map_btn') === '0') return null; } catch {} /* v353 : carte désactivée = aucun tracé téléchargé */
   let cc = String(I.country || '').toUpperCase(); if (!cc) { const f = (await config(env)).find((x) => x.id === I.id); cc = String(f?.country || '').toUpperCase(); } if (!cc || typeof fetch === 'undefined') { pfLogOnce('nocc:' + I.id, 'tracé pfaedle : pays introuvable pour ' + I.id); return null; }
   const key = cc + '/' + I.id;
   const load = async (reload) => { try {
