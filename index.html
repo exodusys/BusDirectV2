@@ -127,7 +127,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
    - demandes simultanées du même fichier : une seule demande réseau */
 (()=>{ const F=window.fetch.bind(window), INF=new Map(), DEFAULT_TTL=2*864e5, CN='bd-small',
   RJ=/\/(geo\/EU\/colors\.json|geo\/index\.json|geo\/[^/?]+\/manifest\.json|idx\/[^/?]+\/(meta|search)\.json|pub\/(feeds|search|start)\.json)(\?|$)/, RB=/\/geo\/[A-Z]{2}\/o\/[0-9a-f]+\.bin(\?|$)/, RP=/\/geo\/[A-Z]{2}\/pfaedle\/[^/?]+\/(shapes-index\.json\.br|reg\/[0-9]+_[0-9]+\.br)(\?|$)/, /* pack régional pfaedle + son index : gardés dans le téléphone selon la durée Sources, sinon ~3,9 Mo retéléchargés à chaque ouverture (Genève mesurée le 2026-12-20) */
-  RC=/\/pub\/country\/[A-Z]{2}\.json(\?|$)/, RR=/\/pub\/region\/[A-Z]{2}_-?[0-9]+_-?[0-9]+\.bin(\?|$)/; /* v316 : groupé pays (v314) et fichier régional (v315) gardés selon la durée Sources, sinon retéléchargés à chaque ouverture. Leur 404 n'est jamais gardé (voir get) : le fichier publié par l'indexation en cours doit rester visible dès sa parution. */
+  RC=/\/pub\/country\/[A-Z]{2}\.json(\?|$)/, RR=/\/pub\/(region\/[A-Z]{2}_-?[0-9]+_-?[0-9]+|country\/[A-Z]{2})\.bin(\?|$)/ /* v331 : fichier pays unique, même cache que le fichier régional */; /* v316 : groupé pays (v314) et fichier régional (v315) gardés selon la durée Sources, sinon retéléchargés à chaque ouverture. Leur 404 n'est jamais gardé (voir get) : le fichier publié par l'indexation en cours doit rester visible dès sa parution. */
  const norm=u=>u.replace(/([?&])t=\d+&?/,'$1').replace(/([?&])cors=1&?/,'$1').replace(/[?&]$/,'');
  // La durée du Cache Storage téléphone est exactement celle du réglage Sources « Durée téléchargée par téléphone » (meta.rtb, en jours).
  const phoneCacheTtl=()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:DEFAULT_TTL }catch{ return DEFAULT_TTL } }; window.bdPhoneTtl=phoneCacheTtl;
@@ -205,7 +205,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-21-00327'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-21-00331'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -271,32 +271,55 @@ async function bdCountryLoad(){
 }
 let bdRegion=null, bdRegionP=null;
 async function bdRegionLoad(){
-  /* v315 : un seul fichier régional, une seule demande, sections lues localement */
+  /* v331 : tous les téléchargements d'un pays réunis en un fichier, selon les parcours
+     enregistrés, une seule demande par pays concerné. Extrémités dans une seule région :
+     pub/region/<pays>_<région>.bin (groupé pays, couleurs Europe, moteur adresses avec
+     tracés OSM et marche, index et pack pfaedle de la région). Extrémités dans plusieurs
+     régions du même pays : pub/country/<pays>.bin, mêmes sections pour tout le pays, une
+     demande aussi. Moteur horaires et temps réel hors fichier (période et fraîcheur).
+     La correspondance parcours -> pays/régions est gardée dans le téléphone : la liste
+     légère des zones n'est relue que si les destinations changent. */
   try{
     const dests=JSON.parse(localStorage.getItem('bd_dests')||'[]');
     const pts=dests.flatMap(d=>[d,d&&d.stop]).filter(x=>x&&isFinite(x.lat)&&isFinite(x.lon));
     if(!pts.length) return null;
-    const listR=await r2fetchDirect('pub/search.json'); if(!listR||!listR.ok) return null;
-    const list=await listR.json(); const targets=new Set();
-    for(const x of list||[]){ const b=x.bbox; if(!b||!x.c) continue;
-      for(const pt of pts) if(pt.lat>=b[0]&&pt.lat<=b[2]&&pt.lon>=b[1]&&pt.lon<=b[3])
-        targets.add(String(x.c).toUpperCase()+'_'+Math.floor(pt.lat*2)+'_'+Math.floor(pt.lon*2)); }
-    if(!targets.size) return null;
+    const sig=pts.map(p=>p.lat.toFixed(3)+','+p.lon.toFixed(3)).sort().join(';');
+    let byCc=null;
+    try{ const m=JSON.parse(localStorage.getItem('bd_country_targets')||'null'); if(m&&m.sig===sig) byCc=m.byCc }catch{}
+    if(!byCc){
+      const listR=await r2fetchDirect('pub/search.json'); if(!listR||!listR.ok) return null;
+      const list=await listR.json(); byCc={};
+      for(const x of list||[]){ const b=x.bbox; if(!b||!x.c) continue;
+        for(const pt of pts) if(pt.lat>=b[0]&&pt.lat<=b[2]&&pt.lon>=b[1]&&pt.lon<=b[3]){
+          const cc=String(x.c).toUpperCase(), rk=Math.floor(pt.lat*2)+'_'+Math.floor(pt.lon*2);
+          (byCc[cc]=byCc[cc]||[]); if(!byCc[cc].includes(rk)) byCc[cc].push(rk); } }
+      if(!Object.keys(byCc).length) return null;
+      try{ localStorage.setItem('bd_country_targets',JSON.stringify({sig,byCc})) }catch{}
+    }
     const sections=new Map(), files={};
-    for(const t of targets){
-      const r=await r2fetchDirect('pub/region/'+t+'.bin'); if(!r||!r.ok) continue;
-      const buf=new Uint8Array(await r.arrayBuffer()); if(buf.length<4) continue;
+    const absorb=async buf=>{
+      if(!buf||buf.length<4) return false;
       const hl=new DataView(buf.buffer,buf.byteOffset).getUint32(0);
       const head=JSON.parse(new TextDecoder().decode(buf.subarray(4,4+hl)));
-      const base=4+hl;
+      const base=4+hl; let any=false;
       for(const [k,[off,len]] of Object.entries(head.sections||{})){
-        const sec=buf.subarray(base+off,base+off+len); sections.set(k,sec);
-        if(k.startsWith('pub/country/')){ try{ const j=JSON.parse(new TextDecoder().decode(await gunzipBytes(sec)));
+        const sec=buf.subarray(base+off,base+off+len); sections.set(k,sec); any=true;
+        if(k.startsWith('pub/country/')&&k.endsWith('.json')){ try{ const j=JSON.parse(new TextDecoder().decode(await gunzipBytes(sec)));
           for(const [kk,v] of Object.entries(j.files||{})){
             if(kk==='pub/feeds.json'||kk==='pub/search.json') files[kk]=(files[kk]||[]).concat(v);
             else if(kk==='geo/index.json') files[kk]={countries:{...(files[kk]?.countries||{}),...(v.countries||{})}};
             else files[kk]=v; } }catch{} }
       }
+      return any;
+    };
+    for(const [cc,rks] of Object.entries(byCc)){
+      const keys=rks.length===1?['pub/region/'+cc+'_'+rks[0]+'.bin']:['pub/country/'+cc+'.bin'];
+      let done=false;
+      for(const k of keys){ const r=await r2fetchDirect(k).catch(()=>null);
+        if(r&&r.ok&&await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false)){ done=true; break } }
+      if(!done) for(const rk of rks){ /* ancienne publication sans fichier pays : repli région par région */
+        const r=await r2fetchDirect('pub/region/'+cc+'_'+rk+'.bin').catch(()=>null);
+        if(r&&r.ok) await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false); }
     }
     if(!sections.size) return null;
     bdRegion={sections}; window.bdRegionSections=sections;
@@ -693,6 +716,8 @@ async function geoRange(cc,h,off){ /* un seul fichier par région, gardé dans l
   if(bdHasTiles()) await bdStartLoad().catch(()=>null);
   const sec=window.bdRegionSections&&window.bdRegionSections.get(`geo/${cc}/o/${h}.bin`);
   if(sec&&off[0]+off[1]<=sec.length) return sec.slice(off[0],off[0]+off[1]);
+  const sub=window.bdRegionSections&&window.bdRegionSections.get(`geo/${cc}/o/${h}.bin#${off[0]}-${off[1]}`); /* v328 : section OSM/marche de région voisine embarquée */
+  if(sub&&sub.length===off[1]) return sub.slice();
   const ck='https://bd-range.local/geo/'+cc+'/o/'+h+'.bin?'+off[0]+'-'+off[1]; let c=null; try{ c=await r2Cache() }catch{}
   if(c){ const hit=await c.match(ck).catch(()=>null), ttl=(window.bdPhoneTtl?window.bdPhoneTtl():2*864e5), at=hit&&+(hit.headers.get('X-BD-At')||0);
     if(hit&&at&&Date.now()-at<ttl) return new Uint8Array(await hit.arrayBuffer());
@@ -727,7 +752,9 @@ const GEOZ=new Set();
 function geoNeed(la,lo){ if(!isFinite(la)||!isFinite(lo)) return; GEOZ.add(Math.floor(la*2)+'_'+Math.floor(lo*2)) } /* seulement la région du point demandé (pas les voisines) */
 async function geoEngines(pts){ const ix=(await geoIndex().catch(()=>null))||{countries:{}}, out=[];
   GEOZ.clear(); for(const p of pts||[]) geoNeed(+p.lat,+p.lon); /* régions : uniquement les points demandés (parcours sur la carte, recherche), plus rien autour de ta position */
-  await Promise.all(Object.keys(ix.countries||{}).map(async cc=>{ const m=await geoMan(cc), e=m?.engine; if(!e?.h) return;
+  let ccs=Object.keys(ix.countries||{});
+  if(pts&&pts.length&&bdStart&&bdStart.files&&Array.isArray(bdStart.files['pub/search.json'])){ const ok=new Set(bdStart.files['pub/search.json'].map(x=>String(x.c||'').toUpperCase())); const f=ccs.filter(cc=>ok.has(cc)); if(f.length) ccs=f; } /* v329 : moteur adresses uniquement des pays des parcours sauvegardés */
+  await Promise.all(ccs.map(async cc=>{ const m=await geoMan(cc), e=m?.engine; if(!e?.h) return;
     const jobs=[geoEngine(cc,e.h).then(E=>E&&out.push([cc,E,'']))];
     for(const [k,v] of Object.entries(e.reg||{})) if(GEOZ.has(k)) jobs.push(geoEngine(cc,v.h).then(E=>E&&out.push([cc,E,k])));
     await Promise.all(jobs) }));
@@ -897,6 +924,7 @@ function localApi(){
     /* lecture partielle (HTTP Range) d'un morceau du fichier unique de 6 mois ; gardée dans le téléphone (contenu fixe : nom = empreinte) */
     const range=async(k,off,len)=>{ const sec=window.bdRegionSections&&window.bdRegionSections.get(k); /* v321 : tracés OSM (sh) du moteur régional lus dans le fichier régional unique, sans demande Range */
       if(sec&&off+len<=sec.length) return sec.slice(off,off+len);
+      const sub=window.bdRegionSections&&window.bdRegionSections.get(k+'#'+off+'-'+len); if(sub&&sub.length===len) return sub.slice(); /* v328 */
       const ck='https://bd-range.local/'+k+'?'+off+'-'+len; let c=null; try{ c=await r2Cache() }catch{}
       if(c){ const hit=await c.match(ck).catch(()=>null), ttl=(window.bdPhoneTtl?window.bdPhoneTtl():2*864e5), at=hit&&+(hit.headers.get('X-BD-At')||0);
         if(hit&&at&&Date.now()-at<ttl) return new Uint8Array(await hit.arrayBuffer());
@@ -1778,8 +1806,10 @@ const OSMCOL={rows:null,loading:null};
 function loadOsmColors(){
   if(OSMCOL.rows||OSMCOL.loading) return;
   OSMCOL.loading=(async()=>{ try{
-    const all=[]; for(const [,E] of await geoEngines()) if(E.C) all.push(...E.C); // couleurs rangées dans le moteur (pays préparés : prioritaires)
-    try{ const eu=await r2json('geo/EU/colors.json'); if(Array.isArray(eu)) all.push(...eu) }catch{} /* section Europe : couleurs des lignes de toute l'Europe */
+    const tpts=(typeof tileRoutePoints==='function'?tileRoutePoints():[])||[];
+    const all=[]; for(const [,E] of await geoEngines(tpts)) if(E.C) all.push(...E.C); /* v329 : couleurs uniquement des pays/régions des parcours sauvegardés */
+    if(bdHasTiles()) await bdStartLoad().catch(()=>null); /* v331 : couleurs Europe dans le fichier pays/région, pas de demande séparée */
+    try{ const eu=await r2json('geo/EU/colors.json'); if(Array.isArray(eu)) all.push(...eu) }catch{} /* v330 : couleurs Europe toujours téléchargées (~0,2 Mo, demande de Chris), même avec des dalles ; une seule demande, gardée selon la durée Sources (RJ) */
     const m=new Map(); for(const row of all){ const k=String(row[0]).toLowerCase().replace(/\s+/g,''); (m.get(k)||m.set(k,[]).get(k)).push(row) }
     OSMCOL.rows=m; refreshColorsUI();
   }catch(e){ OSMCOL.rows=new Map() } })();

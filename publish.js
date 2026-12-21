@@ -124,7 +124,7 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
-  const sig = 'v321|' + [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
+  const sig = 'v331|' + [feeds, search, ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
   if ((await env.CFG.get('pub_sig')) === sig) {
     /* v320 : signature à jour ne suffit pas. Le 2026-12-20, la publication de 21 h 28 (code v315)
        avait relu l'ancien manifeste sans régions, enregistré la signature, et aucun
@@ -139,6 +139,7 @@ export async function publishPub(env) {
         const man = mo ? await gunzipJson(mo).catch(() => null) : null;
         for (const rk of Object.keys(man?.engine?.reg || {}))
           if (!(await env.BUCKET.head(`pub/region/${cc}_${rk}.bin`).catch(() => null))) missing++;
+        if (Object.keys(man?.engine?.reg || {}).length && !(await env.BUCKET.head(`pub/country/${cc}.bin`).catch(() => null))) missing++; /* v331 */
       }
     } catch {}
     if (!missing) return false;
@@ -206,35 +207,59 @@ export async function publishPub(env) {
     })());
     return secCache.get(key);
   };
+  /* v331 : tous les téléchargements d'un pays réunis en un fichier, selon les parcours
+     enregistrés. La publication ne connaît pas les extrémités (elles sont dans le téléphone),
+     donc deux formes du même contenu, sections identiques :
+     - pub/region/<pays>_<région>.bin : groupé pays (meta, manifeste, listes), couleurs
+       Europe en gzip (~0,24 Mo mesurés), moteur adresses de la région (tracés OSM et
+       marche dedans), index et pack pfaedle de la région. Une demande si les extrémités
+       des parcours sauvegardés sont dans une seule région du pays (cas de Chris, Genève).
+     - pub/country/<pays>.bin : mêmes sections communes une seule fois + toutes les
+       régions du pays. Une seule demande par pays si les extrémités sont dans plusieurs
+       régions, au prix de la taille du pays entier (Suisse : moteurs régionaux
+       17 275 489 octets mesurés le 2026-12-21), gardé ensuite selon la durée Sources.
+     Moteur horaires et temps réel hors fichier : le moteur dépend de la période et le
+     temps réel change selon le réglage Sources, les inclure casserait leur fraîcheur. */
+  let colorsBytes = await readSection('geo/EU/colors.json');
+  if (colorsBytes && (colorsBytes[0] === 0x5b || colorsBytes[0] === 0x7b)) { /* JSON en clair (2,55 Mo) : section compressée, relue par r2json (Brotli ou gzip) */
+    try { const zlib = await import('node:zlib');
+      colorsBytes = new Uint8Array(zlib.brotliCompressSync(colorsBytes, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }));
+    } catch { colorsBytes = new Uint8Array(await new Response(new Blob([colorsBytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()); }
+  }
+  const writeBin = async (key, cc, rk, sections) => {
+    const head0 = { v: 2, cc, rk: rk || null, at: Date.now(), sections: {} };
+    let off = 0; const parts = [];
+    for (const [k, b] of Object.entries(sections)) { head0.sections[k] = [off, b.length]; parts.push(b); off += b.length; }
+    const head = new TextEncoder().encode(JSON.stringify(head0));
+    const out = new Uint8Array(4 + head.length + off);
+    new DataView(out.buffer).setUint32(0, head.length);
+    out.set(head, 4); let pos = 4 + head.length;
+    for (const b of parts) { out.set(b, pos); pos += b.length; }
+    await env.BUCKET.put(key, out, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=30' } });
+    return out.length;
+  };
   for (const cc of ccs) {
     const man = files[`geo/${cc}/manifest.json`]; const regs = man?.engine?.reg || {};
+    if (!Object.keys(regs).length) continue;
     const countryObj = await env.BUCKET.get(`pub/country/${cc}.json`).catch(() => null);
     const countryBytes = countryObj ? new Uint8Array(await countryObj.arrayBuffer()) : null;
+    const ids = cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id);
+    const common = {};
+    if (countryBytes) common[`pub/country/${cc}.json`] = countryBytes;
+    if (colorsBytes) common['geo/EU/colors.json'] = colorsBytes;
+    for (const id of ids) { const b = await readSection(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`); if (b) common[`geo/${cc}/pfaedle/${id}/shapes-index.json.br`] = b; }
+    const countrySections = { ...common };
     for (const [rk, r] of Object.entries(regs)) {
-      const sections = {};
-      const add = async (key) => { const b = await readSection(key); if (b) sections[key] = b; };
-      if (countryBytes) sections[`pub/country/${cc}.json`] = countryBytes;
-      if (r.h) await add(`geo/${cc}/o/${r.h}.bin`);
-      const [la, lo] = rk.split('_').map(Number);
-      const near = [];
-      for (let dla = -1; dla <= 1; dla++) for (let dlo = -3; dlo <= 3; dlo++)
-        if (Number.isFinite(la) && Number.isFinite(lo)) near.push((la + dla) + '_' + (lo + dlo));
-      if (!near.length) near.push(rk);
-      for (const id of cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id)) {
-        await Promise.all([add(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`),
-          ...near.map((nk) => add(`geo/${cc}/pfaedle/${id}/reg/${nk}.br`))]); /* pack absent (404) = cellule sans tronçon, ignoré */
-      }
+      const sections = { ...common };
+      const add = async (key, into) => { const b = await readSection(key); if (b) into[key] = b; };
+      if (r.h) { await add(`geo/${cc}/o/${r.h}.bin`, sections); await add(`geo/${cc}/o/${r.h}.bin`, countrySections); }
+      for (const id of ids) { await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, sections); await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, countrySections); }
       if (Object.keys(sections).length < 2) { incomplete = true; console.warn(`publication : région ${cc}_${rk} non écrite (sections insuffisantes)`); continue; }
-      const head0 = { v: 1, cc, rk, at: Date.now(), sections: {} };
-      let off = 0; const parts = [];
-      for (const [k, b] of Object.entries(sections)) { head0.sections[k] = [off, b.length]; parts.push(b); off += b.length; }
-      const head = new TextEncoder().encode(JSON.stringify(head0));
-      const out = new Uint8Array(4 + head.length + off);
-      new DataView(out.buffer).setUint32(0, head.length);
-      out.set(head, 4); let pos = 4 + head.length;
-      for (const b of parts) { out.set(b, pos); pos += b.length; }
-      await env.BUCKET.put(`pub/region/${cc}_${rk}.bin`, out, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=30' } });
+      await writeBin(`pub/region/${cc}_${rk}.bin`, cc, rk, sections);
     }
+    if (Object.keys(countrySections).length < 2) { incomplete = true; console.warn(`publication : fichier pays ${cc} non écrit (sections insuffisantes)`); continue; }
+    const n = await writeBin(`pub/country/${cc}.bin`, cc, null, countrySections);
+    console.log(`publication : pub/country/${cc}.bin ${n} octets, ${Object.keys(regs).length} régions`);
   }
   if (incomplete) console.warn('publication incomplète : signature non enregistrée, réessai à la prochaine publication');
   else await env.CFG.put('pub_sig', sig);
