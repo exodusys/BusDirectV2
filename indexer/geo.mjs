@@ -186,8 +186,8 @@ async function europeColors(B, prog, prevRows = 0) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       for (const el of (await r.json()).elements || []) { const t = el.tags || {}, col = t.colour || t.color; if (!t.ref || !col) continue;
         const row = [t.ref, t.network || '', t.operator || '', t.route, col, t['colour:text'] || t.text_colour || '', cc]; seen.set(row.slice(0, 4).join('|') + '|' + col + '|' + cc, row); }
-      okCc = true; break; } catch (e) { console.error(`couleurs Europe ${cc} (essai ${essai + 1}) : ${e.message}`); await new Promise((r) => setTimeout(r, 5000 * (essai + 1))); } }
-    if (!okCc) failed++; } }; await Promise.all([worker(),worker(),worker(),worker()]); /* v364 : 4 pays en parallèle, plus d'attente entre pays */
+      okCc = true; break; } catch (e) { console.error(`couleurs Europe ${cc} (essai ${essai + 1}) : ${e.message}`); await new Promise((r) => setTimeout(r, 20000 * (essai + 1))); } }
+    if (!okCc) failed++; } }; await Promise.all([worker(),worker()]); /* v366 : 2 pays en parallèle, Overpass refuse 4 */
   const rows = [...seen.values()];
   // v363 : ne jamais publier vide (ou très incomplet) par-dessus les couleurs existantes.
   // Run #493 (2026-12-21 23 h 04) : Overpass n'a rien rendu, colors.json 238 815 octets remplacé par [].
