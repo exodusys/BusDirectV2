@@ -760,29 +760,46 @@ async function loadTransitous(){
 // Transitous réservée aux projets libres non commerciaux, non utilisée ici ; pas de
 // SLA. Pays sans flux dans la liste : LI, MT, SM, VA (vérifié le 21/12/2026).
 async function loadTransitousEurope(){
+  // v340 : license.json d'api.transitous.org n'envoie pas d'en-tête CORS, et le
+  // repli /catalog d'admin.js tourne dans le navigateur (même blocage) : la v338
+  // ne pouvait donc pas débloquer la lecture. On construit le catalogue depuis
+  // le dépôt GitHub de Transitous (lisible en CORS, comme l'ancien catalogue) :
+  // le zip traité d'une source s'appelle <fichier pays>_<nom>.gtfs.zip sur
+  // api.transitous.org (vérifié le 21/12/2026 contre license.json : 1 183 des
+  // 1 184 zips européens retrouvés, seul le NeTEx SNCF manque). Aucun appel
+  // Worker, aucun téléchargement ajouté hors l'ouverture de ce catalogue.
   const cc=countryCodes(), cat='Transitous Europe (communautaire)';
-  const rows=JSON.parse(await getText('https://api.transitous.org/gtfs/license.json'));
+  const files=JSON.parse(await getText('https://api.github.com/repos/public-transport/transitous/contents/feeds'))
+    .filter(f=>f.name.endsWith('.json')&&EU.includes(f.name.split(/[-_.]/)[0].toUpperCase()));
   const seen=new Set(), out=[];
-  for(const r of rows){
-    const c=String(r.country_code||'').toUpperCase();
-    if(!EU.includes(c)||(cc&&!cc.includes(c))||!r.filename||seen.has(r.filename))continue;
-    seen.add(r.filename);
-    const ops=(r.operators||[]).filter(Boolean);
-    out.push({cat,country:c,id:safeId('treu-'+r.filename.replace(/\.gtfs\.zip$/i,'')),
-      name:(r.human_name||r.filename)+' (Transitous, flux traité)',
-      url:'https://api.transitous.org/gtfs/'+encodeURIComponent(r.filename),kind:'static',
-      license:lic(r.spdx_license_identifier),licenseUrl:'',
-      attribution:ops.slice(0,3).join(', ')||r.publisher?.name||'Transitous',
-      network:ops.slice(0,3).join(', '),city:r.region_name||'',
-      updated:r.last_updated||'',source:r.source||''});
-  }
-  // Temps réel : entrées GTFS-RT du catalogue Transitous par pays (URL directe)
-  try{
-    const rt=(await loadTransitous()).filter(f=>f.kind==='rt');
-    const seenRt=new Set();
-    for(const f of rt){ if(seenRt.has(f.url))continue; seenRt.add(f.url);
-      out.push({...f,cat,id:safeId('treu-rt-'+f.country+'-'+f.name),name:f.name+' (Transitous, temps réel)'}); }
-  }catch(e){ log('⚠ Transitous Europe temps réel : '+e.message) }
+  await Promise.all(files.filter(f=>!cc||cc.includes(f.name.split(/[-_.]/)[0].toUpperCase())).map(async f=>{
+    try{
+      const j=JSON.parse(await getText('https://raw.githubusercontent.com/public-transport/transitous/main/feeds/'+f.name));
+      const c=f.name.split(/[-_.]/)[0].toUpperCase(), base=f.name.replace(/\.json$/,'');
+      for(const s of j.sources||[]){
+        if(!s.name||s.skip)continue;
+        if(s.spec==='gtfs-rt'){
+          if(!s.url||(s.type&&!/^(http|url)$/.test(s.type))||seen.has('rt|'+s.url))continue;
+          seen.add('rt|'+s.url);
+          out.push({cat,country:c,id:safeId('treu-rt-'+c+'-'+s.name),name:s.name+' (Transitous, temps réel)',
+            url:s.url,kind:'rt',license:lic(s.license),licenseUrl:s.license?.url||'',
+            attribution:s.license?.['attribution-text']||s.name||''});
+          continue;
+        }
+        if(s.spec==='gbfs'||s.spec==='netex')continue;
+        if(/gbfs/i.test(s['transitland-atlas-id']||''))continue;
+        const filename=base+'_'+s.name+'.gtfs.zip';
+        if(seen.has(filename))continue;
+        seen.add(filename);
+        out.push({cat,country:c,id:safeId('treu-'+filename.replace(/\.gtfs\.zip$/i,'')),
+          name:s.name+' (Transitous, flux traité)',
+          url:'https://api.transitous.org/gtfs/'+encodeURIComponent(filename),kind:'static',
+          license:lic(s.license),licenseUrl:s.license?.url||'',
+          attribution:s.license?.['attribution-text']||s.name||'Transitous',
+          network:'',city:'',updated:'',source:s.url||''});
+      }
+    }catch(e){log('⚠ '+f.name+' : '+e.message)}
+  }));
   return out;
 }
 async function loadMdb(){
