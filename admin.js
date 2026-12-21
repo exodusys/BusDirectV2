@@ -316,6 +316,9 @@
       await CFG.put('geo', JSON.stringify({ ...prevCfg, countries, types }));
       return json({ ok: true, countries, types });
     }
+    if (p === '/publish/run' && method === 'POST') { /* v348 : bouton Sources « Mettre à jour le fichier régional » */
+      try { await dispatch('busdirect-publication'); return json({ ok: true, status: 204 }); }
+      catch (e) { return json({ ok: false, error: e.message }, 502); } }
     if (p === '/geo/run' && method === 'POST') {
       const b = await body();
       const st = JSON.parse((await CFG.get('geo_status')) || 'null'), ln = JSON.parse((await CFG.get('geo_launch')) || 'null'), now = Date.now();
