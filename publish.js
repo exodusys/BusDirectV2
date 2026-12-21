@@ -93,11 +93,29 @@ export async function publishPub(env) {
   await combineEngines(env).catch((e) => console.warn('moteurs combinés : ' + e.message));
   const [cfg, st] = await Promise.all([getConfig(env), getStatus(env)]);
   const feedsArr = cfg.map(({ auth, headers, ...f }) => f);
+  /* v351 : régions dont le fichier régional existe vraiment sur R2, listées dans
+     pub/search.json. Les bbox des flux sont fausses (arrêts aberrants : Allemagne
+     longitude -25 à 159, Suisse latitude 42,7 à 53,6 mesurées le 2026-12-21), donc
+     le téléphone croyait Genève dans 5 pays et demandait 5 fichiers régionaux,
+     4 en 404, à chaque ouverture. Avec regs, il ne demande que les fichiers publiés.
+     Une lecture de liste par publication, aucun appel en plus pour le téléphone. */
+  const regsByCc = {};
+  try {
+    let cursor;
+    do {
+      const l = await env.BUCKET.list({ prefix: 'pub/region/', cursor, limit: 1000 });
+      for (const o of l.objects || []) {
+        const m = /^pub\/region\/([A-Z]{2})_(-?\d+_-?\d+)\.bin$/.exec(o.key);
+        if (m) (regsByCc[m[1]] = regsByCc[m[1]] || []).push(m[2]);
+      }
+      cursor = l.truncated ? l.cursor : null;
+    } while (cursor);
+  } catch (e) { console.warn('publication : liste des régions impossible : ' + e.message); }
   const searchArr = [];
   for (const f of cfg.filter((x) => x.kind === 'static' && st[x.id]?.search)) {
     let bbox = null;
     try { const mo = await env.BUCKET.get(`idx/${f.id}/meta.json`); if (mo) bbox = (await gunzipJson(mo))?.bbox || null; } catch {}
-    searchArr.push({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at, bbox });
+    searchArr.push({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at, bbox, regs: regsByCc[String(f.country || '').toUpperCase()] || [] });
   }
   const feeds = JSON.stringify(feedsArr), search = JSON.stringify(searchArr);
   // Recherche d'arrêts : fichiers individuels en gzip, lus par le téléphone seulement à la première
@@ -125,7 +143,7 @@ export async function publishPub(env) {
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sig = 'v347|' + [feeds, search, 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
+  const sig = 'v351|' + [feeds, search, 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
   if ((await env.CFG.get('pub_sig')) === sig) {
     /* v320 : signature à jour ne suffit pas. Le 2026-12-20, la publication de 21 h 28 (code v315)
        avait relu l'ancien manifeste sans régions, enregistré la signature, et aucun

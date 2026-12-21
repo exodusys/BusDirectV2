@@ -205,7 +205,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-21-00351'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-21-00352'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -256,7 +256,14 @@ async function bdCountryLoad(){
     if(!pts.length) return null;
     const r=await r2fetchDirect('pub/search.json'); if(!r||!r.ok) return null;
     const list=await r.json(); const ccs=new Set();
-    for(const x of list||[]){ const b=x.bbox; if(!b||!x.c) continue;
+    /* v351 : les bbox des flux sont fausses (Allemagne : longitude -25 à 159 mesurée le
+       2026-12-21, Genève « appartenait » à CH, FR, EU, DE et SE). Si la publication liste
+       les régions réellement publiées (regs), seul un pays dont le fichier régional couvre
+       un point sauvegardé est demandé. Sans regs (ancienne publication), repli bbox. */
+    const hasRegs=(list||[]).some(x=>Array.isArray(x.regs));
+    for(const x of list||[]){ const b=x.bbox; if(!x.c) continue;
+      if(hasRegs){ if(Array.isArray(x.regs)&&pts.some(p=>x.regs.includes(Math.floor(p.lat*2)+'_'+Math.floor(p.lon*2)))) ccs.add(String(x.c).toUpperCase()); continue }
+      if(!b) continue;
       if(pts.some(p=>p.lat>=b[0]&&p.lat<=b[2]&&p.lon>=b[1]&&p.lon<=b[3])) ccs.add(String(x.c).toUpperCase()); }
     if(!ccs.size) return null;
     const files={};
@@ -285,16 +292,18 @@ async function bdRegionLoad(){
     if(!pts.length) return null;
     const sig=pts.map(p=>p.lat.toFixed(3)+','+p.lon.toFixed(3)).sort().join(';');
     let byCc=null;
-    try{ const m=JSON.parse(localStorage.getItem('bd_country_targets')||'null'); if(m&&m.sig===sig) byCc=m.byCc }catch{}
+    try{ const m=JSON.parse(localStorage.getItem('bd_country_targets')||'null'); if(m&&m.sig===sig&&m.v===351) byCc=m.byCc }catch{} /* v351 : ancienne correspondance par bbox fausse, jetée */
     if(!byCc){
       const listR=await r2fetchDirect('pub/search.json'); if(!listR||!listR.ok) return null;
       const list=await listR.json(); byCc={};
-      for(const x of list||[]){ const b=x.bbox; if(!b||!x.c) continue;
-        for(const pt of pts) if(pt.lat>=b[0]&&pt.lat<=b[2]&&pt.lon>=b[1]&&pt.lon<=b[3]){
-          const cc=String(x.c).toUpperCase(), rk=Math.floor(pt.lat*2)+'_'+Math.floor(pt.lon*2);
-          (byCc[cc]=byCc[cc]||[]); if(!byCc[cc].includes(rk)) byCc[cc].push(rk); } }
+      const hasRegs=(list||[]).some(x=>Array.isArray(x.regs)); /* v351 : voir bdCountryLoad, bbox fausses */
+      for(const x of list||[]){ const b=x.bbox; if(!x.c) continue;
+        for(const pt of pts){ const rk=Math.floor(pt.lat*2)+'_'+Math.floor(pt.lon*2);
+          const ok=hasRegs?(Array.isArray(x.regs)&&x.regs.includes(rk)):(b&&pt.lat>=b[0]&&pt.lat<=b[2]&&pt.lon>=b[1]&&pt.lon<=b[3]);
+          if(ok){ const cc=String(x.c).toUpperCase();
+            (byCc[cc]=byCc[cc]||[]); if(!byCc[cc].includes(rk)) byCc[cc].push(rk); } } }
       if(!Object.keys(byCc).length) return null;
-      try{ localStorage.setItem('bd_country_targets',JSON.stringify({sig,byCc})) }catch{}
+      try{ localStorage.setItem('bd_country_targets',JSON.stringify({sig,byCc,v:351})) }catch{}
     }
     const sections=new Map(), files={};
     const absorb=async buf=>{
@@ -312,13 +321,22 @@ async function bdRegionLoad(){
       }
       return any;
     };
+    /* v351 : un fichier régional absent (404) n'est pas redemandé à chaque ouverture :
+       absence gardée dans le téléphone selon la durée Sources, puis réessayée. */
+    let absent={}; try{ absent=JSON.parse(localStorage.getItem('bd_region_absent')||'{}')||{} }catch{}
+    const ttlMs=(()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:2*864e5 }catch{ return 2*864e5 } })();
+    const isAbsent=k=>absent[k]&&Date.now()-absent[k]<ttlMs;
+    const markAbsent=k=>{ absent[k]=Date.now(); try{ localStorage.setItem('bd_region_absent',JSON.stringify(absent)) }catch{} };
     for(const [cc,rks] of Object.entries(byCc)){
       const keys=rks.length===1?['pub/region/'+cc+'_'+rks[0]+'.bin']:['pub/country/'+cc+'.bin'];
       let done=false;
-      for(const k of keys){ const r=await r2fetchDirect(k).catch(()=>null);
+      for(const k of keys){ if(isAbsent(k)) continue; const r=await r2fetchDirect(k).catch(()=>null);
+        if(r&&r.status===404) markAbsent(k);
         if(r&&r.ok&&await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false)){ done=true; break } }
       if(!done) for(const rk of rks){ /* ancienne publication sans fichier pays : repli région par région */
-        const r=await r2fetchDirect('pub/region/'+cc+'_'+rk+'.bin').catch(()=>null);
+        const k='pub/region/'+cc+'_'+rk+'.bin'; if(isAbsent(k)) continue;
+        const r=await r2fetchDirect(k).catch(()=>null);
+        if(r&&r.status===404) markAbsent(k);
         if(r&&r.ok) await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false); }
     }
     if(!sections.size) return null;
