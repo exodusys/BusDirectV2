@@ -125,7 +125,7 @@ export async function publishPub(env) {
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sig = 'v342|' + [feeds, search, 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
+  const sig = 'v347|' + [feeds, search, 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
   if ((await env.CFG.get('pub_sig')) === sig) {
     /* v320 : signature à jour ne suffit pas. Le 2026-12-20, la publication de 21 h 28 (code v315)
        avait relu l'ancien manifeste sans régions, enregistré la signature, et aucun
@@ -242,17 +242,18 @@ export async function publishPub(env) {
     const ids = cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id);
     const common = {};
     if (countryBytes) common[`pub/country/${cc}.json`] = countryBytes;
-    for (const id of ids) { const b = await readSection(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`); if (b) common[`geo/${cc}/pfaedle/${id}/shapes-index.json.br`] = b; }
+    const mapOn = files['pub/settings.json']?.showMapBtn !== false; /* v347 : carte désactivée = ni chemins à pied ni tracés dans le fichier téléchargé */
+    if (mapOn)     for (const id of ids) { const b = await readSection(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`); if (b) common[`geo/${cc}/pfaedle/${id}/shapes-index.json.br`] = b; }
     const countrySections = { ...common };
     for (const [rk, r] of Object.entries(regs)) {
       const sections = { ...common };
       const add = async (key, into) => { const b = await readSection(key); if (b) into[key] = b; };
-      if (r.h) { await add(`geo/${cc}/o/${r.h}.bin`, sections); await add(`geo/${cc}/o/${r.h}.bin`, countrySections); }
-      for (const id of ids) { await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, sections); await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, countrySections); }
-      if (Object.keys(sections).length < 2) { incomplete = true; console.warn(`publication : région ${cc}_${rk} non écrite (sections insuffisantes)`); continue; }
+      if (mapOn && r.h) { await add(`geo/${cc}/o/${r.h}.bin`, sections); await add(`geo/${cc}/o/${r.h}.bin`, countrySections); }
+      if (mapOn) for (const id of ids) { await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, sections); await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, countrySections); }
+      if (Object.keys(sections).length < (mapOn ? 2 : 1)) { incomplete = true; console.warn(`publication : région ${cc}_${rk} non écrite (sections insuffisantes)`); continue; }
       await writeBin(`pub/region/${cc}_${rk}.bin`, cc, rk, sections);
     }
-    if (Object.keys(countrySections).length < 2) { incomplete = true; console.warn(`publication : fichier pays ${cc} non écrit (sections insuffisantes)`); continue; }
+    if (Object.keys(countrySections).length < (mapOn ? 2 : 1)) { incomplete = true; console.warn(`publication : fichier pays ${cc} non écrit (sections insuffisantes)`); continue; }
     const n = await writeBin(`pub/country/${cc}.bin`, cc, null, countrySections);
     console.log(`publication : pub/country/${cc}.bin ${n} octets, ${Object.keys(regs).length} régions`);
   }
