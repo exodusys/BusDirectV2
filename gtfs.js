@@ -495,17 +495,8 @@ async function buildIndexInner(B, f, progress) {
     /* Fichier combiné par période : base + courses communes + calendrier + période, concaténés tels quels
        (chaque morceau reste compressé séparément). Le téléphone le télécharge en UNE demande directe sur R2
        au lieu de 4 lectures par plages ; le fichier unique reste là en secours (anciennes versions, étalement). */
-    const ONE = [];
-    for (let k = 0; k < weeks.length; k++) {
-      const parts = [cz[0], cz[1], cz[cz.length - 1], cz[2 + k]]; // b, g, c, w[k]
-      const tot1 = parts.reduce((a, c) => a + c.length, 0), one = new Uint8Array(tot1), o1 = [];
-      { let o = 0; for (const c of parts) { one.set(c, o); o1.push([o, c.length]); o += c.length; } }
-      const d1 = await sha7(one), h1 = [...d1.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key1 = `idx/${f.id}/o/${h1}.json`;
-      used.add(key1);
-      if (!have.has(key1)) { have.add(key1); wb += one.length; written++; await B.put(key1, one, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } }); }
-      ONE.push({ h: h1, b: o1[0], g: o1[1], c: o1[2], w: o1[3] });
-    }
-    PACKS[HF] = { enc, b: offs[0], g: offs[1], c: offs[offs.length - 1], w: offs.slice(2, offs.length - 1), nG: Gset.size, one: ONE };
+    const ONE = []; /* v374 : plus de fichier combiné par semaine, commun dupliqué supprimé */
+    PACKS[HF] = { enc, b: offs[0], g: offs[1], c: offs[offs.length - 1], w: offs.slice(2, offs.length - 1), nG: Gset.size };
     weeks.forEach((w, k) => { for (const [y] of w) RT[y] = HF + '@' + k; });
   }
   // Déploiement étalé (Réglages : sur 1 à 7 jours) : l'ancien fichier du moteur reste valable pour les jours qu'il couvre ;
