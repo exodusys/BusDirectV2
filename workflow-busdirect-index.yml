@@ -12,6 +12,9 @@ on:
       what:
         description: 'gtfs, adresses, consommation ou publication'
         default: 'gtfs'
+      force:
+        description: 'oui = réindexer même les sources inchangées'
+        default: 'non'
   repository_dispatch:
     types: [busdirect-index, busdirect-geo]   # déclenché par la page Sources
 
@@ -38,7 +41,8 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: busdirect-gtfs
           R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}   # « busdirect-public » une fois créé (variable du dépôt)
-          PARALLEL: 1   # une source à la fois : la suivante attend la fin de l’indexation de la précédente
+          PARALLEL: 2   # v381 : deux sources à la fois (les gros fichiers restent sérialisés dans gtfs.js)
+          BD_FORCE: ${{ github.event.inputs.force }}   # v381 : oui = forcer même inchangées
           UV_THREADPOOL_SIZE: 16   # compression gzip sur tous les cœurs
 
       - name: Publier les listes et le fichier de démarrage groupé

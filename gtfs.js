@@ -115,10 +115,23 @@ async function sha7(u) { // empreinte : module natif sous Node (plus rapide), We
   return new Uint8Array(await crypto.subtle.digest('SHA-1', concat7(u))).subarray(0, 8);
 }
 // Moteur rapide : Brotli niveau max (≈ 20 % plus petit que gzip) quand l'indexation tourne sur GitHub (Node) ; gzip sinon
+/* v381 : Brotli 11 en parallèle, au plus 8 compressions à la fois toutes sources
+   et régions confondues (threadpool Node), au lieu d'une seule en série. */
+let brBusy = 0; const brWait = [];
+const brSlot = () => (brBusy < 8 ? (brBusy++, Promise.resolve()) : new Promise((r) => brWait.push(r)));
+const brFree = () => { const r = brWait.shift(); if (r) r(); else brBusy--; };
 async function packEngine(raw) {
   if (typeof process !== 'undefined' && process.versions?.node) { zlib7 ||= await import('node:' + 'zlib'); const Z = zlib7.constants;
-    return new Promise((res, rej) => zlib7.brotliCompress(raw, { params: { [Z.BROTLI_PARAM_QUALITY]: 11, [Z.BROTLI_PARAM_LGWIN]: 24, [Z.BROTLI_PARAM_SIZE_HINT]: raw.length } }, (e, b) => (e ? rej(e) : res({ b: new Uint8Array(b.buffer, b.byteOffset, b.length), enc: 'br' })))); }
+    await brSlot();
+    try { return await new Promise((res, rej) => zlib7.brotliCompress(raw, { params: { [Z.BROTLI_PARAM_QUALITY]: 11, [Z.BROTLI_PARAM_LGWIN]: 24, [Z.BROTLI_PARAM_SIZE_HINT]: raw.length } }, (e, b) => (e ? rej(e) : res({ b: new Uint8Array(b.buffer, b.byteOffset, b.length), enc: 'br' })))); }
+    finally { brFree(); } }
   return { b: await gzip7(raw), enc: 'gzip' };
+}
+/* v381 : exécute fn sur chaque élément, au plus n à la fois, ordre des résultats gardé */
+async function pool7(items, n, fn) {
+  const out = new Array(items.length); let nx = 0;
+  await Promise.all([...Array(Math.min(n, items.length || 1))].map(async () => { while (nx < items.length) { const i = nx++; out[i] = await fn(items[i], i); } }));
+  return out;
 }
 // Fichiers d'index : Brotli niveau max sous Node (GitHub) ; gzip sinon
 async function pack7(raw) {
@@ -487,12 +500,16 @@ async function buildIndexInner(B, f, progress) {
       dl.forEach(([, L], di) => { for (const x of L) { const i = gE.idxOf.get(x); if (i == null) continue; const pI = gi2p[i]; cal[pI * bpp + (di >> 3)] |= 1 << (di & 7); } });
       const b64c = (ta) => { const u = new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength); if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); };
       const calRaw = new TextEncoder().encode(JSON.stringify({ d0: dl[0][0], nd: nD, np: nP, w: nP < 65536 ? 2 : 4, p: b64c(nP < 65536 ? Uint16Array.from(gi2p) : gi2p), c: b64c(cal) }));
-      for (const w of weeks) { const own = new Set(); for (const [, L] of w) for (const x of L) if (!Gset.has(x)) own.add(x);
+      /* v381 : morceaux de semaine encodés en parallèle (4), ordre gardé */
+      const weekRaws = await pool7(weeks, 4, async (w) => { const own = new Set(); for (const [, L] of w) for (const x of L) if (!Gset.has(x)) own.add(x);
         const oE = await encSet(own, w.map(([y, L]) => [y, L.filter((x) => !Gset.has(x))])), hv = [], pv = (x) => { x >>>= 0; while (x > 127) { hv.push((x & 127) | 128); x >>>= 7; } hv.push(x); };
         pv(0); /* plus de listes des courses communes : le calendrier (morceau « c ») les donne */
-        const wr = new Uint8Array(hv.length + oE.raw.length); wr.set(hv); wr.set(oE.raw, hv.length); raws.push(wr); }
+        const wr = new Uint8Array(hv.length + oE.raw.length); wr.set(hv); wr.set(oE.raw, hv.length); return wr; });
+      raws.push(...weekRaws);
       raws.push(calRaw); /* dernier morceau : calendrier des courses communes */
-      let enc = 'br'; const cz = []; for (const r of raws) { const pk = await packEngine(r); enc = pk.enc; cz.push(pk.b); }
+      /* v381 : tous les morceaux compressés en parallèle (Brotli 11, semaphore global) */
+      const pks = await pool7(raws, 8, (r) => packEngine(r));
+      let enc = pks.length ? pks[pks.length - 1].enc : 'br'; const cz = pks.map((pk) => pk.b);
       const tot = cz.reduce((a, c) => a + c.length, 0), file = new Uint8Array(tot), offs = []; { let o = 0; for (const c of cz) { file.set(c, o); offs.push([o, c.length]); o += c.length; } }
       const dF = await sha7(file), HF = [...dF.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), keyF = `idx/${f.id}/o/${HF}.json`; used.add(keyF);
       if (!have.has(keyF)) { RTB[HF] = file.length; have.add(keyF); wb += file.length; written++; await B.put(keyF, file, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } }); }
@@ -511,9 +528,11 @@ async function buildIndexInner(B, f, progress) {
       weeks.forEach((w, k) => { for (const [y] of w) RT[y] = HF + '@' + k; });
     } else {
       await progress(99, 'Moteur rapide : ' + zoneSet.size + ' régions');
-      for (const z of [...zoneSet].sort()) {
+      /* v381 : régions en parallèle, 2 à la fois (prudence mémoire ; le Brotli
+         global reste borné à 8). RT/PACKS/used/have : clés distinctes par région. */
+      await pool7([...zoneSet].sort(), 2, async (z) => {
         const dl = dayList.map(([y, L]) => [y, L.filter((x) => patZones[patOf[x >> 2]].includes(z))]);
-        if (!dl.some(([, L]) => L.length)) continue;
+        if (!dl.some(([, L]) => L.length)) return; /* v381 : fonction de région */
         const inSub = new Uint8Array(nS), seenPat = new Set();
         for (const [, L] of dl) for (const x of L) { const pi = patOf[x >> 2]; if (!seenPat.has(pi)) { seenPat.add(pi); for (const i of patStops[pi]) inSub[i] = 1; } }
         const b64Z = (ta) => { const u = new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength); if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); };
@@ -522,7 +541,7 @@ async function buildIndexInner(B, f, progress) {
         const bRaw = new TextEncoder().encode(JSON.stringify({ v: 5, base: 1, s: XSz, r: routes, h: heads, c: XC }));
         const { HF, weeks } = await buildPack(dl, bRaw);
         weeks.forEach((w, k) => { for (const [y] of w) (RT[y] ||= {})[z] = HF + '@' + k; });
-      }
+      });
     }
   }
   // Déploiement étalé (Réglages : sur 1 à 7 jours) : l'ancien fichier du moteur reste valable pour les jours qu'il couvre ;

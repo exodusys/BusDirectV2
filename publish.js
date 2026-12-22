@@ -47,13 +47,28 @@ async function sliceOf(env, key, [off, len]) {
   if (u.length !== len) throw new Error('morceau tronqué : ' + key + ' @' + off + ' (' + u.length + '/' + len + ')');
   return u;
 }
+/* v381 : au plus n tâches à la fois, ordre des résultats gardé */
+async function poolP(items, n, fn) {
+  const out = new Array(items.length); let nx = 0;
+  await Promise.all([...Array(Math.min(n, items.length || 1))].map(async () => { while (nx < items.length) { const i = nx++; out[i] = await fn(items[i], i); } }));
+  return out;
+}
+const headTag = async (env, k) => { const h = await env.BUCKET.head(k).catch(() => null); return h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'; };
+
 export async function combineEngines(env) {
   let made = 0, metas = 0;
-  for (const f of (await getConfig(env)).filter((x) => x.kind === 'static')) {
+  /* v381 : un meta déjà vérifié (même empreinte R2) n'est plus relu à chaque
+     publication ; seules les sources dont le meta a changé sont retraitées, 3 à la fois. */
+  const done = JSON.parse((await env.CFG.get('combine_done').catch(() => null)) || '{}');
+  let doneDirty = false;
+  const statics = (await getConfig(env)).filter((x) => x.kind === 'static');
+  await poolP(statics, 3, async (f) => {
+    const tag = await headTag(env, 'idx/' + f.id + '/meta.json');
+    if (tag === '-' || done[f.id] === tag) return;
     const mo = await env.BUCKET.get('idx/' + f.id + '/meta.json').catch(() => null);
-    if (!mo) continue;
+    if (!mo) return;
     const meta = await gunzipJson(mo).catch(() => null);
-    if (!meta || !meta.rtPacks) continue;
+    if (!meta || !meta.rtPacks) { done[f.id] = tag; doneDirty = true; return; }
     let changed = false;
     for (const [HF, P] of Object.entries(meta.rtPacks)) {
       if (!P || !Array.isArray(P.w) || !P.b || !P.g || !P.c) continue;
@@ -79,8 +94,11 @@ export async function combineEngines(env) {
       await env.BUCKET.put('idx/' + f.id + '/meta.json', JSON.stringify(meta),
         { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
       metas++;
-    }
-  }
+      done[f.id] = await headTag(env, 'idx/' + f.id + '/meta.json');
+    } else done[f.id] = tag;
+    doneDirty = true;
+  });
+  if (doneDirty) await env.CFG.put('combine_done', JSON.stringify(done)).catch(() => {});
   return { made, metas };
 }
 
@@ -90,7 +108,6 @@ export async function combineEngines(env) {
 // source, index des pays, manifestes adresses & lieux, couleurs Europe). L'app le lit directement sur R2,
 // en une seule demande. Écrits seulement quand quelque chose a changé (empreintes vérifiées par head).
 export async function publishPub(env) {
-  await combineEngines(env).catch((e) => console.warn('moteurs combinés : ' + e.message));
   const [cfg, st] = await Promise.all([getConfig(env), getStatus(env)]);
   const feedsArr = cfg.map(({ auth, headers, ...f }) => f);
   /* v351 : régions dont le fichier régional existe vraiment sur R2, listées dans
@@ -111,17 +128,57 @@ export async function publishPub(env) {
       cursor = l.truncated ? l.cursor : null;
     } while (cursor);
   } catch (e) { console.warn('publication : liste des régions impossible : ' + e.message); }
-  const searchArr = [];
-  for (const f of cfg.filter((x) => x.kind === 'static' && st[x.id]?.search)) {
-    let bbox = null;
-    try { const mo = await env.BUCKET.get(`idx/${f.id}/meta.json`); if (mo) bbox = (await gunzipJson(mo))?.bbox || null; } catch {}
-    searchArr.push({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at, bbox, regs: regsByCc[String(f.country || '').toUpperCase()] || [] });
+  const feeds = JSON.stringify(feedsArr);
+  /* v381 : signature calculée sur les empreintes (head) AVANT de relire les meta.
+     Rien n'a changé = publication terminée en quelques head, sans relire aucun meta
+     ni réécrire aucun fichier pays/région. Seuls les meta modifiés sont relus ensuite. */
+  const statics = cfg.filter((f) => f.kind === 'static');
+  const ccOf = (f) => String(f.country || '').toUpperCase();
+  const headKeys = [...statics.map((f) => `idx/${f.id}/meta.json`), 'geo/index.json',
+    ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
+    ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
+  const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
+  const sigOf = (heads) => 'v381|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
+  let heads = await poolP(headKeys, 8, async (k) => k + '=' + (await headTag(env, k)));
+  let sig = sigOf(heads);
+  if ((await env.CFG.get('pub_sig')) === sig) {
+    /* v320 : signature à jour ne suffit pas, vérifier que les fichiers régionaux existent. */
+    let missing = 0;
+    try {
+      const gi = await (async () => { const o = await env.BUCKET.get('geo/index.json').catch(() => null); return o ? gunzipJson(o).catch(() => null) : null; })();
+      const ccsG = Object.keys(gi?.countries || {}).filter((c) => c !== 'EU');
+      await poolP(ccsG, 4, async (cc) => {
+        const mo = await env.BUCKET.get(`geo/${cc}/manifest.json`).catch(() => null);
+        const man = mo ? await gunzipJson(mo).catch(() => null) : null;
+        const have = new Set(regsByCc[cc] || []);
+        for (const rk of Object.keys(man?.engine?.reg || {})) if (!have.has(rk)) missing++;
+        if (Object.keys(man?.engine?.reg || {}).length && !(await env.BUCKET.head(`pub/country/${cc}.bin`).catch(() => null))) missing++;
+      });
+    } catch {}
+    if (!missing) { console.log('publication : rien de modifié, aucun meta relu, aucun fichier réécrit'); return false; }
+    console.warn(`publication : ${missing} fichier(s) régional(aux) manquant(s) malgré signature à jour, republication`);
   }
-  const feeds = JSON.stringify(feedsArr), search = JSON.stringify(searchArr);
+  let combineOk = true;
+  const comb = await combineEngines(env).catch((e) => { combineOk = false; console.warn('moteurs combinés : ' + e.message); return { made: 0, metas: 0 }; });
+  if (comb.metas) { /* meta réécrits par le rattrapage : signature recalculée sur les nouvelles empreintes */
+    heads = await poolP(headKeys, 8, async (k) => k + '=' + (await headTag(env, k)));
+    sig = sigOf(heads);
+  }
+  /* v381 : chaque meta lu une seule fois (4 à la fois), réutilisé pour la liste de
+     recherche (bbox) et pour le groupé, au lieu de deux lectures dont une en série. */
+  const metaById = new Map();
+  await poolP(statics, 4, async (f) => {
+    const mo = await env.BUCKET.get(`idx/${f.id}/meta.json`).catch(() => null);
+    metaById.set(f.id, mo ? await gunzipJson(mo).catch(() => null) : null);
+  });
+  const searchArr = [];
+  for (const f of statics.filter((x) => st[x.id]?.search)) {
+    searchArr.push({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at, bbox: metaById.get(f.id)?.bbox || null, regs: regsByCc[String(f.country || '').toUpperCase()] || [] });
+  }
+  const search = JSON.stringify(searchArr);
   // Recherche d'arrêts : fichiers individuels en gzip, lus par le téléphone seulement à la première
-  // recherche. Ils ne sont plus dans le démarrage groupé (v313 : l'Allemagne seule pesait 14,6 Mo
-  // décompressés, démarrage groupé mesuré à 23,5 Mo / 7,3 Mo gzip le 2026-12-20).
-  await Promise.all(cfg.filter((f) => f.kind === 'static' && st[f.id]?.search).map(async (f) => {
+  // recherche. Ils ne sont plus dans le démarrage groupé (v313).
+  await poolP(cfg.filter((f) => f.kind === 'static' && st[f.id]?.search), 4, async (f) => {
     const k = `idx/${f.id}/search.json`;
     try {
       const h = await env.BUCKET.head(k).catch(() => null);
@@ -132,38 +189,7 @@ export async function publishPub(env) {
       const gz = await new Response(new Blob([JSON.stringify(j)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
       await env.BUCKET.put(k, gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } });
     } catch (e) { console.warn('search gzip ' + f.id + ' : ' + e.message); }
-  }));
-  /* v316 : la signature couvre aussi les manifestes pays et les index pfaedle des sources
-     statiques, sinon un manifeste ou un index pfaedle nouveau (geo/index.json inchangé)
-     ne reconstruisait pas les fichiers pays/région. Manifestes dédupliqués par pays. */
-  const statics = cfg.filter((f) => f.kind === 'static');
-  const ccOf = (f) => String(f.country || '').toUpperCase();
-  const headKeys = [...statics.map((f) => `idx/${f.id}/meta.json`), 'geo/index.json',
-    ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
-    ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
-  const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
-  const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sig = 'v380|' /* v380 : publication automatique après indexation */ + '' + '|' + /* v357 : signature bumpée, sinon la publication saute le meta allégé v355 (run #495 sans effet) */ [feeds, search, 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
-  if ((await env.CFG.get('pub_sig')) === sig) {
-    /* v320 : signature à jour ne suffit pas. Le 2026-12-20, la publication de 21 h 28 (code v315)
-       avait relu l'ancien manifeste sans régions, enregistré la signature, et aucun
-       pub/region/*.bin n'existait ; le correctif v317 déployé à 21 h 43 n'a été suivi
-       d'aucune publication, donc rien n'a été créé. Ici on vérifie que chaque région du
-       manifeste courant a bien son fichier régional, sinon on republie. */
-    let missing = 0;
-    try {
-      const gi = await (async () => { const o = await env.BUCKET.get('geo/index.json').catch(() => null); return o ? gunzipJson(o).catch(() => null) : null; })();
-      for (const cc of Object.keys(gi?.countries || {}).filter((c) => c !== 'EU')) {
-        const mo = await env.BUCKET.get(`geo/${cc}/manifest.json`).catch(() => null);
-        const man = mo ? await gunzipJson(mo).catch(() => null) : null;
-        for (const rk of Object.keys(man?.engine?.reg || {}))
-          if (!(await env.BUCKET.head(`pub/region/${cc}_${rk}.bin`).catch(() => null))) missing++;
-        if (Object.keys(man?.engine?.reg || {}).length && !(await env.BUCKET.head(`pub/country/${cc}.bin`).catch(() => null))) missing++; /* v332 : couleurs Europe hors fichier pays/région (demande de Chris) */
-      }
-    } catch {}
-    if (!missing) return false;
-    console.warn(`publication : ${missing} fichier(s) régional(aux) manquant(s) malgré signature à jour, republication`);
-  }
+  });
   // Ancien fichier groupé : ses entrées géographiques sont reprises si leur relecture échoue
   // (décompression Brotli impossible dans certains navigateurs), pour ne jamais publier un groupé incomplet.
   let prevFiles = {};
@@ -171,14 +197,14 @@ export async function publishPub(env) {
   const gset = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
   const files = { 'pub/feeds.json': feedsArr, 'pub/search.json': searchArr, 'pub/settings.json': { showMapBtn: gset.showMapBtn !== false } }; /* v336 : réglage global bouton Carte, lu par chaque utilisateur dans le groupé */
   const readJson = async (k) => { const o = await env.BUCKET.get(k).catch(() => null); return o ? gunzipJson(o).catch(() => null) : null; };
-  await Promise.all(cfg.filter((f) => f.kind === 'static').map(async (f) => {
-    const meta = await readJson(`idx/${f.id}/meta.json`);
+  for (const f of statics) { /* v381 : meta déjà lus, aucune relecture */
+    const meta = metaById.get(f.id);
     if (meta) { const { tiles, rtHist, months, ...slim } = meta; /* v371 : agencies gardées, nécessaires aux couleurs */
       /* v379 : garde-fou, un meta sans agencies ne doit jamais écraser les couleurs :
          reprendre les exploitants du groupé précédent s'ils existent. */
       if (!slim.agencies || !Object.keys(slim.agencies).length) { const prevAg = prevFiles[`idx/${f.id}/meta.json`]?.agencies; if (prevAg && Object.keys(prevAg).length) slim.agencies = prevAg; else console.warn(`publication : meta ${f.id} sans agencies, couleurs des lignes en danger`); }
       files[`idx/${f.id}/meta.json`] = { ...slim, showMapBtn: files['pub/settings.json'].showMapBtn }; } /* v355 : meta allégé dans le groupé (Chris) */ /* v342 : état du bouton Carte lu avec le flux GTFS, une seule demande (Chris) */ else if (prevFiles[`idx/${f.id}/meta.json`]) files[`idx/${f.id}/meta.json`] = prevFiles[`idx/${f.id}/meta.json`];
-  }));
+  }
   let incomplete = false; /* v320 : manifeste relu en repli ou région non écrite = signature NON enregistrée, la prochaine publication réessaie au lieu de rester bloquée */
   const geoIndex = await readJson('geo/index.json') || prevFiles['geo/index.json'] || null;
   if (geoIndex) {
@@ -256,9 +282,29 @@ export async function publishPub(env) {
     await env.BUCKET.put(key, out, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=30' } });
     return out.length;
   };
+  /* v381 : un pays dont les entrées n'ont pas changé (meta, manifeste, index et
+     packs pfaedle, réglage Carte) ne voit ni ses sections relues ni ses fichiers
+     région/pays réécrits. Signature par pays gardée dans cfg/pub_bin_sigs. */
+  const binSigs = JSON.parse((await env.CFG.get('pub_bin_sigs').catch(() => null)) || '{}');
+  let binSigsDirty = false;
+  const headOf = new Map(heads.map((h) => { const i = h.lastIndexOf('='); return [h.slice(0, i), h.slice(i + 1)]; }));
   for (const cc of ccs) {
     const man = files[`geo/${cc}/manifest.json`]; const regs = man?.engine?.reg || {};
     if (!Object.keys(regs).length) continue;
+    const idsCc = cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id);
+    const mapOnCc = files['pub/settings.json']?.showMapBtn !== false;
+    const packKeys = mapOnCc ? Object.keys(regs).flatMap((rk) => idsCc.map((id) => `geo/${cc}/pfaedle/${id}/reg/${rk}.br`)) : [];
+    const packHeads = await poolP(packKeys, 8, async (k) => k + '=' + (await headTag(env, k)));
+    const binSig = ['v381', cc, 'map:' + mapOnCc, headOf.get(`geo/${cc}/manifest.json`) || '-',
+      ...idsCc.map((id) => headOf.get(`idx/${id}/meta.json`) || '-'),
+      ...idsCc.map((id) => headOf.get(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`) || '-'),
+      JSON.stringify(Object.entries(regs).map(([rk, r]) => [rk, r.h || ''])), ...packHeads]
+      .join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + '';
+    if (binSigs[cc] === binSig && (regsByCc[cc] || []).length >= Object.keys(regs).length
+        && await env.BUCKET.head(`pub/country/${cc}.bin`).catch(() => null)) {
+      console.log(`publication : ${cc} inchangé, fichiers région/pays non réécrits`);
+      continue;
+    }
     const countryObj = await env.BUCKET.get(`pub/country/${cc}.json`).catch(() => null);
     const countryBytes = countryObj ? new Uint8Array(await countryObj.arrayBuffer()) : null;
     const ids = cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id);
@@ -267,19 +313,29 @@ export async function publishPub(env) {
     const mapOn = files['pub/settings.json']?.showMapBtn !== false; /* v347 : carte désactivée = ni chemins à pied ni tracés dans le fichier téléchargé */
     if (mapOn)     for (const id of ids) { const b = await readSection(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`); if (b) common[`geo/${cc}/pfaedle/${id}/shapes-index.json.br`] = b; }
     const countrySections = { ...common };
-    for (const [rk, r] of Object.entries(regs)) {
+    let ccIncomplete = false;
+    /* v381 : régions écrites en parallèle (4), sections lues une seule fois (secCache) */
+    await poolP(Object.entries(regs), 4, async ([rk, r]) => {
       const sections = { ...common };
       const add = async (key, into) => { const b = await readSection(key); if (b) into[key] = b; };
       if (mapOn && r.h) { await add(`geo/${cc}/o/${r.h}.bin`, sections); await add(`geo/${cc}/o/${r.h}.bin`, countrySections); }
       if (mapOn) for (const id of ids) { await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, sections); await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, countrySections); }
-      if (Object.keys(sections).length < (mapOn ? 2 : 1)) { incomplete = true; console.warn(`publication : région ${cc}_${rk} non écrite (sections insuffisantes)`); continue; }
+      if (Object.keys(sections).length < (mapOn ? 2 : 1)) { ccIncomplete = true; console.warn(`publication : région ${cc}_${rk} non écrite (sections insuffisantes)`); return; }
       await writeBin(`pub/region/${cc}_${rk}.bin`, cc, rk, sections);
-    }
+    });
+    if (ccIncomplete) incomplete = true;
     if (Object.keys(countrySections).length < (mapOn ? 2 : 1)) { incomplete = true; console.warn(`publication : fichier pays ${cc} non écrit (sections insuffisantes)`); continue; }
     const n = await writeBin(`pub/country/${cc}.bin`, cc, null, countrySections);
     console.log(`publication : pub/country/${cc}.bin ${n} octets, ${Object.keys(regs).length} régions`);
+    if (!ccIncomplete) { binSigs[cc] = binSig; binSigsDirty = true;
+      /* v381 : les régions viennent d'être écrites, la signature enregistrée doit
+         déjà les compter, sinon la publication suivante republie pour rien. */
+      regsByCc[cc] = [...new Set([...(regsByCc[cc] || []), ...Object.keys(regs)])].sort();
+      sig = sigOf(heads);
+    }
   }
-  if (incomplete) console.warn('publication incomplète : signature non enregistrée, réessai à la prochaine publication');
+  if (binSigsDirty) await env.CFG.put('pub_bin_sigs', JSON.stringify(binSigs)).catch(() => {});
+  if (incomplete || !combineOk) console.warn('publication incomplète : signature non enregistrée, réessai à la prochaine publication');
   else await env.CFG.put('pub_sig', sig);
   return true;
 }

@@ -29,7 +29,7 @@ export async function setStatus(env, id, val) {
 }
 // Suppression : la source quitte la configuration, ses fichiers R2 partent à la corbeille
 export async function deleteFeeds(env, ids) {
-  ids = new Set(ids);
+  ids = new Set(ids); cfgCache = null; /* v381 */
   const cfg = await getConfig(env);
   await env.CFG.put('feeds', JSON.stringify(cfg.filter((f) => !ids.has(f.id))));
   await locked(async () => { const st = await getStatus(env); ids.forEach((id) => delete st[id]); await env.CFG.put('status', JSON.stringify(st)); });
@@ -46,7 +46,13 @@ export async function deleteFeeds(env, ids) {
   await sweepGtfs(env).catch(() => {});
   return ids.size;
 }
-const stillInstalled = async (env, id) => (await getConfig(env)).some((f) => f.id === id);
+/* v381 : liste des sources gardée 15 s en mémoire (la progression la relisait à chaque
+   signalement, en série sur R2) ; une suppression est vue au plus 15 s plus tard. */
+let cfgCache = null;
+const stillInstalled = async (env, id) => {
+  if (!cfgCache || Date.now() - cfgCache.at > 15000) cfgCache = { at: Date.now(), ids: new Set((await getConfig(env)).map((f) => f.id)) };
+  return cfgCache.ids.has(id);
+};
 class Cancelled extends Error {}
 
 export async function refreshOne(env, f, force = false) {
@@ -100,10 +106,15 @@ async function refreshInner(env, f, force) {
     if (!(await env.BUCKET.head('gtfs/' + f.id + '.zip'))) return { id: f.id, status: 'erreur fichier importé introuvable dans R2' };
     const m = JSON.parse((await env.CFG.get('meta:' + f.id)) || '{}');
     const cur = await env.BUCKET.get(`idx/${f.id}/meta.json`);
-    if (!force && m.indexed && cur && (await cur.json()).fmt === INDEX_FMT && !(await rtStale(env, f.id))) return { id: f.id, status: 'inchangé' };
+    const curM = cur ? await cur.json().catch(() => null) : null;
+    const zipHead = await env.BUCKET.head('gtfs/' + f.id + '.zip').catch(() => null);
+    const zipTag = zipHead ? (zipHead.httpEtag || '') + ':' + (zipHead.size || 0) : null;
+    /* v381 : fichier importé inchangé (même empreinte R2) = pas de réindexation ;
+       remplacé à la main = empreinte différente, réindexé même sans forçage. */
+    if (!force && m.indexed && (!m.zipTag || m.zipTag === zipTag) && curM && curM.fmt === INDEX_FMT && curM.agencies && Object.keys(curM.agencies).length && !(await rtStale(env, f.id))) return { id: f.id, status: 'inchangé' };
     await prog(30, 'Indexation du fichier importé');
     const stats = await buildIndex(env.BUCKET, f, prog);
-    await env.CFG.put('meta:' + f.id, JSON.stringify({ indexed: true, updated: m.updated || new Date().toISOString() }));
+    await env.CFG.put('meta:' + f.id, JSON.stringify({ indexed: true, zipTag, updated: m.updated || new Date().toISOString() }));
     return { id: f.id, status: 'indexé (fichier importé)', ...stats };
   }
   await prog(5, 'Téléchargement du fichier');
@@ -165,6 +176,23 @@ async function refreshInner(env, f, force) {
   }
   else body = await r.arrayBuffer();
   if (!(len || body.byteLength)) return { id: f.id, status: 'erreur fichier vide' };
+  /* v381 : empreinte du zip fournisseur. Beaucoup de fournisseurs ignorent ETag /
+     If-Modified-Since et renvoient le même fichier en 200 : si l'empreinte est celle
+     déjà indexée, le moteur est à jour et agencies présents, on saute l'indexation
+     (le forçage manuel, pending ou BD_FORCE, passe outre). */
+  let zipHash = null;
+  if (body && body.byteLength && typeof crypto !== 'undefined' && crypto.subtle) {
+    try { const d = await crypto.subtle.digest('SHA-256', body); zipHash = [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, '0')).join(''); } catch {}
+  }
+  if (!force && zipHash && meta.zipHash === zipHash && !stale) {
+    const m = await env.BUCKET.get(`idx/${f.id}/meta.json`).catch(() => null);
+    const mm = m ? await m.json().catch(() => null) : null;
+    if (mm && mm.fmt === INDEX_FMT && mm.agencies && Object.keys(mm.agencies).length) {
+      await env.CFG.put(metaKey, JSON.stringify({ ...meta, etag: r.headers.get('ETag') || meta.etag, lastModified: r.headers.get('Last-Modified') || meta.lastModified, zipHash, nozip: true }));
+      console.log(f.id + ' : zip inchangé (empreinte identique), indexation sautée');
+      return { id: f.id, status: 'inchangé' };
+    }
+  }
   await env.BUCKET.put('gtfs/' + f.id + '.zip', body, {
     httpMetadata: { contentType: 'application/zip' },
     customMetadata: { source: f.url, license: f.license || '', attribution: f.attribution || '' },
@@ -172,12 +200,13 @@ async function refreshInner(env, f, force) {
   await env.CFG.put(metaKey, JSON.stringify({
     etag: r.headers.get('ETag'),
     lastModified: r.headers.get('Last-Modified'),
+    zipHash, /* v381 */
     updated: new Date().toISOString(),
   }));
   await prog(30, 'Fichier enregistré, indexation…');
   const stats = await buildIndex(env.BUCKET, f, prog);
   // Le zip n'est plus utile une fois indexé (il sera retéléchargé à la prochaine mise à jour) : on libère la place dans R2
-  await env.CFG.put(metaKey, JSON.stringify({ etag: r.headers.get('ETag'), lastModified: r.headers.get('Last-Modified'), updated: new Date().toISOString(), nozip: true }));
+  await env.CFG.put(metaKey, JSON.stringify({ etag: r.headers.get('ETag'), lastModified: r.headers.get('Last-Modified'), zipHash, updated: new Date().toISOString(), nozip: true })); /* v381 : empreinte gardée pour sauter la prochaine indexation si le zip est identique */
   return { id: f.id, status: 'mis à jour', dropZip: true, ...stats };
 }
 
@@ -186,7 +215,12 @@ async function refreshInner(env, f, force) {
 // Taille du lot réglable avec la variable d'environnement BATCH, 10 par défaut.
 const MAX_RUN_MS = 50e3;
 // Fréquence de mise à jour automatique choisie dans sources.html (heures ; 0 = jamais). Défaut : chaque jour.
-export async function getSettings(env) { return { updateHours: 24, rtDays: 7, rtBlock: 1, rtSpread: 1, ...JSON.parse((await env.CFG.get('settings')) || '{}') }; }
+let setCache = null; /* v381 : réglages Sources relus au plus toutes les 15 s pendant un lot */
+export async function getSettings(env) {
+  if (setCache && Date.now() - setCache.at < 15000) return setCache.v;
+  const v = { updateHours: 24, rtDays: 7, rtBlock: 1, rtSpread: 1, ...JSON.parse((await env.CFG.get('settings')) || '{}') };
+  setCache = { at: Date.now(), v }; return v;
+}
 export async function runBatch(env, opt = {}) {
   const BATCH = opt.batch || +env.BATCH || 10, t0 = Date.now(), MAX_MS = opt.maxMs || MAX_RUN_MS;
   // Verrou : évite que deux exécutions traitent les mêmes sources en même temps
@@ -199,20 +233,23 @@ export async function runBatch(env, opt = {}) {
   const S = await getSettings(env);
   console.log('Réglages Sources : mise à jour ' + (+S.updateHours ? 'toutes les ' + S.updateHours + ' h' : 'manuelle') + ', validité du moteur ' + ((S.rtDays ?? 7) === 0 ? 'totale' : (S.rtDays ?? 7) + ' jours') + ', morceau téléphone ' + (+S.rtBlock || 1) + ' jour(s)');
   const hrs = +S.updateHours || 0, MAX_AGE = hrs > 0 ? (hrs - 0.5) * 3600e3 : 0; // ½ h de marge (passage horaire)
-  const todo = [...new Set([...pending.filter((id) => byId.has(id)),
+  const todo = opt.forceAll ? feeds.map((f) => f.id) /* v381 : forçage manuel (workflow, force=oui) : tout, même inchangé */ : [...new Set([...pending.filter((id) => byId.has(id)),
     ...feeds.filter((f) => !st[f.id]).map((f) => f.id),
     ...feeds.filter((f) => st[f.id] && !st[f.id].running && st[f.id].fmt !== INDEX_FMT && !/^erreur/.test(st[f.id].status || '')).map((f) => f.id), // ancien format d'index
     ...feeds.filter((f) => st[f.id] && !st[f.id].running && st[f.id].fmt === INDEX_FMT && st[f.id].search == null && !/^erreur/.test(st[f.id].status || '')).map((f) => f.id), // fichier de recherche des arrêts à créer
     ...feeds.filter((f) => st[f.id]?.running && (st[f.id].beat ? now - +new Date(st[f.id].beat) > 10 * 60e3 : now - +new Date(st[f.id].startedAt) > 60 * 60e3)).map((f) => f.id), // interrompues (plus de nouvelles depuis 10 min)
     ...feeds.filter((f) => MAX_AGE > 0 && st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
   const lot = todo.slice(0, BATCH), res = [];
-  const done = [], PAR = 1; let next = 0; // une seule source à la fois (attend la fin de l'indexation avant la suivante) // plusieurs sources à la fois sur GitHub
+  /* v381 : sources en parallèle, limite prudente (2 par défaut sur GitHub, 3 max).
+     Les gros fichiers (> 30 Mo) restent sérialisés dans gtfs.js (heavyChain),
+     donc au plus un gros moteur en mémoire à la fois. */
+  const done = [], PAR = Math.max(1, Math.min(3, +opt.parallel || +env.PARALLEL || 1)); let next = 0;
   const lane = async () => {
     while (next < lot.length) {
       if (Date.now() - t0 > MAX_MS) return; // le reste passera au prochain passage
       if (+((await env.CFG.get('stop')) || 0) > t0) return; // arrêt demandé depuis sources.html
       const id = lot[next++];
-      res.push(await refreshOne(env, byId.get(id), pending.includes(id))); done.push(id);
+      res.push(await refreshOne(env, byId.get(id), !!opt.forceAll || pending.includes(id))); done.push(id);
     }
   };
   await Promise.all([...Array(Math.min(PAR, lot.length || 1))].map(lane));
@@ -299,8 +336,10 @@ export async function cleanOrphans(env, log = () => {}) {
   for (const f of cfg) keep.add(`gtfs/${f.id}.zip`);
   for (const f of rts) keep.add(`rt/${f.id}.pb`);
   const H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Array.isArray(v) ? v : Object.values(v));
+  const metas = new Map(); /* v381 : meta lus en parallèle (4 à la fois), plus en série */
+  { let nx = 0; await Promise.all([...Array(Math.min(4, statics.length || 1))].map(async () => { while (nx < statics.length) { const f = statics[nx++]; metas.set(f.id, await readJsonMaybe(B, `idx/${f.id}/meta.json`)); } })); }
   for (const f of statics) {
-    const m = await readJsonMaybe(B, `idx/${f.id}/meta.json`);
+    const m = metas.get(f.id);
     if (!m) { keepPrefix.push(`idx/${f.id}/`); continue; } // pas encore indexée ou meta illisible : on garde tout
     keep.add(`idx/${f.id}/meta.json`); keep.add(`idx/${f.id}/search.json`);
     const hashes = new Set();
