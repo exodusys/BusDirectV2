@@ -143,7 +143,7 @@ export async function publishPub(env) {
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sig = 'v371|' + /* v357 : signature bumpée, sinon la publication saute le meta allégé v355 (run #495 sans effet) */ [feeds, search, 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
+  const sig = 'v379|' /* v379 : republication forcée, agencies restaurés */ + '' + '|' + /* v357 : signature bumpée, sinon la publication saute le meta allégé v355 (run #495 sans effet) */ [feeds, search, 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
   if ((await env.CFG.get('pub_sig')) === sig) {
     /* v320 : signature à jour ne suffit pas. Le 2026-12-20, la publication de 21 h 28 (code v315)
        avait relu l'ancien manifeste sans régions, enregistré la signature, et aucun
@@ -173,7 +173,11 @@ export async function publishPub(env) {
   const readJson = async (k) => { const o = await env.BUCKET.get(k).catch(() => null); return o ? gunzipJson(o).catch(() => null) : null; };
   await Promise.all(cfg.filter((f) => f.kind === 'static').map(async (f) => {
     const meta = await readJson(`idx/${f.id}/meta.json`);
-    if (meta) { const { tiles, rtHist, months, ...slim } = meta; /* v371 : agencies gardées, nécessaires aux couleurs */ files[`idx/${f.id}/meta.json`] = { ...slim, showMapBtn: files['pub/settings.json'].showMapBtn }; } /* v355 : meta allégé dans le groupé (Chris) */ /* v342 : état du bouton Carte lu avec le flux GTFS, une seule demande (Chris) */ else if (prevFiles[`idx/${f.id}/meta.json`]) files[`idx/${f.id}/meta.json`] = prevFiles[`idx/${f.id}/meta.json`];
+    if (meta) { const { tiles, rtHist, months, ...slim } = meta; /* v371 : agencies gardées, nécessaires aux couleurs */
+      /* v379 : garde-fou, un meta sans agencies ne doit jamais écraser les couleurs :
+         reprendre les exploitants du groupé précédent s'ils existent. */
+      if (!slim.agencies || !Object.keys(slim.agencies).length) { const prevAg = prevFiles[`idx/${f.id}/meta.json`]?.agencies; if (prevAg && Object.keys(prevAg).length) slim.agencies = prevAg; else console.warn(`publication : meta ${f.id} sans agencies, couleurs des lignes en danger`); }
+      files[`idx/${f.id}/meta.json`] = { ...slim, showMapBtn: files['pub/settings.json'].showMapBtn }; } /* v355 : meta allégé dans le groupé (Chris) */ /* v342 : état du bouton Carte lu avec le flux GTFS, une seule demande (Chris) */ else if (prevFiles[`idx/${f.id}/meta.json`]) files[`idx/${f.id}/meta.json`] = prevFiles[`idx/${f.id}/meta.json`];
   }));
   let incomplete = false; /* v320 : manifeste relu en repli ou région non écrite = signature NON enregistrée, la prochaine publication réessaie au lieu de rester bloquée */
   const geoIndex = await readJson('geo/index.json') || prevFiles['geo/index.json'] || null;

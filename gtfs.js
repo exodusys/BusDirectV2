@@ -548,6 +548,12 @@ async function buildIndexInner(B, f, progress) {
   }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
+  /* v379 : agencies toujours écrits dans le meta, nécessaires aux couleurs des lignes.
+     Repli : ancien meta, puis identifiants d'exploitant des lignes, puis nom de la source.
+     Un meta sans agencies casse la correspondance des couleurs sur le téléphone. */
+  for (const [id, name] of Object.entries(oldMeta?.agencies || {})) if (!agencies[id]) agencies[id] = name;
+  for (const r of routes) { const id = r[5] || ''; if (!agencies[id]) agencies[id] = agencies[''] || id || f.name || f.id; }
+  if (!Object.keys(agencies).length) agencies[''] = f.name || f.id;
   const meta = { fmt: 15, rtz: 2, rtBase: RTBASE, rtPacks: PACKS, slim: SLIM, rtHist, rtEnd, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: f.rtDays ?? 7, rtb: +f.rtBlock || 1, h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
