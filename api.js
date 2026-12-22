@@ -1264,26 +1264,7 @@ async function rtPackFile(env, I, h, ymd) {
   CR('moteur : fichier unique ' + HF + ', morceau ' + (k + 1) + '/' + P.w.length);
   // Fichier combiné de la période (base + communes + calendrier + période) : UNE demande directe sur R2
   // au lieu de 4 lectures par plages. Secours : les plages du fichier unique (ancien index, étalement).
-  let parts = null;
-  const ONE = P.one && P.one[k];
-  if (ONE && ONE.h) {
-    const names = [['b', ONE.b], ['g', ONE.g], ['w' + k, ONE.w], ['c', ONE.c]];
-    if (names.every(([n]) => PACKMEM.has(I.id + '|' + HF + '|' + n))) {
-      parts = await Promise.all(names.map(([n]) => PACKMEM.get(I.id + '|' + HF + '|' + n)));
-    } else {
-      try {
-        const o = await env.BUCKET.get(`idx/${I.id}/o/${ONE.h}.json`);
-        if (!o) throw new Error('fichier combiné absent');
-        const all = new Uint8Array(await o.arrayBuffer());
-        parts = await Promise.all(names.map(async ([n, ol]) => {
-          if (!ol) return null;
-          const u = await unbr(all.subarray(ol[0], ol[0] + ol[1]), P.enc);
-          PACKMEM.set(I.id + '|' + HF + '|' + n, Promise.resolve(u));
-          return u;
-        }));
-      } catch (e) { parts = null; }
-    }
-  }
+  const parts = null; /* v374 : commun lu une fois par Range et gardé en cache, semaine seule ensuite */
   const [ub, ug, uw, uc] = parts ? [parts[0], parts[1], parts[2], parts[3]]
     : await Promise.all([packPart(env, I, HF, 'b', P.b, P.enc), packPart(env, I, HF, 'g', P.g, P.enc), packPart(env, I, HF, 'w' + k, P.w[k], P.enc), P.c ? packPart(env, I, HF, 'c', P.c, P.enc) : null]);
   // base (arrêts, lignes, directions, changements)
