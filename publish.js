@@ -108,6 +108,7 @@ export async function combineEngines(env) {
 // source, index des pays, manifestes adresses & lieux, couleurs Europe). L'app le lit directement sur R2,
 // en une seule demande. Écrits seulement quand quelque chose a changé (empreintes vérifiées par head).
 export async function publishPub(env) {
+  const pp = (pct, step) => env.onProgress && env.onProgress(pct, step).catch(() => {}); await pp(2, 'Publication : vérification des empreintes');
   const [cfg, st] = await Promise.all([getConfig(env), getStatus(env)]);
   const feedsArr = cfg.map(({ auth, headers, ...f }) => f);
   /* v351 : régions dont le fichier régional existe vraiment sur R2, listées dans
@@ -138,7 +139,7 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sigOf = (heads) => 'v381|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
+  const sigOf = (heads) => 'v382|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
   let heads = await poolP(headKeys, 8, async (k) => k + '=' + (await headTag(env, k)));
   let sig = sigOf(heads);
   if ((await env.CFG.get('pub_sig')) === sig) {
@@ -155,19 +156,19 @@ export async function publishPub(env) {
         if (Object.keys(man?.engine?.reg || {}).length && !(await env.BUCKET.head(`pub/country/${cc}.bin`).catch(() => null))) missing++;
       });
     } catch {}
-    if (!missing) { console.log('publication : rien de modifié, aucun meta relu, aucun fichier réécrit'); return false; }
+    if (!missing) { await pp(100, 'Publication : rien de modifié'); console.log('publication : rien de modifié, aucun meta relu, aucun fichier réécrit'); return false; }
     console.warn(`publication : ${missing} fichier(s) régional(aux) manquant(s) malgré signature à jour, republication`);
   }
   let combineOk = true;
-  const comb = await combineEngines(env).catch((e) => { combineOk = false; console.warn('moteurs combinés : ' + e.message); return { made: 0, metas: 0 }; });
+  await pp(15, 'Publication : moteurs combinés'); const comb = await combineEngines(env).catch((e) => { combineOk = false; console.warn('moteurs combinés : ' + e.message); return { made: 0, metas: 0 }; });
   if (comb.metas) { /* meta réécrits par le rattrapage : signature recalculée sur les nouvelles empreintes */
     heads = await poolP(headKeys, 8, async (k) => k + '=' + (await headTag(env, k)));
     sig = sigOf(heads);
   }
   /* v381 : chaque meta lu une seule fois (4 à la fois), réutilisé pour la liste de
      recherche (bbox) et pour le groupé, au lieu de deux lectures dont une en série. */
-  const metaById = new Map();
-  await poolP(statics, 4, async (f) => {
+  const metaById = new Map(); let metaDone = 0;
+  await poolP(statics, 4, async (f) => { await pp(25 + Math.round((metaDone / Math.max(1, statics.length)) * 35), 'Publication : lecture des meta ' + metaDone + '/' + statics.length); metaDone++;
     const mo = await env.BUCKET.get(`idx/${f.id}/meta.json`).catch(() => null);
     metaById.set(f.id, mo ? await gunzipJson(mo).catch(() => null) : null);
   });

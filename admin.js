@@ -229,7 +229,7 @@
       rt: f.kind === 'rt' ? { poll: f.poll !== false, gap: +f.rtGap || 30 } : undefined })) };
   }
   async function feedsFull() {
-    const [cfg, st, pend, rts] = await Promise.all([getConfig(), getStatus(), CFG.get('pending'), CFG.get('rt_state')]);
+    const [cfg, st, pend, rts, prog] = await Promise.all([getConfig(), getStatus(), CFG.get('pending'), CFG.get('rt_state'), CFG.get('progress').catch(() => null)]);
     const rtState = JSON.parse(rts || '{}'), pending = new Set(JSON.parse(pend || '[]')), sizes = {};
     let cursor; do { const l = await B.list({ prefix: 'gtfs/', cursor, limit: 1000 });
       l.objects.forEach((o) => (sizes[o.key.slice(5, -4)] = o.size)); cursor = l.truncated ? l.cursor : null; } while (cursor);
@@ -241,7 +241,7 @@
       url: f.url, updated: st[f.id]?.updated || null, stat: st[f.id] || null, queued: pending.has(f.id),
       size: f.kind === 'static' ? sizes[f.id] || null : null,
       rt: f.kind === 'rt' ? { ...(rtState[f.id] || {}), hash: undefined, poll: f.poll !== false, gap: +f.rtGap || 30 } : undefined }));
-    return { indexer: 'github', rtPoll: rtState._ || null, feeds: out, lastRun: JSON.parse((await CFG.get('lastRun')) || 'null') };
+    return { indexer: 'github', rtPoll: rtState._ || null, feeds: out, progress: JSON.parse(prog || 'null'), lastRun: JSON.parse((await CFG.get('lastRun')) || 'null') };
   }
   function withAuth(f, url, headers) {
     let u = url || f.url; const h = { 'User-Agent': 'BusDirect', ...(headers || {}) };

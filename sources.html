@@ -123,7 +123,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <div id="prog" class="card" style="display:none;flex-direction:column;align-items:stretch">
       <div><b>Installation</b> <span class="meta" id="progTxt"></span></div>
       <div class="sbar"><i id="progOk" style="background:#22c55e"></i><i id="progErr" style="background:#ef4444"></i><i id="progRun" style="background:#3b82f6"></i></div>
-      <div class="meta" id="progNow"></div>
+      <div class="meta" id="progNow"></div><div id="progList"></div>
     </div>
     <p class="meta" id="ghRun"></p>
     <p class="meta" id="iSum"></p>
@@ -1312,6 +1312,40 @@ async function loadGithub(){
     el.innerHTML=ghRunsHTML(j.runs); const g2=$('ghRunGeo'); if(g2) g2.innerHTML=el.innerHTML;
   }catch(e){el.textContent=''}
 }
+
+/* v382 : progression détaillée écrite par l'indexeur (cfg/progress), lue ici.
+   Une barre par source + publication, pourcentages mesurés, rafraîchi toutes
+   les 5 s par une seule lecture légère /feeds tant que ça tourne. */
+let progTimer=null;
+function renderProg(P){
+  const fresh=P&&P.items&&Object.keys(P.items).length&&(Date.now()-(P.updatedAt||0)<15*60e3||P.phase!=='terminé'&&Date.now()-(P.updatedAt||0)<6*3600e3);
+  window._progFresh=!!fresh;
+  if(!fresh){ $('progList').innerHTML=''; return; }
+  const items=Object.entries(P.items).map(([id,it])=>({id,...it}));
+  const global=Math.round(items.reduce((a,it)=>a+(it.pct||0),0)/items.length);
+  const done=items.filter(it=>it.state==='done').length, err=items.filter(it=>it.state==='error').length,
+        run=items.filter(it=>it.state==='running').length, wait=items.filter(it=>it.state==='queued').length;
+  $('prog').style.display='flex';
+  $('progOk').style.width=(done/items.length*100)+'%';
+  $('progErr').style.width=(err/items.length*100)+'%';
+  $('progRun').style.width=Math.max(0,global-done/items.length*100-err/items.length*100)+'%';
+  const el=P.startedAt?Math.max(0,Math.round((Date.now()-P.startedAt)/60000)):0;
+  $('progTxt').textContent=global+' % · '+done+' terminé(s)'+(run?' · '+run+' en cours':'')+(wait?' · '+wait+' en attente':'')+(err?' · '+err+' en erreur':'')+' sur '+items.length+(el?' · depuis '+el+' min':'')+(P.phase==='terminé'?' · terminé ✅':'');
+  $('progNow').textContent=P.phase==='publication'?'Publication en cours…':run?run+' source(s) en indexation en parallèle':'';
+  const ago=t=>t?Math.max(0,Math.round((Date.now()-t)/1000))+' s':'';
+  $('progList').innerHTML=items.map(it=>{
+    const col=it.state==='done'?'#22c55e':it.state==='error'?'#ef4444':it.state==='running'?'#3b82f6':'#888';
+    const ico=it.state==='done'?'✅':it.state==='error'?'⚠️':it.state==='running'?'🟡':'⏳';
+    return `<div style="margin-top:8px"><div style="display:flex;justify-content:space-between;gap:8px"><span>${ico} <b>${esc(it.name||it.id)}</b></span><b>${it.pct||0} %</b></div>
+    <div class="pbar"><i style="width:${it.pct||0}%;background:${col}"></i></div>
+    <div class="meta">${esc(it.step||'')}${it.sub?' · '+esc(it.sub):''}${it.state==='running'&&it.updatedAt?' · il y a '+ago(it.updatedAt):''}</div></div>`;
+  }).join('');
+  clearTimeout(progTimer);
+  if(P.phase!=='terminé') progTimer=setTimeout(async()=>{
+    try{ const j=await (await fetch(LS('wurl')+'/feeds',{cache:'no-store'})).json(); renderProg(j.progress);
+      if(j.progress&&j.progress.phase==='terminé') loadInst(); }catch(e){ progTimer=setTimeout(()=>renderProg(P),15000); }
+  },5000);
+}
 async function loadInst(){
   clearTimeout(iTimer);loadStorage();loadGithub();loadFreq();
   const w=LS('wurl'); if(!w){$('iList').innerHTML='<p class="meta">Configure les clés R2 dans les réglages (onglet Catalogues).</p>';return}
@@ -1320,13 +1354,15 @@ async function loadInst(){
     const txt=await r.text(); let j;
     try{j=JSON.parse(txt);if(j.error&&!j.feeds)throw new Error(j.error)}catch(e){if(j?.error)throw e;throw new Error('réponse inattendue de R2')}
     inst=j.feeds||[]; window.INDEXER=j.indexer||'github'; window.RTPOLL=j.rtPoll; renderStorage(); loadEngSizes();
+    renderProg(j.progress);
     const lr=j.lastRun, wait=inst.filter(f=>f.kind==='static'&&(f.queued||!f.stat)).length, err=inst.filter(f=>/^erreur/.test(f.stat?.status||'')).length;
     $('iSum').textContent=inst.length+' source(s) installée(s) · '+(wait?wait+' en attente (≈ '+Math.max(1,Math.ceil(wait/10))+' min) · ':'')+(err?err+' en erreur · ':'')+'dernier traitement : '+fmtDate(lr?.at);
     renderInst();
     const sts=inst.filter(f=>f.kind==='static'), tot=sts.length, ok=sts.filter(f=>f.stat&&!f.stat.running&&!/^erreur/.test(f.stat.status||'')&&!f.queued).length,
       er=sts.filter(f=>/^erreur/.test(f.stat?.status||'')&&!f.queued).length, run=sts.filter(f=>f.stat?.running&&(f.stat.beat?Date.now()-new Date(f.stat.beat)<10*60e3:Date.now()-new Date(f.stat.startedAt)<60*60e3));
     $('prog').style.display=tot?'flex':'none';
-    if(tot){
+    if(window._progFresh){ /* v382 : détail par source affiché par renderProg */ }
+    else if(tot){
       $('progOk').style.width=(ok/tot*100)+'%';$('progErr').style.width=(er/tot*100)+'%';
       const left=tot-ok-er;
       // Part déjà faite des sources en cours : fichiers écrits / total pendant l'écriture de l'index, sinon l'étape en %

@@ -77,14 +77,39 @@ export async function refreshOne(env, f, force = false) {
   await setStatus(env, f.id, { ...res, search, at: new Date().toISOString(), updated: m.updated || null, running: false, pct: 100, fmt: res.stops != null ? INDEX_FMT : st0?.fmt });
   return res;
 }
+/* v382 : progression détaillée, écrite par l'indexeur dans UN fichier cfg/progress.
+   Écritures regroupées : au plus une toutes les 2,5 s (1 écriture R2 classe A),
+   immédiate au démarrage/fin/erreur de chaque source. Pourcentages mesurés
+   (octets téléchargés, fichiers écrits, régions terminées), jamais extrapolés. */
+export function progHub(env) {
+  if (env._prog) return env._prog;
+  const P = env._prog = { runId: Date.now().toString(36), startedAt: Date.now(), updatedAt: Date.now(), phase: 'indexation', items: {}, _last: 0, _timer: null, _dirty: false };
+  P.flush = async (force) => {
+    if (!P._dirty && !force) return;
+    const wait = 2500 - (Date.now() - P._last);
+    if (!force && wait > 0) { if (!P._timer) P._timer = setTimeout(() => { P._timer = null; P.flush(true).catch(() => {}); }, wait); return; }
+    P._dirty = false; P._last = Date.now(); P.updatedAt = Date.now();
+    const { _last, _timer, _dirty, flush, set, ...pub } = P;
+    await env.CFG.put('progress', JSON.stringify(pub)).catch(() => {});
+  };
+  P.set = (id, patch, force) => { P.items[id] = { ...(P.items[id] || {}), ...patch, updatedAt: Date.now() }; P._dirty = true; return P.flush(force); };
+  return P;
+}
 // Progression visible dans « Installées » pendant le traitement
-const progressOf = (env, f) => async (pct, step, w) => {
+const progressOf = (env, f) => async (pct, step, w, detail) => {
   if (!(await stillInstalled(env, f.id))) throw new Cancelled('source supprimée'); // arrêt immédiat
-  await locked(async () => {
-    const st = await getStatus(env), cur = st[f.id] || {};
-    st[f.id] = { ...cur, running: true, pct, step, at: cur.at || new Date().toISOString(), startedAt: pct <= 5 || !cur.running ? new Date().toISOString() : cur.startedAt, beat: new Date().toISOString(), by: env.INDEXER_RUN || 'github', w: w || (pct < 75 ? undefined : cur.w) };
-    await env.CFG.put('status', JSON.stringify(st));
-  });
+  const P = progHub(env), cur = P.items[f.id] || {};
+  await P.set(f.id, { name: f.name || f.id, state: 'running', pct: Math.max(cur.pct || 0, Math.min(99, Math.round(pct))), step, ...(detail || {}), startedAt: cur.startedAt || Date.now() });
+  // statut historique : écrit seulement si l'étape change ou toutes les 10 s (moins d'écritures R2)
+  const now = Date.now();
+  if (cur._stStep !== step || now - (cur._stAt || 0) > 10000) {
+    P.items[f.id]._stStep = step; P.items[f.id]._stAt = now;
+    await locked(async () => {
+      const st = await getStatus(env), c = st[f.id] || {};
+      st[f.id] = { ...c, running: true, pct: Math.round(pct), step, at: c.at || new Date().toISOString(), startedAt: pct <= 5 || !c.running ? new Date().toISOString() : c.startedAt, beat: new Date().toISOString(), by: env.INDEXER_RUN || 'github', w: w || (pct < 60 ? undefined : c.w) };
+      await env.CFG.put('status', JSON.stringify(st));
+    });
+  }
 };
 // Horaires du moteur rapide bientôt épuisés (préparés jusqu'à J+7) : on refait l'index quand il reste moins de 2 jours
 // J+X choisi dans Réglages : marge de 1 jour (X ≤ 3) ou 2 jours → index refait environ tous les X − 1 (ou X − 2) jours
@@ -112,12 +137,12 @@ async function refreshInner(env, f, force) {
     /* v381 : fichier importé inchangé (même empreinte R2) = pas de réindexation ;
        remplacé à la main = empreinte différente, réindexé même sans forçage. */
     if (!force && m.indexed && (!m.zipTag || m.zipTag === zipTag) && curM && curM.fmt === INDEX_FMT && curM.agencies && Object.keys(curM.agencies).length && !(await rtStale(env, f.id))) return { id: f.id, status: 'inchangé' };
-    await prog(30, 'Indexation du fichier importé');
+    await prog(16, 'Indexation du fichier importé');
     const stats = await buildIndex(env.BUCKET, f, prog);
     await env.CFG.put('meta:' + f.id, JSON.stringify({ indexed: true, zipTag, updated: m.updated || new Date().toISOString() }));
     return { id: f.id, status: 'indexé (fichier importé)', ...stats };
   }
-  await prog(5, 'Téléchargement du fichier');
+  await prog(2, 'Téléchargement du fichier', null, { phase: 'téléchargement' });
   if (/gbfs|gbfs\.json|free_bike|station_information/i.test(f.id + ' ' + f.url)) return { id: f.id, status: 'ignorée : ce n’est pas un GTFS (vélos / GBFS)' };
   const metaKey = 'meta:' + f.id;
   const meta = force ? {} : JSON.parse((await env.CFG.get(metaKey)) || '{}');
@@ -153,9 +178,9 @@ async function refreshInner(env, f, force) {
             try { const [u2, h2] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-GTFS-sync', Range: `bytes=${a}-${z}` }); const r2 = await fetch(u2, { headers: h2, redirect: 'follow' });
               if (r2.status !== 206) throw new Error('reprise impossible (' + r2.status + ')'); const rd2 = r2.body.getReader();
               for (;;) { const { done, value } = await rd2.read(); if (done) break; out.set(value, a); a += value.length; got += value.length;
-                if (Date.now() - last > 3000) { last = Date.now(); prog(5 + Math.round((got / len) * 20), 'Téléchargement ' + Math.round(got / 1e6) + ' / ' + Math.round(len / 1e6) + ' Mo (8 connexions)').catch(() => {}); } }
+                if (Date.now() - last > 3000) { last = Date.now(); prog(2 + Math.round((got / len) * 13), 'Téléchargement ' + Math.round(got / 1e6) + ' / ' + Math.round(len / 1e6) + ' Mo (8 connexions)').catch(() => {}); } }
             } catch (e) { if (/reprise impossible/.test(e.message)) throw e; await new Promise((ok) => setTimeout(ok, 2000 * (t + 1))); } } }));
-        body = Buffer.from(out.buffer); await prog(26, 'Envoi vers R2 (' + Math.round(len / 1e6) + ' Mo)');
+        body = Buffer.from(out.buffer); await prog(15, 'Envoi vers R2 (' + Math.round(len / 1e6) + ' Mo)');
       } catch (e) { console.log(f.id + ' : téléchargement parallèle impossible (' + e.message + '), téléchargement simple'); body = null;
         const [u3, h3] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-GTFS-sync' }); rAlt = await fetch(u3, { headers: h3, redirect: 'follow' }); } }
     if (!body) {
@@ -163,15 +188,15 @@ async function refreshInner(env, f, force) {
     const chunks = []; let got = 0, last = 0, rd = (rAlt || r).body.getReader(), tries = 0;
     for (;;) { let x; try { x = await rd.read(); } catch (e) {
         if (++tries > 5) throw new Error('téléchargement interrompu par le serveur (' + (e.message || e) + '), réessaie plus tard');
-        await new Promise((ok) => setTimeout(ok, 3000 * tries)); await prog(5, 'Connexion coupée, reprise (' + tries + '/5) à ' + Math.round(got / 1e6) + ' Mo').catch(() => {});
+        await new Promise((ok) => setTimeout(ok, 3000 * tries)); await prog(2, 'Connexion coupée, reprise (' + tries + '/5) à ' + Math.round(got / 1e6) + ' Mo').catch(() => {});
         const [fu2, fh2] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-GTFS-sync', ...(got ? { Range: 'bytes=' + got + '-' } : {}) });
         const r2 = await fetch(fu2, { headers: fh2, redirect: 'follow' });
         if (r2.status === 206) rd = r2.body.getReader(); else if (r2.ok) { chunks.length = 0; got = 0; rd = r2.body.getReader(); } else throw new Error('reprise du téléchargement : erreur ' + r2.status);
         continue; }
       const { done, value } = x; if (done) break; chunks.push(value); got += value.length;
-      if (Date.now() - last > 3000) { last = Date.now(); await prog(5 + (len ? Math.round((got / len) * 20) : 10), 'Téléchargement ' + Math.round(got / 1e6) + (len ? ' / ' + Math.round(len / 1e6) : '') + ' Mo').catch((e) => { if (e instanceof Cancelled) throw e; }); } }
+      if (Date.now() - last > 3000) { last = Date.now(); await prog(2 + (len ? Math.round((got / len) * 13) : 7), 'Téléchargement ' + Math.round(got / 1e6) + (len ? ' / ' + Math.round(len / 1e6) : '') + ' Mo').catch((e) => { if (e instanceof Cancelled) throw e; }); } }
     body = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
-    await prog(26, 'Envoi vers R2 (' + Math.round(body.length / 1e6) + ' Mo)');
+    await prog(15, 'Envoi vers R2 (' + Math.round(body.length / 1e6) + ' Mo)');
     }
   }
   else body = await r.arrayBuffer();
@@ -203,7 +228,7 @@ async function refreshInner(env, f, force) {
     zipHash, /* v381 */
     updated: new Date().toISOString(),
   }));
-  await prog(30, 'Fichier enregistré, indexation…');
+  await prog(16, 'Fichier enregistré, indexation…', null, { phase: 'indexation' });
   const stats = await buildIndex(env.BUCKET, f, prog);
   // Le zip n'est plus utile une fois indexé (il sera retéléchargé à la prochaine mise à jour) : on libère la place dans R2
   await env.CFG.put(metaKey, JSON.stringify({ etag: r.headers.get('ETag'), lastModified: r.headers.get('Last-Modified'), zipHash, updated: new Date().toISOString(), nozip: true })); /* v381 : empreinte gardée pour sauter la prochaine indexation si le zip est identique */
@@ -240,6 +265,9 @@ export async function runBatch(env, opt = {}) {
     ...feeds.filter((f) => st[f.id]?.running && (st[f.id].beat ? now - +new Date(st[f.id].beat) > 10 * 60e3 : now - +new Date(st[f.id].startedAt) > 60 * 60e3)).map((f) => f.id), // interrompues (plus de nouvelles depuis 10 min)
     ...feeds.filter((f) => MAX_AGE > 0 && st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
   const lot = todo.slice(0, BATCH), res = [];
+  const P = progHub(env); P.phase = 'indexation'; P.startedAt = Date.now(); P.items = {};
+  for (const id of lot) P.items[id] = { name: byId.get(id)?.name || id, state: 'queued', pct: 0, step: 'En attente', phase: 'attente', updatedAt: Date.now() };
+  if (lot.length) { P._dirty = true; await P.flush(true); }
   /* v381 : sources en parallèle, limite prudente (2 par défaut sur GitHub, 3 max).
      Les gros fichiers (> 30 Mo) restent sérialisés dans gtfs.js (heavyChain),
      donc au plus un gros moteur en mémoire à la fois. */
@@ -249,7 +277,9 @@ export async function runBatch(env, opt = {}) {
       if (Date.now() - t0 > MAX_MS) return; // le reste passera au prochain passage
       if (+((await env.CFG.get('stop')) || 0) > t0) return; // arrêt demandé depuis sources.html
       const id = lot[next++];
-      res.push(await refreshOne(env, byId.get(id), !!opt.forceAll || pending.includes(id))); done.push(id);
+      const r = await refreshOne(env, byId.get(id), !!opt.forceAll || pending.includes(id)); res.push(r); done.push(id);
+      const err = /^erreur/.test(r.status || '');
+      await P.set(id, { state: err ? 'error' : 'done', pct: 100, step: r.status, phase: err ? 'erreur' : 'terminé', endedAt: Date.now() }, true);
     }
   };
   await Promise.all([...Array(Math.min(PAR, lot.length || 1))].map(lane));
@@ -258,6 +288,7 @@ export async function runBatch(env, opt = {}) {
   await env.CFG.put('pending', JSON.stringify(left));
   const prev = JSON.parse((await env.CFG.get('lastRun')) || 'null');
   if (res.length) await env.CFG.put('pub_pending', '1'); /* v335 : publication seulement après une indexation due (fréquence Sources), pas à chaque passage horaire (Chris) */
+  P.phase = res.length ? 'publication' : 'terminé'; P._dirty = true; await P.flush(true);
   await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res, remaining: Math.max(0, todo.length - done.length), batch: BATCH, by: opt.by || 'github', prev: prev?.at || null }));
   return res;
 }

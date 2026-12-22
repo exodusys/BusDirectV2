@@ -148,7 +148,7 @@ async function buildIndexInner(B, f, progress) {
   const ents = await zipEntries(B, key);
   const read = async (n, cb) => { if (ents[n]) await rows(await fileStream(B, key, ents[n]), cb); };
 
-  await progress(35, 'Lecture des arrêts et lignes');
+  await progress(20, 'Lecture des arrêts et lignes', null, { phase: 'indexation' });
   let tz = 'Europe/Zurich'; const agencies = {};
   await read('agency.txt', (r, c) => { agencies[r[c.agency_id] || ''] = r[c.agency_name] || ''; if (r[c.agency_timezone]) tz = r[c.agency_timezone]; });
 
@@ -194,7 +194,7 @@ async function buildIndexInner(B, f, progress) {
   // Tracés (shapes.txt) : simplifiés (≈ 4 m) et encodés, rangés par paquets de 64 tracés
   const shapes = new Array(nSh).fill(null);
   if (nSh && ents['shapes.txt']) {
-    await progress(45, 'Lecture des tracés (shapes)');
+    await progress(25, 'Lecture des tracés (shapes)');
     // Points rangés dans des tableaux typés (le fichier n'est pas forcément trié par tracé)
     let pc = 1 << 18, np = 0, pS = new Int32Array(pc), pQ = new Int32Array(pc), pA = new Int32Array(pc), pO = new Int32Array(pc);
     const growP = () => { pc *= 2; const g2 = (x) => { const y = new Int32Array(pc); y.set(x); return y; }; pS = g2(pS); pQ = g2(pQ); pA = g2(pA); pO = g2(pO); };
@@ -216,7 +216,7 @@ async function buildIndexInner(B, f, progress) {
 
   // Horaires d'arrêt rangés dans des tableaux typés (≈ 20 octets par ligne au lieu de ≈ 150) :
   // indispensable pour les gros flux nationaux (dizaines de millions de lignes)
-  await progress(50, 'Lecture des horaires (stop_times)');
+  await progress(30, 'Lecture des horaires (stop_times)');
   let cap = 1 << 20, N = 0;
   let cT = new Int32Array(cap), cS = new Int32Array(cap), cA = new Int32Array(cap), cD = new Int32Array(cap), cQ = new Int32Array(cap);
   const grow = () => {
@@ -231,12 +231,12 @@ async function buildIndexInner(B, f, progress) {
     if (N === cap) grow();
     const a = hms(r[c.arrival_time]), d = hms(r[c.departure_time]);
     cT[N] = t; cS[N] = s; cA[N] = a < 0 ? d : a; cD[N] = d < 0 ? a : d; cQ[N] = +r[c.stop_sequence] || 0; N++;
-    if (++tick % 2000000 === 0) progress(50 + Math.min(20, Math.round(tick / 1e6)), 'Lecture des horaires (' + Math.round(tick / 1e6) + ' M lignes)').catch(() => {});
+    if (++tick % 2000000 === 0) progress(30 + Math.min(20, Math.round(tick / 2e6)), 'Lecture des horaires (' + Math.round(tick / 1e6) + ' M lignes)').catch(() => {});
   });
   tIdx.clear();
 
   // Regroupement par course (tri par comptage) puis tri par stop_sequence à l'intérieur de chaque course
-  await progress(70, 'Tri des horaires');
+  await progress(52, 'Tri des horaires');
   const nT = trips.length, start = new Int32Array(nT + 1);
   for (let i = 0; i < N; i++) start[cT[i] + 1]++;
   for (let t = 0; t < nT; t++) start[t + 1] += start[t];
@@ -271,7 +271,7 @@ async function buildIndexInner(B, f, progress) {
   stops.forEach((s, i) => stopsOfTile[stopTile[i]].push(i));
 
   // Calendrier : pour chaque jour, les services actifs sous forme de bits (quelques Ko par mois)
-  await progress(74, 'Calendrier');
+  await progress(56, 'Calendrier');
   const S = svcs.length, ymdNum = (d) => d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
   const today = new Date(), dFrom = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - 3)), dTo = new Date(dFrom.getTime() + 400 * 864e5);
   const cdS = {}; for (const [k, v] of Object.entries(cd)) cdS[k] = [new Set(v[0]), new Set(v[1])];
@@ -289,7 +289,7 @@ async function buildIndexInner(B, f, progress) {
     if (any) (months[String(ymd).slice(0, 6)] ||= {})[String(ymd).slice(6)] = b64(bits);
   }
 
-  await progress(75, 'Écriture de l’index');
+  await progress(58, 'Écriture de l’index', null, { phase: 'écriture index' });
   let wb = 0, skipped = 0, written = 0; // octets écrits (affichage en direct du stockage), fichiers inchangés non renvoyés
   // Mise à jour incrémentale : chaque fichier est rangé sous l'empreinte de son contenu (idx/<id>/o/<empreinte>.json).
   // Un fichier identique à la version précédente a la même empreinte : il n'est pas renvoyé.
@@ -360,7 +360,7 @@ async function buildIndexInner(B, f, progress) {
       await jobs[next++](); n++;
       if (!reporting && Date.now() - lastAt > 3000) {
         reporting = true; lastAt = Date.now();
-        try { await progress(75 + Math.round((n / total) * 24), 'Écriture de l’index (' + n + '/' + total + (skipped ? ', ' + skipped + ' inchangés' : '') + ')', { n: written, b: wb }); }
+        try { await progress(58 + Math.round((n / total) * 17), 'Écriture de l’index (' + n + '/' + total + (skipped ? ', ' + skipped + ' inchangés' : '') + ')', { n: written, b: wb }); }
         catch (e) { stop = true; throw e; } finally { reporting = false; }
       }
     }
@@ -374,7 +374,7 @@ async function buildIndexInner(B, f, progress) {
   const oldObj = await B.get(`idx/${f.id}/meta.json`).catch(() => null), oldMeta = oldObj ? await oldObj.json().catch(() => null) : null;
   const RT = {}, RTB = {}, PACKS = {}; let rtEnd = 0, RTBASE = null; // taille compressée de chaque fichier du moteur
   if (typeof process !== 'undefined' && process.versions?.node && nT) {
-    await progress(99, 'Moteur rapide : préparation');
+    await progress(76, 'Moteur rapide : préparation', null, { phase: 'moteur' });
     const nS = stops.length;
     // parcours (suite d'arrêts) de chaque course
     const patOf = new Int32Array(nT), patKey = new Map(), patStops = [];
@@ -488,7 +488,7 @@ async function buildIndexInner(B, f, progress) {
     /* v375 : découpage régional du moteur. Chaque région (case de 1°) publie son propre pack
        (base réduite + courses communes + calendrier + semaines), chaque morceau compressé seul
        en Brotli 11 sous Node/GitHub (packEngine). Le téléphone ne télécharge que les régions du trajet. */
-    const buildPack = async (dl, bRaw) => {
+    const buildPack = async (dl, bRaw, onSub) => {
       const WK = PB, weeks = []; for (let i = 0; i < dl.length; i += WK) weeks.push(dl.slice(i, i + WK));
       const wc = new Map(); for (const w of weeks) { const st = new Set(); for (const [, L] of w) for (const x of L) st.add(x); for (const x of st) wc.set(x, (wc.get(x) || 0) + 1); }
       const Gset = new Set(), gMin = Math.max(1, Math.ceil(weeks.length * 0.5)); for (const [x, c] of wc) if (c >= gMin) Gset.add(x); /* « communes » : courses présentes dans au moins 50 % des périodes ; leurs jours sont donnés par un calendrier (service × décalage), plus par des listes dans les périodes */
@@ -501,14 +501,16 @@ async function buildIndexInner(B, f, progress) {
       const b64c = (ta) => { const u = new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength); if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); };
       const calRaw = new TextEncoder().encode(JSON.stringify({ d0: dl[0][0], nd: nD, np: nP, w: nP < 65536 ? 2 : 4, p: b64c(nP < 65536 ? Uint16Array.from(gi2p) : gi2p), c: b64c(cal) }));
       /* v381 : morceaux de semaine encodés en parallèle (4), ordre gardé */
+      let wkDone = 0;
       const weekRaws = await pool7(weeks, 4, async (w) => { const own = new Set(); for (const [, L] of w) for (const x of L) if (!Gset.has(x)) own.add(x);
         const oE = await encSet(own, w.map(([y, L]) => [y, L.filter((x) => !Gset.has(x))])), hv = [], pv = (x) => { x >>>= 0; while (x > 127) { hv.push((x & 127) | 128); x >>>= 7; } hv.push(x); };
         pv(0); /* plus de listes des courses communes : le calendrier (morceau « c ») les donne */
-        const wr = new Uint8Array(hv.length + oE.raw.length); wr.set(hv); wr.set(oE.raw, hv.length); return wr; });
+        const wr = new Uint8Array(hv.length + oE.raw.length); wr.set(hv); wr.set(oE.raw, hv.length); if (onSub) onSub('semaines ' + (++wkDone) + '/' + weeks.length); return wr; });
       raws.push(...weekRaws);
       raws.push(calRaw); /* dernier morceau : calendrier des courses communes */
       /* v381 : tous les morceaux compressés en parallèle (Brotli 11, semaphore global) */
-      const pks = await pool7(raws, 8, (r) => packEngine(r));
+      let brDone = 0;
+      const pks = await pool7(raws, 8, async (r) => { const pk = await packEngine(r); if (onSub) onSub('Brotli 11 ' + (++brDone) + '/' + raws.length + ' morceaux'); return pk; });
       let enc = pks.length ? pks[pks.length - 1].enc : 'br'; const cz = pks.map((pk) => pk.b);
       const tot = cz.reduce((a, c) => a + c.length, 0), file = new Uint8Array(tot), offs = []; { let o = 0; for (const c of cz) { file.set(c, o); offs.push([o, c.length]); o += c.length; } }
       const dF = await sha7(file), HF = [...dF.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), keyF = `idx/${f.id}/o/${HF}.json`; used.add(keyF);
@@ -524,12 +526,14 @@ async function buildIndexInner(B, f, progress) {
     const patZones = patStops.map((st) => [...new Set(st.map((i) => zoneOfStop[i]))]);
     const zoneSet = new Set(); for (const zs of patZones) for (const z of zs) zoneSet.add(z);
     if (zoneSet.size <= 2) { /* petit réseau : un seul pack, format inchangé */
-      const { HF, weeks } = await buildPack(dayList, baseRaw);
+      const { HF, weeks } = await buildPack(dayList, baseRaw, (sub) => progress(85, 'Moteur — ' + sub, null, { phase: 'moteur', sub }).catch(() => {}));
+      await progress(97, 'Moteur terminé', null, { phase: 'moteur' });
       weeks.forEach((w, k) => { for (const [y] of w) RT[y] = HF + '@' + k; });
     } else {
-      await progress(99, 'Moteur rapide : ' + zoneSet.size + ' régions');
+      await progress(78, 'Moteur rapide : ' + zoneSet.size + ' régions', null, { phase: 'moteur', sub: 'régions 0/' + zoneSet.size });
       /* v381 : régions en parallèle, 2 à la fois (prudence mémoire ; le Brotli
          global reste borné à 8). RT/PACKS/used/have : clés distinctes par région. */
+      let regDone = 0; const regTotal = zoneSet.size;
       await pool7([...zoneSet].sort(), 2, async (z) => {
         const dl = dayList.map(([y, L]) => [y, L.filter((x) => patZones[patOf[x >> 2]].includes(z))]);
         if (!dl.some(([, L]) => L.length)) return; /* v381 : fonction de région */
@@ -539,8 +543,9 @@ async function buildIndexInner(B, f, progress) {
         const sH32Z = (t) => { let h = 2166136261; t = String(t); for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619); return h >>> 0; }, sBaseZ = (id) => { id = String(id || ''); const m = /^(\d{7})/.exec(id); if (m) return m[1]; const q = /^(ch:1:sloid:\d+)/.exec(id); return q ? q[1] : id; };
         const XSz = subXS(inSub); XSz.ih = b64Z(Uint32Array.from(XSz.id.map((id) => (id ? sH32Z(sBaseZ(id)) : 0)))); delete XSz.id;
         const bRaw = new TextEncoder().encode(JSON.stringify({ v: 5, base: 1, s: XSz, r: routes, h: heads, c: XC }));
-        const { HF, weeks } = await buildPack(dl, bRaw);
+        const { HF, weeks } = await buildPack(dl, bRaw, (sub) => progress(78 + Math.round((regDone / regTotal) * 19), 'Moteur région ' + z + ' — ' + sub, null, { phase: 'moteur', sub: 'régions ' + regDone + '/' + regTotal }).catch(() => {}));
         weeks.forEach((w, k) => { for (const [y] of w) (RT[y] ||= {})[z] = HF + '@' + k; });
+        regDone++; await progress(78 + Math.round((regDone / regTotal) * 19), 'Moteur : régions ' + regDone + '/' + regTotal, null, { phase: 'moteur', sub: 'régions ' + regDone + '/' + regTotal }).catch(() => {});
       });
     }
   }
@@ -576,7 +581,7 @@ async function buildIndexInner(B, f, progress) {
   const meta = { fmt: 15, rtz: 2, rtBase: RTBASE, rtPacks: PACKS, slim: SLIM, rtHist, rtEnd, rtv: 2, rtAt, rts: RTS, rtPrev, rtd: f.rtDays ?? 7, rtb: +f.rtBlock || 1, h: HX, rt: RT, shapes: shapes.filter(Boolean).length, grid: GRID, bs: BUCKET_SIZE, v, tz, country: f.country, name: f.name, license: f.license, attribution: f.attribution,
     agencies, tiles: Object.keys(tiles), months: Object.keys(months), trips: nT, stops: stops.length, services: S,
     bbox: bb, built: new Date().toISOString() };
-  await progress(99, 'Finalisation');
+  await progress(98, 'Finalisation');
   const old = oldMeta ? { json: async () => oldMeta } : null;
   await B.put(`idx/${f.id}/meta.json`, JSON.stringify(meta), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
 
