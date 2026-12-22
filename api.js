@@ -1037,7 +1037,7 @@ const XMEM = new Map(); /* arrêts et lignes déjà lus, par fichier : un même 
 function rtDecode(u, ymd, xk, keepList) {
   // ymd (téléphone) : seules les courses de ce jour sont gardées, lues directement dans le fichier (aucun tableau de tous les jours, aucune copie)
   let q = 0; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
-  const ver = get(); if (ver < 2 || ver > 4) return null;
+  const ver = get(); if (ver < 2 || ver > 5) return null;
   const nS = get(), R = get(), nTr = get(), nT2 = get();
   const rSO = new Int32Array(R + 1), rTO = new Int32Array(R + 1), rHO = new Int32Array(R + 1);
   for (let r = 0; r < R; r++) { const n = get(), m = get(); rSO[r + 1] = rSO[r] + n; rTO[r + 1] = rTO[r] + m; rHO[r + 1] = rHO[r] + n * m * 2; }
@@ -1045,7 +1045,7 @@ function rtDecode(u, ymd, xk, keepList) {
   const CR = typeof window !== 'undefined' && window.bdCrumb ? window.bdCrumb : () => {}; CR('moteur : lecture (' + nTr + ' courses, ' + rHO[R] + ' horaires dans le fichier)');
   { let p = 0; for (let i = 0; i < nRS; i++) rStops[i] = p += gz(); }
   { let p = 0; for (let i = 0; i < nTr; i++) tTi[i] = p += gz(); }
-  for (let i = 0; i < nTr; i++) { const v = get(); tSh[i] = v === 1 ? 86400 : v === 2 ? -86400 : 0; } /* 1 = course de la veille, 2 = course du lendemain (avant 4 h) */
+  if (ver >= 5) { for (let i = 0; i < nTr; i += 4) { const b = u[q++]; for (let j = 0; j < 4 && i+j < nTr; j++) { const v=(b>>(j*2))&3; tSh[i+j]=v===1?86400:v===2?-86400:0; } } } else for (let i = 0; i < nTr; i++) { const v = get(); tSh[i] = v === 1 ? 86400 : v === 2 ? -86400 : 0; } /* v376 */ /* 1 = course de la veille, 2 = course du lendemain (avant 4 h) */
   const qTm = q; // début des horaires : on les saute d'abord pour lire la liste des courses du jour, placée après
   for (let k = rHO[R]; k > 0; k--) { while (u[q++] & 128); }
   const trO = new Int32Array(nS + 1); for (let i = 0; i < nS; i++) trO[i + 1] = trO[i] + get();
@@ -1112,11 +1112,11 @@ async function rtData(env, I, ymd) {
   if (!D0.days) return D0;
   const on = D0.days.get(ymd); return on ? { ...D0, on } : null; // fichier par bloc : courses qui roulent ce jour-là
 }
-// ---- Moteur découpé par régions (cases de 0,5° ≈ 50 km) ----
+// ---- Moteur découpé par régions (cases de 1° ≈ 100 km, v375) ----
 const ZSET = new Map(); // source → régions voulues (départ, arrivée, entre les deux, arrêts consultés)
 function zonesFor(P) { const z = new Set(), far = P.length > 1 && Math.max(...P.map((p) => Math.abs(p.lat - P[0].lat) + Math.abs(p.lon - P[0].lon))) > 1, // long trajet : couloir étroit (mémoire du téléphone)
-    A = far ? [-0.3, 0, 0.3] : [-0.15, 0, 0.15], Bo = far ? [0] : [-0.2, 0, 0.2], add = (la, lo) => { for (const da of A) for (const db of Bo) z.add(Math.floor((la + da) * 2) + '_' + Math.floor((lo + db) * 2)); };
-  for (const p of P) { add(p.lat, p.lon); if (far) for (const da of [-0.15, 0.15]) for (const db of [-0.2, 0.2]) z.add(Math.floor((p.lat + da) * 2) + '_' + Math.floor((p.lon + db) * 2)); } // départ et arrivée : toujours avec leurs alentours
+    A = far ? [-0.3, 0, 0.3] : [-0.15, 0, 0.15], Bo = far ? [0] : [-0.2, 0, 0.2], add = (la, lo) => { for (const da of A) for (const db of Bo) z.add(Math.floor(la + da) + '_' + Math.floor(lo + db)); }; /* v375 : régions de 1° */
+  for (const p of P) { add(p.lat, p.lon); if (far) for (const da of [-0.15, 0.15]) for (const db of [-0.2, 0.2]) z.add(Math.floor(p.lat + da) + '_' + Math.floor(p.lon + db)); } // départ et arrivée : toujours avec leurs alentours
   for (let i = 1; i < P.length; i++) { const a = P[i - 1], b = P[i], n = Math.ceil(Math.max(Math.abs(a.lat - b.lat), Math.abs(a.lon - b.lon)) / 0.1); for (let k = 1; k < n; k++) add(a.lat + (b.lat - a.lat) * k / n, a.lon + (b.lon - a.lon) * k / n); }
   return z; }
 function zoneAdd(I, la, lo) { const s = ZSET.get(I.id); if (!s) return; for (const z of zonesFor([{ lat: la, lon: lo }])) s.add(z); }
@@ -1226,7 +1226,8 @@ async function rtPick(env, I, ymd, z) { // z : région (moteur découpé), sinon
 async function rtData0(env, I, ymd) {
   const h = await rtPick(env, I, ymd); if (!h) return null;
   if (typeof h === 'object') { // moteur découpé par régions : seulement celles du trajet, assemblées en un seul horaire
-    const want = ZSET.get(I.id); let zs = Object.keys(h).filter((z) => !want || want.has(z)); if (!zs.length) return null;
+    const want = ZSET.get(I.id); if (typeof window !== 'undefined' && (!want || !want.size)) return ENG.get(I.id) || null; /* v375 : jamais toutes les régions sur le téléphone */
+    let zs = Object.keys(h).filter((z) => !want || want.has(z)); if (!zs.length) return null;
     const hs = await Promise.all(zs.map((z) => rtPick(env, I, ymd, z))), mk = 'z:' + I.id + ':' + hs.slice().sort().join(',');
     let pm = rtMem.get(mk);
     if (!pm && typeof window !== 'undefined') for (const k of [...rtMem.keys()]) if (k.startsWith('z:')) rtMem.delete(k); // téléphone : un seul assemblage de régions gardé
@@ -1237,7 +1238,7 @@ async function rtData0(env, I, ymd) {
 }
 async function rtFile(env, I, h, ymd) {
   const PH = typeof window !== 'undefined' && ymd, key = `idx/${I.id}/o/${h}.json` + (PH ? '|' + ymd : ''); let p = rtMem.get(key);
-  if (!p) { p = (async () => { if (typeof window !== 'undefined' && window.bdCrumb) window.bdCrumb('moteur : lecture ' + h); if (String(h).includes('@')) { const D = await rtPackFile(env, I, h, ymd); if (D && PH) { D.xk = h; for (const k of [...rtMem.keys()]) if (k.startsWith('idx/') && !k.startsWith(`idx/${I.id}/o/`)) rtMem.delete(k); for (const id of [...ENGDAYS.keys()]) if (id !== I.id) { ENGDAYS.delete(id); ENG.delete(id); } const L = (ENGDAYS.get(I.id) || []).filter((d) => d.xk !== h); /* v344 : garder les 2 morceaux/jours du même flux, sinon relecture en boucle @0/@1 et plantage mémoire (journal 2026-12-21 20 h 09) */ L.push(D); while (L.length > 2) L.shift(); ENGDAYS.set(I.id, L); } if (D && D.X) ENG.set(I.id, D); return D; }
+  if (!p) { p = (async () => { if (typeof window !== 'undefined' && window.bdCrumb) window.bdCrumb('moteur : lecture ' + h); if (String(h).includes('@')) { const D = await rtPackFile(env, I, h, ymd); if (D && PH) { D.xk = h; for (const k of [...rtMem.keys()]) if (k.startsWith('idx/') && !k.startsWith(`idx/${I.id}/o/`)) rtMem.delete(k); for (const id of [...ENGDAYS.keys()]) if (id !== I.id) { ENGDAYS.delete(id); ENG.delete(id); } const L = (ENGDAYS.get(I.id) || []).filter((d) => d.xk !== h); /* v344 : garder les 2 morceaux/jours du même flux, sinon relecture en boucle @0/@1 et plantage mémoire (journal 2026-12-21 20 h 09) */ L.push(D); while (L.length > 16) L.shift(); ENGDAYS.set(I.id, L); } if (D && D.X) ENG.set(I.id, D); return D; } /* v375 : jours × régions */
     const o = await env.BUCKET.get(key.split('|')[0]); if (!o) { ENGERR = I.id + ' : fichier moteur absent (' + h + ')'; return null; } const u = await bytesOf(o);
       if (I.rtv === 2) { let D; try { D = rtDecode(u, PH ? ymd : undefined, PH ? h : undefined); } catch (e) { ENGERR = I.id + ' décodage (' + u.length + ' o) : ' + e.message; throw e; } if (D && PH && D.days) { try { D = rtCompact(D, ymd) || D; } catch (e) { ENGERR = I.id + ' réduction : ' + e.message; } }
       if (D && D.X && D.X.b && !D.X.s) { const BX = await baseX(env, I, D.X.b); if (!BX) return null; D.X = { s: BX.s, r: BX.r, h: BX.h, t: null, tc: D.X.tc, c: null }; D.chg = BX.chg; } /* v5 : arrêts et lignes du fichier commun */
@@ -1255,7 +1256,7 @@ let brotliP = null; const unbr = async (u, enc) => { if (enc === 'gzip') return 
 async function rangeOf(env, key, off, len) { if (env.range) return env.range(key, off, len); const o = await env.BUCKET.get(key, { range: { offset: off, length: len } }); return o ? new Uint8Array(await o.arrayBuffer()) : null; }
 const PACKMEM = new Map(); // morceaux décompressés gardés : base (arrêts, lignes) et courses communes, un seul fichier à la fois
 async function packPart(env, I, HF, name, ol, enc) { const k = I.id + '|' + HF + '|' + name; let p = PACKMEM.get(k); if (p) return p;
-  if (typeof window !== 'undefined') for (const x of [...PACKMEM.keys()]) if (!x.startsWith(I.id + '|' + HF + '|') || (name[0] === 'w' && x.split('|')[2][0] === 'w')) PACKMEM.delete(x); /* téléphone : une seule semaine et un seul fichier */
+  if (typeof window !== 'undefined') while (PACKMEM.size > 24) PACKMEM.delete(PACKMEM.keys().next().value); /* v375 : plusieurs régions gardées */
   p = (async () => { const u = await rangeOf(env, `idx/${I.id}/o/${HF}.json`, ol[0], ol[1]); if (!u || u.length !== ol[1]) throw new Error('lecture partielle impossible (' + name + ')'); return unbr(u, enc); })();
   PACKMEM.set(k, p); p.catch(() => PACKMEM.delete(k)); return p; }
 async function rtPackFile(env, I, h, ymd) {
@@ -1287,7 +1288,7 @@ async function rtPackFile(env, I, h, ymd) {
   const [ub, ug, uw, uc] = parts ? [parts[0], parts[1], parts[2], parts[3]]
     : await Promise.all([packPart(env, I, HF, 'b', P.b, P.enc), packPart(env, I, HF, 'g', P.g, P.enc), packPart(env, I, HF, 'w' + k, P.w[k], P.enc), P.c ? packPart(env, I, HF, 'c', P.c, P.enc) : null]);
   // base (arrêts, lignes, directions, changements)
-  let BX = BASEMEM.get(I.id + '|' + HF); if (!BX) { const J = JSON.parse(new TextDecoder().decode(ub)), st = stopRows(J.s); let chg = null; if (J.c) { chg = new Int32Array(st.length); for (const [g, t] of Object.entries(J.c)) chg[+g] = t; } BX = { s: st, r: J.r, h: J.h, chg }; if (typeof window !== 'undefined') for (const x of [...BASEMEM.keys()]) if (!x.startsWith(I.id + '|' + HF)) BASEMEM.delete(x); BASEMEM.set(I.id + '|' + HF, BX); }
+  let BX = BASEMEM.get(I.id + '|' + HF); if (!BX) { const J = JSON.parse(new TextDecoder().decode(ub)), st = stopRows(J.s); let chg = null; if (J.c) { chg = new Int32Array(st.length); for (const [g, t] of Object.entries(J.c)) chg[+g] = t; } BX = { s: st, r: J.r, h: J.h, chg }; if (typeof window !== 'undefined') while (BASEMEM.size > 24) BASEMEM.delete(BASEMEM.keys().next().value); BASEMEM.set(I.id + '|' + HF, BX); /* v375 */ }
   // morceau de la semaine : liste des courses communes de chaque jour, puis les courses propres à la semaine
   let q = 0; const get = () => { let x = 0, s = 0, b; do { b = uw[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; };
   const nd = get(); let keepG = null;

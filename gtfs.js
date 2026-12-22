@@ -442,11 +442,11 @@ async function buildIndexInner(B, f, progress) {
       let vb = new Uint8Array(1 << 20), vn = 0;
       const put = (x) => { if (vn + 5 > vb.length) { const nb = new Uint8Array(vb.length * 2); nb.set(vb); vb = nb; } x >>>= 0; while (x > 127) { vb[vn++] = (x & 127) | 128; x >>>= 7; } vb[vn++] = x; };
       const zz = (x) => put((x << 1) ^ (x >> 31));
-      put(4); put(nS); put(R); put(nTr); put(trTo.length);
+      put(5); put(nS); /* v376 format 5 */ put(R); put(nTr); put(trTo.length);
       for (let r = 0; r < R; r++) { put(rSO[r + 1] - rSO[r]); put(rTO[r + 1] - rTO[r]); }
       { let p = 0; for (let i = 0; i < nRS; i++) { zz(rStops[i] - p); p = rStops[i]; } }
       { let p = 0; for (let i = 0; i < nTr; i++) { zz(tTi[i] - p); p = tTi[i]; } }
-      for (let i = 0; i < nTr; i++) put(tSh[i] === 86400 ? 1 : tSh[i] === -86400 ? 2 : 0);
+      for (let i = 0; i < nTr; i += 4) { let b = 0; for (let j = 0; j < 4 && i + j < nTr; j++) b |= (tSh[i+j] === 86400 ? 1 : tSh[i+j] === -86400 ? 2 : 0) << (j*2); if (vn+1 > vb.length) { const nb=new Uint8Array(vb.length*2); nb.set(vb); vb=nb; } vb[vn++] = b; } /* v376 : décalage jour sur 2 bits/course au lieu d'1 octet */
       for (let r = 0; r < R; r++) { const n2 = (rSO[r + 1] - rSO[r]) * 2, m = rTO[r + 1] - rTO[r], ho = rHO[r];
         for (let j = 0; j < m; j++) { const o = ho + j * n2;
           if (j === 0) for (let i = 0; i < n2; i++) zz(tm[o + i] - (i ? tm[o + i - 1] : 0));
@@ -472,41 +472,67 @@ async function buildIndexInner(B, f, progress) {
         const xb = new TextEncoder().encode(JSON.stringify(xc));
         put(xb.length); if (vn + xb.length > vb.length) { const nb = new Uint8Array(vn + xb.length + 16); nb.set(vb.subarray(0, vn)); vb = nb; } vb.set(xb, vn); vn += xb.length; }
       return { raw: vb.slice(0, vn), idxOf: IDX }; };
-    const WK = PB, weeks = []; /* longueur d'un morceau = réglage « Durée par fichier téléchargé » (2 jours à 6 mois) */ for (let i = 0; i < dayList.length; i += WK) weeks.push(dayList.slice(i, i + WK));
-    const wc = new Map(); for (const w of weeks) { const st = new Set(); for (const [, L] of w) for (const x of L) st.add(x); for (const x of st) wc.set(x, (wc.get(x) || 0) + 1); }
-    const Gset = new Set(), gMin = Math.max(1, Math.ceil(weeks.length * 0.5)); for (const [x, c] of wc) if (c >= gMin) Gset.add(x); /* « communes » : courses présentes dans au moins 50 % des périodes ; leurs jours sont donnés par un calendrier (service × décalage), plus par des listes dans les périodes */
-    const gE = await encSet(Gset, []), raws = [baseRaw, gE.raw];
-    /* calendrier des courses communes : chaque course → couple (service, décalage veille/jour/lendemain) ; un bit par jour pour chaque couple */
-    const nGt = gE.idxOf.size, gi2p = new Uint32Array(nGt), pairIx = new Map(); let nP = 0;
-    for (const [x, i] of gE.idxOf) { const key = trips[x >> 2][2] * 4 + (x & 3); let pI = pairIx.get(key); if (pI == null) { pI = nP++; pairIx.set(key, pI); } gi2p[i] = pI; }
-    const nD = dayList.length, bpp = (nD + 7) >> 3, cal = new Uint8Array(nP * bpp);
-    dayList.forEach(([, L], di) => { for (const x of L) { const i = gE.idxOf.get(x); if (i == null) continue; const pI = gi2p[i]; cal[pI * bpp + (di >> 3)] |= 1 << (di & 7); } });
-    const b64c = (ta) => { const u = new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength); if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); };
-    const calRaw = new TextEncoder().encode(JSON.stringify({ d0: dayList[0][0], nd: nD, np: nP, w: nP < 65536 ? 2 : 4, p: b64c(nP < 65536 ? Uint16Array.from(gi2p) : gi2p), c: b64c(cal) }));
-    for (const w of weeks) { const own = new Set(); for (const [, L] of w) for (const x of L) if (!Gset.has(x)) own.add(x);
-      const oE = await encSet(own, w.map(([y, L]) => [y, L.filter((x) => !Gset.has(x))])), hv = [], pv = (x) => { x >>>= 0; while (x > 127) { hv.push((x & 127) | 128); x >>>= 7; } hv.push(x); };
-      pv(0); /* plus de listes des courses communes : le calendrier (morceau « c ») les donne */
-      const wr = new Uint8Array(hv.length + oE.raw.length); wr.set(hv); wr.set(oE.raw, hv.length); raws.push(wr); }
-    raws.push(calRaw); /* dernier morceau : calendrier des courses communes */
-    let enc = 'br'; const cz = []; for (const r of raws) { const pk = await packEngine(r); enc = pk.enc; cz.push(pk.b); }
-    const tot = cz.reduce((a, c) => a + c.length, 0), file = new Uint8Array(tot), offs = []; { let o = 0; for (const c of cz) { file.set(c, o); offs.push([o, c.length]); o += c.length; } }
-    const dF = await sha7(file), HF = [...dF.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), keyF = `idx/${f.id}/o/${HF}.json`; used.add(keyF);
-    if (!have.has(keyF)) { RTB[HF] = file.length; have.add(keyF); wb += file.length; written++; await B.put(keyF, file, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } }); }
-    /* Fichier combiné par période : base + courses communes + calendrier + période, concaténés tels quels
-       (chaque morceau reste compressé séparément). Le téléphone le télécharge en UNE demande directe sur R2
-       au lieu de 4 lectures par plages ; le fichier unique reste là en secours (anciennes versions, étalement). */
-    const ONE = [];
-    for (let k = 0; k < weeks.length; k++) {
-      const parts = [cz[0], cz[1], cz[cz.length - 1], cz[2 + k]]; // b, g, c, w[k]
-      const tot1 = parts.reduce((a, c) => a + c.length, 0), one = new Uint8Array(tot1), o1 = [];
-      { let o = 0; for (const c of parts) { one.set(c, o); o1.push([o, c.length]); o += c.length; } }
-      const d1 = await sha7(one), h1 = [...d1.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key1 = `idx/${f.id}/o/${h1}.json`;
-      used.add(key1);
-      if (!have.has(key1)) { have.add(key1); wb += one.length; written++; await B.put(key1, one, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } }); }
-      ONE.push({ h: h1, b: o1[0], g: o1[1], c: o1[2], w: o1[3] });
+    /* v375 : découpage régional du moteur. Chaque région (case de 1°) publie son propre pack
+       (base réduite + courses communes + calendrier + semaines), chaque morceau compressé seul
+       en Brotli 11 sous Node/GitHub (packEngine). Le téléphone ne télécharge que les régions du trajet. */
+    const buildPack = async (dl, bRaw) => {
+      const WK = PB, weeks = []; for (let i = 0; i < dl.length; i += WK) weeks.push(dl.slice(i, i + WK));
+      const wc = new Map(); for (const w of weeks) { const st = new Set(); for (const [, L] of w) for (const x of L) st.add(x); for (const x of st) wc.set(x, (wc.get(x) || 0) + 1); }
+      const Gset = new Set(), gMin = Math.max(1, Math.ceil(weeks.length * 0.5)); for (const [x, c] of wc) if (c >= gMin) Gset.add(x); /* « communes » : courses présentes dans au moins 50 % des périodes ; leurs jours sont donnés par un calendrier (service × décalage), plus par des listes dans les périodes */
+      const gE = await encSet(Gset, []), raws = [bRaw, gE.raw];
+      /* calendrier des courses communes : chaque course → couple (service, décalage veille/jour/lendemain) ; un bit par jour pour chaque couple */
+      const nGt = gE.idxOf.size, gi2p = new Uint32Array(nGt), pairIx = new Map(); let nP = 0;
+      for (const [x, i] of gE.idxOf) { const key = trips[x >> 2][2] * 4 + (x & 3); let pI = pairIx.get(key); if (pI == null) { pI = nP++; pairIx.set(key, pI); } gi2p[i] = pI; }
+      const nD = dl.length, bpp = (nD + 7) >> 3, cal = new Uint8Array(nP * bpp);
+      dl.forEach(([, L], di) => { for (const x of L) { const i = gE.idxOf.get(x); if (i == null) continue; const pI = gi2p[i]; cal[pI * bpp + (di >> 3)] |= 1 << (di & 7); } });
+      const b64c = (ta) => { const u = new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength); if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); };
+      const calRaw = new TextEncoder().encode(JSON.stringify({ d0: dl[0][0], nd: nD, np: nP, w: nP < 65536 ? 2 : 4, p: b64c(nP < 65536 ? Uint16Array.from(gi2p) : gi2p), c: b64c(cal) }));
+      for (const w of weeks) { const own = new Set(); for (const [, L] of w) for (const x of L) if (!Gset.has(x)) own.add(x);
+        const oE = await encSet(own, w.map(([y, L]) => [y, L.filter((x) => !Gset.has(x))])), hv = [], pv = (x) => { x >>>= 0; while (x > 127) { hv.push((x & 127) | 128); x >>>= 7; } hv.push(x); };
+        pv(0); /* plus de listes des courses communes : le calendrier (morceau « c ») les donne */
+        const wr = new Uint8Array(hv.length + oE.raw.length); wr.set(hv); wr.set(oE.raw, hv.length); raws.push(wr); }
+      raws.push(calRaw); /* dernier morceau : calendrier des courses communes */
+      let enc = 'br'; const cz = []; for (const r of raws) { const pk = await packEngine(r); enc = pk.enc; cz.push(pk.b); }
+      const tot = cz.reduce((a, c) => a + c.length, 0), file = new Uint8Array(tot), offs = []; { let o = 0; for (const c of cz) { file.set(c, o); offs.push([o, c.length]); o += c.length; } }
+      const dF = await sha7(file), HF = [...dF.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), keyF = `idx/${f.id}/o/${HF}.json`; used.add(keyF);
+      if (!have.has(keyF)) { RTB[HF] = file.length; have.add(keyF); wb += file.length; written++; await B.put(keyF, file, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } }); }
+      /* Fichier combiné par période : base + courses communes + calendrier + période, concaténés tels quels
+         (chaque morceau reste compressé séparément). Le téléphone le télécharge en UNE demande directe sur R2
+         au lieu de 4 lectures par plages ; le fichier unique reste là en secours (anciennes versions, étalement). */
+      const ONE = [];
+      for (let k = 0; k < weeks.length; k++) {
+        const parts = [cz[0], cz[1], cz[cz.length - 1], cz[2 + k]]; // b, g, c, w[k]
+        const tot1 = parts.reduce((a, c) => a + c.length, 0), one = new Uint8Array(tot1), o1 = [];
+        { let o = 0; for (const c of parts) { one.set(c, o); o1.push([o, c.length]); o += c.length; } }
+        const d1 = await sha7(one), h1 = [...d1.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key1 = `idx/${f.id}/o/${h1}.json`;
+        used.add(key1);
+        if (!have.has(key1)) { have.add(key1); wb += one.length; written++; await B.put(key1, one, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } }); }
+        ONE.push({ h: h1, b: o1[0], g: o1[1], c: o1[2], w: o1[3] });
+      }
+      PACKS[HF] = { enc, b: offs[0], g: offs[1], c: offs[offs.length - 1], w: offs.slice(2, offs.length - 1), nG: Gset.size, one: ONE };
+  return { HF, weeks };
+    };
+    const zoneOfStop = stops.map((x) => Math.floor(x[2]) + '_' + Math.floor(x[3]));
+    const patZones = patStops.map((st) => [...new Set(st.map((i) => zoneOfStop[i]))]);
+    const zoneSet = new Set(); for (const zs of patZones) for (const z of zs) zoneSet.add(z);
+    if (zoneSet.size <= 2) { /* petit réseau : un seul pack, format inchangé */
+      const { HF, weeks } = await buildPack(dayList, baseRaw);
+      weeks.forEach((w, k) => { for (const [y] of w) RT[y] = HF + '@' + k; });
+    } else {
+      await progress(99, 'Moteur rapide : ' + zoneSet.size + ' régions');
+      for (const z of [...zoneSet].sort()) {
+        const dl = dayList.map(([y, L]) => [y, L.filter((x) => patZones[patOf[x >> 2]].includes(z))]);
+        if (!dl.some(([, L]) => L.length)) continue;
+        const inSub = new Uint8Array(nS), seenPat = new Set();
+        for (const [, L] of dl) for (const x of L) { const pi = patOf[x >> 2]; if (!seenPat.has(pi)) { seenPat.add(pi); for (const i of patStops[pi]) inSub[i] = 1; } }
+        const b64Z = (ta) => { const u = new Uint8Array(ta.buffer, ta.byteOffset, ta.byteLength); if (typeof Buffer !== 'undefined') return Buffer.from(u).toString('base64'); let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); };
+        const sH32Z = (t) => { let h = 2166136261; t = String(t); for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619); return h >>> 0; }, sBaseZ = (id) => { id = String(id || ''); const m = /^(\d{7})/.exec(id); if (m) return m[1]; const q = /^(ch:1:sloid:\d+)/.exec(id); return q ? q[1] : id; };
+        const XSz = subXS(inSub); XSz.ih = b64Z(Uint32Array.from(XSz.id.map((id) => (id ? sH32Z(sBaseZ(id)) : 0)))); delete XSz.id;
+        const bRaw = new TextEncoder().encode(JSON.stringify({ v: 5, base: 1, s: XSz, r: routes, h: heads, c: XC }));
+        const { HF, weeks } = await buildPack(dl, bRaw);
+        weeks.forEach((w, k) => { for (const [y] of w) (RT[y] ||= {})[z] = HF + '@' + k; });
+      }
     }
-    PACKS[HF] = { enc, b: offs[0], g: offs[1], c: offs[offs.length - 1], w: offs.slice(2, offs.length - 1), nG: Gset.size, one: ONE };
-    weeks.forEach((w, k) => { for (const [y] of w) RT[y] = HF + '@' + k; });
   }
   // Déploiement étalé (Réglages : sur 1 à 7 jours) : l'ancien fichier du moteur reste valable pour les jours qu'il couvre ;
   // chaque téléphone passe au nouveau à une heure tirée au hasard dans la période (même après un horaire modifié : le fichier est autonome).
@@ -515,16 +541,17 @@ async function buildIndexInner(B, f, progress) {
   const HS = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Object.values(v)), J = (v) => JSON.stringify(v ?? null); // un jour : un fichier, ou un par région
   const allH = [...new Set(Object.values(RT).flatMap(HS))];
   { const changed = !oldMeta || !oldMeta.rt || Object.keys(RT).some((y) => J(oldMeta.rt[y]) !== J(RT[y]));
-    if (changed && allH.length) { const old = (oldMeta && oldMeta.rtHist) || []; rtHist = [...rtHist, { at: Date.now(), how: f.how || 'auto', h: allH[0], b: allH.reduce((s, h) => s + (RTB[h] || 0), 0) || old.at(-1)?.b }].slice(-30); } }
+    if (changed && allH.length) { const old = (oldMeta && oldMeta.rtHist) || []; rtHist = [...rtHist, { at: Date.now(), how: f.how || 'auto', h: allH[0], b: allH.reduce((s, h) => s + (RTB[String(h).split('@')[0]] || 0), 0) || old.at(-1)?.b }].slice(-30); } }
   const RTS = Math.max(1, Math.min(14, +f.rtSpread || 1)), rtPrev = {}; let rtAt = Date.now();
   if (oldMeta && oldMeta.fmt >= 12 && oldMeta.rt) {
     let same = true; for (const y of Object.keys(RT)) if (J(oldMeta.rt[y]) !== J(RT[y])) { same = false; break; }
     if (same && oldMeta.rtAt) rtAt = oldMeta.rtAt;
     const keep = (y, oh) => { // ancien fichier (ou anciens fichiers par région) gardé pendant l'étalement
       const nv = RT[y]; if (!nv || !oh) return;
+      if (typeof nv === 'object' && typeof oh === 'string') return; /* v375 : passage au régional, pas d'étalement depuis l'ancien pack entier */
       if (typeof nv === 'string' && typeof oh === 'string' && oh.includes('@')) { const hf = oh.split('@')[0], ok = `idx/${f.id}/o/${hf}.json`; if (oh !== nv && have.has(ok)) { rtPrev[y] = oh; used.add(ok); if (oldMeta.rtPacks && oldMeta.rtPacks[hf]) PACKS[hf] = oldMeta.rtPacks[hf]; } return; } /* fichier unique précédent gardé pour l'étalement */
       if (typeof nv === 'string' && typeof oh === 'string') { const ok = `idx/${f.id}/o/${oh}.json`; if (oh !== nv && have.has(ok)) { rtPrev[y] = oh; used.add(ok); } return; }
-      if (typeof nv === 'object' && typeof oh === 'object') { const p = {}; for (const [z, h] of Object.entries(oh)) { const ok = `idx/${f.id}/o/${h}.json`; if (nv[z] && nv[z] !== h && have.has(ok)) { p[z] = h; used.add(ok); } } if (Object.keys(p).length) rtPrev[y] = p; } };
+      if (typeof nv === 'object' && typeof oh === 'object') { const p = {}; for (const [z, h] of Object.entries(oh)) { const ok = `idx/${f.id}/o/${String(h).split('@')[0]}.json`; if (nv[z] && nv[z] !== h && have.has(ok)) { p[z] = h; used.add(ok); if (oldMeta.rtPacks && oldMeta.rtPacks[String(h).split('@')[0]]) PACKS[String(h).split('@')[0]] = oldMeta.rtPacks[String(h).split('@')[0]]; } } if (Object.keys(p).length) rtPrev[y] = p; } /* v375 : ancien pack régional gardé pendant l'étalement */ };
     if (!same && RTS > 0) for (const y of Object.keys(RT)) keep(y, oldMeta.rt[y]);
     if (same && oldMeta.rtPrev && Date.now() - rtAt < RTS * 864e5) for (const [y, oh] of Object.entries(oldMeta.rtPrev)) keep(y, oh);
   }
