@@ -59,7 +59,7 @@ async function run(BUCKET, maxMs) {
   let busy = false;
   const hk = setInterval(async () => { if (busy) return; busy = true; try { await housekeeping(env, console.log); } catch (e) { console.warn('Ménage : ' + e.message); } finally { busy = false; } }, 30000);
   let res;
-  try { res = await runBatch(env, { batch: 100000, maxMs, by: 'github', parallel: 1 }); }
+  try { res = await runBatch(env, { batch: 100000, maxMs, by: 'github', parallel: 2, forceAll: process.env.BD_FORCE === 'oui' }); /* v381 : 2 sources à la fois, forçage manuel possible */ }
   finally { clearInterval(hk); while (busy) await new Promise((r) => setTimeout(r, 500)); }
   await housekeeping(env, console.log); // suppressions demandées pendant l'exécution
   await cleanSpread(env).catch((e) => console.warn('Fin d’étalement : ' + e.message));
