@@ -756,7 +756,7 @@ async function planChain(env, q, first, t00) {
   // Chaînes de moteurs à travers l'Europe : graphe des sources dont les zones se touchent, chemins les plus courts d'abord (jusqu'à 6 réseaux)
   const touch = (x, y) => !x.bbox || !y.bbox || !(x.bbox[2] < y.bbox[0] - 0.05 || y.bbox[2] < x.bbox[0] - 0.05 || x.bbox[3] < y.bbox[1] - 0.05 || y.bbox[3] < x.bbox[1] - 0.05);
   const seqs = [], goal = new Set(FD.map((x) => x.id)), Q = FO.map((x) => [x]);
-  for (let it = 0; Q.length && seqs.length < 25 && it < 20000; it++) { const path = Q.shift(), last = path.at(-1);
+  for (let it = 0, qi = 0; qi < Q.length && seqs.length < 25 && it < 20000; it++) { const path = Q[qi++], last = path.at(-1); /* v384 : curseur au lieu de shift() O(n) */
     if (path.length > 1 && goal.has(last.id)) { seqs.push(path); continue; } if (path.length >= 6) continue;
     for (const n of live) if (!path.includes(n) && touch(last, n) && !(FO.includes(n) && path.length > 0 && !goal.has(n))) Q.push([...path, n]); }
   why.push('chaînes:' + seqs.length);

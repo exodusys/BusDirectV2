@@ -467,15 +467,15 @@ function sizeTag(f){
   if(b==null||b<0)return ['','Taille inconnue'];
   return b<=15e6?['sz-ok',fmtMo(b)]:b<=40e6?['sz-mid',fmtMo(b)+' · lourd']:['sz-big',fmtMo(b)+' · trop gros pour l’indexation'];
 }
-const sizeQ=[];let sizeRun=0;
+const sizeQ=[];let sizeRun=0,sizeHead=0; /* v384 : curseur au lieu de shift() */
 function askSize(f,el){
   if(f.kind==='rt')return;
   sizeQ.push([f,el]);pumpSize();
 }
 async function pumpSize(){
   const w=LS('wurl');if(!w)return;
-  while(sizeRun<4&&sizeQ.length){
-    const [f,el]=sizeQ.shift();
+  while(sizeRun<4&&sizeHead<sizeQ.length){
+    const [f,el]=sizeQ[sizeHead++]; if(sizeHead===sizeQ.length){sizeQ.length=0;sizeHead=0}
     sizeRun++;
     fetch(w+'/size?url='+encodeURIComponent(f.url)).then(r=>r.json()).then(j=>{SIZES[f.url]=j.size??-1; if(j.lastModified) f.remoteModified=j.lastModified; paintNew(f,el)}).catch(()=>{SIZES[f.url]=-1})
       .finally(()=>{sizeRun--;paintSize(f,el);try{SS('sizes',JSON.stringify(SIZES))}catch(e){}pumpSize()});
@@ -483,13 +483,13 @@ async function pumpSize(){
 }
 /* shapes.txt disponible ? (lecture de la fin du zip) — mémorisé dans le navigateur */
 let SHP={}; try{SHP=JSON.parse(localStorage.getItem('bd_shapes')||'{}')}catch{}
-const shpQ=[];let shpRun=0;
+const shpQ=[];let shpRun=0,shpHead=0; /* v384 */
 function paintShp(f,el){ if(!el)return; const v=SHP[f.url]; el.style.display=f.kind==='rt'?'none':'';
   el.className='tag '+(v===true?'ok':v===false?'wa':''); el.textContent=v===true?'〰️ shapes.txt ✓':v===false?'Pas de shapes.txt':v===null?'shapes.txt ?':'shapes.txt …';
   el.title=v===true?'Tracés réels des lignes inclus dans le fichier':v===false?'Pas de tracés : lignes dessinées d’arrêt à arrêt (ou via OSM)':'Non vérifiable sans télécharger le fichier' }
 function askShp(f,el){ paintShp(f,el); if(f.kind==='rt'||SHP[f.url]!==undefined)return; shpQ.push([f,el]); pumpShp() }
 function pumpShp(){ const w=LS('wurl'); if(!w)return;
-  while(shpRun<3&&shpQ.length){ const [f,el]=shpQ.shift(); if(SHP[f.url]!==undefined){paintShp(f,el);continue} shpRun++;
+  while(shpRun<3&&shpHead<shpQ.length){ const [f,el]=shpQ[shpHead++]; if(shpHead===shpQ.length){shpQ.length=0;shpHead=0} if(SHP[f.url]!==undefined){paintShp(f,el);continue} shpRun++;
     fetch(w+'/zipls?url='+encodeURIComponent(f.url)).then(r=>r.json()).then(j=>{SHP[f.url]=j.shapes??null; if(j.total>0&&!(SIZES[f.url]>0)){ SIZES[f.url]=j.total; const sz=el.parentNode?.querySelector('.szt'); if(sz) paintSize(f,sz); try{SS('sizes',JSON.stringify(SIZES))}catch{} } }).catch(()=>{SHP[f.url]=null})
       .finally(()=>{shpRun--;paintShp(f,el);try{localStorage.setItem('bd_shapes',JSON.stringify(SHP))}catch{}pumpShp()}) } }
 function paintSize(f,el){if(!el)return;const [c,t]=sizeTag(f);el.className='tag '+c;el.textContent=t}
@@ -1531,7 +1531,8 @@ async function act(a,f,card){
       if(!confirm('Supprimer « '+f.name+' » ?\nSon téléchargement ou son indexation s’arrête et tous ses fichiers sont effacés de R2.'))return;
       const r=await fetch(w+'/feeds/'+enc,{method:'DELETE',headers:auth()});log(r.ok?'Supprimé : '+f.name:'Erreur '+r.status+' (jeton ?)');
     }
-    if(a==='up'){
+    if(a==='up'){ /* v383 : confirmation, et uniquement cette source */
+      if(!confirm('Mettre à jour uniquement « '+f.name+' » ?\n\nSeule cette source sera téléchargée et réindexée, pas les autres.'))return;
       const r=await fetch(w+'/refresh?id='+enc+'&force=1',{method:'POST',headers:auth()});
       log(r.ok?'Mise à jour forcée lancée : '+f.name:'Erreur '+r.status+' (jeton ?)');
       inst=inst.map(x=>x.id===f.id?{...x,stat:null}:x);renderInst();setTimeout(loadInst,8000);return;
@@ -1635,8 +1636,9 @@ $('iPubTest').onclick=async()=>{
     log((r.ok?'✅ Compartiment public lisible':'⚠️ Compartiment public joignable mais réponse HTTP '+r.status+(r.status===404?' (fichier pas encore créé : normal pendant une réindexation)':''))+' — CORS OK · '+(Date.now()-t0)+' ms · '+base);
   }catch(e){ log('Erreur : '+e.message) }
 };
-$('iRefresh').onclick=loadInst;$('iq').oninput=renderInst;
-$('iAll').onclick=async()=>{
+$('iRefresh').onclick=()=>{ if(confirm('Actualiser la liste des sources installées ?')) loadInst() }; /* v383 : confirmation aussi pour Actualiser */$('iq').oninput=renderInst;
+$('iAll').onclick=async()=>{ /* v383 : confirmation avant mise à jour générale */
+  if(!confirm('Mettre à jour toutes les sources installées ?\n\nChaque source GTFS sera vérifiée et réindexée si elle a changé. Ça peut prendre longtemps pour les gros pays.'))return;
   try{const r=await fetch(LS('wurl')+'/refresh',{method:'POST',headers:auth()});log(r.ok?'Mise à jour générale lancée.':'Erreur '+r.status+' (jeton ?)');setTimeout(loadInst,8000)}catch(e){log('Erreur : '+e.message)}
 };
 

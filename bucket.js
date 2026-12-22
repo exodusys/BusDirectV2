@@ -17,8 +17,7 @@ export function routed(priv, pub) {
     async delete(keys) {
       keys = [].concat(keys);
       const a = keys.filter((k) => !isPub(k)), b = keys.filter(isPub);
-      if (a.length) await priv.delete(a);
-      if (b.length) await pub.delete(b);
+      await Promise.all([a.length ? priv.delete(a) : null, b.length ? pub.delete(b) : null]); /* v384 : privé/public en parallèle */
     },
     async list(opt = {}) {
       const prefix = opt.prefix || '';

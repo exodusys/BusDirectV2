@@ -81,8 +81,10 @@
     },
     async delete(keys) {
       keys = [].concat(keys);
-      for (let i = 0; i < keys.length; i += 20)
-        await Promise.all(keys.slice(i, i + 20).map((k) => s3('DELETE', bucketFor(k), k)));
+      let nx = 0; /* v384 : pool continu de 20 suppressions (avant : barrière à chaque lot de 20) */
+      await Promise.all([...Array(Math.min(20, keys.length || 1))].map(async () => {
+        while (nx < keys.length) { const k = keys[nx++]; await s3('DELETE', bucketFor(k), k); }
+      }));
     },
     async list({ prefix = '', cursor, limit = 1000 } = {}) {
       // Les préfixes publics et privés vivent dans deux compartiments : on fusionne si besoin
@@ -654,10 +656,15 @@
       if (one) {
         const f = (await getConfig()).find((x) => x.id === one);
         if (!f) return err('introuvable', 404);
+        /* v383 : demande exclusive — le run ne traitera que cette source,
+           pas les autres sources dues (bouton sous chaque source) */
+        { const cur = JSON.parse((await CFG.get('only_pending').catch(() => null)) || '[]');
+          await CFG.put('only_pending', JSON.stringify([...new Set([...cur, f.id])])); }
         await setStatus(f.id, null); await queue([f.id]);
         const ko = await kickIndex();
         return json({ ok: !ko, message: ko ? 'En file, mais le workflow n\'a pas démarré : ' + ko : 'Mise à jour de ' + f.name + ' lancée sur GitHub Actions' });
       }
+      await CFG.put('only_pending', '[]'); /* v383 : mise à jour générale, plus d'exclusivité */
       await publish(); // génère aussi les moteurs combinés manquants, sans attendre GitHub
       await queue((await getConfig()).filter((f) => f.kind === 'static').map((f) => f.id));
       const ko = await kickIndex();
