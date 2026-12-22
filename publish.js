@@ -143,7 +143,7 @@ export async function publishPub(env) {
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const heads = await Promise.all(headKeys.map(async (k) => { const h = await env.BUCKET.head(k).catch(() => null); return k + '=' + (h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'); }));
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sig = 'v379|' /* v379 : republication forcée, agencies restaurés */ + '' + '|' + /* v357 : signature bumpée, sinon la publication saute le meta allégé v355 (run #495 sans effet) */ [feeds, search, 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
+  const sig = 'v380|' /* v380 : publication automatique après indexation */ + '' + '|' + /* v357 : signature bumpée, sinon la publication saute le meta allégé v355 (run #495 sans effet) */ [feeds, search, 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length + ':' + search.length;
   if ((await env.CFG.get('pub_sig')) === sig) {
     /* v320 : signature à jour ne suffit pas. Le 2026-12-20, la publication de 21 h 28 (code v315)
        avait relu l'ancien manifeste sans régions, enregistré la signature, et aucun
