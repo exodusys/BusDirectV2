@@ -31,6 +31,14 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      # v384 : cache npm du client R2 (tarballs seulement ; npm revérifie la
+      # dernière version au registre, aucun package-lock à périmer)
+      - name: Cache npm (client R2)
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-busdirect-client-s3-v1
+          restore-keys: ${{ runner.os }}-npm-busdirect-
       - name: Installer le client R2
         run: npm install --no-save --no-package-lock @aws-sdk/client-s3
       - name: Télécharger et indexer
@@ -45,18 +53,6 @@ jobs:
           BD_FORCE: ${{ github.event.inputs.force }}   # v381 : oui = forcer même inchangées
           UV_THREADPOOL_SIZE: 16   # compression gzip sur tous les cœurs
 
-      - name: Publier les listes et le fichier de démarrage groupé
-        if: always()
-        run: node indexer/publish.mjs
-        env:
-          BD_AFTER_INDEX: '1' # v380 : publication automatique après indexation, aucun lancement manuel
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET: busdirect-gtfs
-          R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}
-          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
-          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
 
   geo:
     if: github.event.action == 'busdirect-geo' || github.event.schedule == '41 2 * * 1' || github.event.inputs.what == 'adresses'
@@ -70,6 +66,14 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      # v384 : cache npm du client R2 (tarballs seulement ; npm revérifie la
+      # dernière version au registre, aucun package-lock à périmer)
+      - name: Cache npm (client R2)
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-busdirect-client-s3-v1
+          restore-keys: ${{ runner.os }}-npm-busdirect-
       - name: Installer osmium et le client R2
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool unzip
@@ -77,24 +81,13 @@ jobs:
       - name: Préparer les adresses, lieux et POI
         run: node --max-old-space-size=12000 indexer/geo.mjs
         env:
+          UV_THREADPOOL_SIZE: 16   # v384 : Brotli 11 des régions/packs en parallèle (pool borné à 8 dans geo.mjs)
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: busdirect-gtfs
           R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}   # « busdirect-public » une fois créé (variable du dépôt)
 
-      - name: Publier les listes et le fichier de démarrage groupé
-        if: always()
-        run: node indexer/publish.mjs
-        env:
-          BD_AFTER_INDEX: '1' # v380 : publication automatique après indexation, aucun lancement manuel
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET: busdirect-gtfs
-          R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}
-          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
-          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
   usage:
     if: github.event.inputs.what == 'consommation'
     concurrency:
@@ -107,6 +100,14 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      # v384 : cache npm du client R2 (tarballs seulement ; npm revérifie la
+      # dernière version au registre, aucun package-lock à périmer)
+      - name: Cache npm (client R2)
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-busdirect-client-s3-v1
+          restore-keys: ${{ runner.os }}-npm-busdirect-
       - name: Installer le client R2
         run: npm install --no-save --no-package-lock @aws-sdk/client-s3
       - name: Publier la consommation (sur demande uniquement)
@@ -131,11 +132,20 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      # v384 : cache npm du client R2 (tarballs seulement ; npm revérifie la
+      # dernière version au registre, aucun package-lock à périmer)
+      - name: Cache npm (client R2)
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-busdirect-client-s3-v1
+          restore-keys: ${{ runner.os }}-npm-busdirect-
       - name: Installer le client R2
         run: npm install --no-save --no-package-lock @aws-sdk/client-s3
       - name: Relevés temps réel (mode GitHub uniquement)
         run: node indexer/rt.mjs
         env:
+          UV_THREADPOOL_SIZE: 16   # v384 : gzip des flux en parallèle
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -143,11 +153,15 @@ jobs:
           R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}
 
   publication:
-    # v320 : publication seule (listes, fichiers pays et régionaux), sans aucune indexation.
-    # Sert après un déploiement qui change publish.js : le 2026-12-20, le correctif v317
-    # déployé après l'indexation #476 n'a été suivi d'aucune publication, donc aucun
-    # fichier pub/region/*.bin n'a été créé.
-    if: github.event.inputs.what == 'publication'
+    # v384 : publication en job séparé, groupe de concurrence COMMUN à toutes les
+    # publications (après indexation GTFS, après adresses, ou manuelle seule) :
+    # deux publications ne se marchent plus dessus sur R2 (pub/*, signatures).
+    # v320 : publication seule (listes, fichiers pays et régionaux), sans aucune
+    # indexation, reste possible avec what=publication (index et geo sautés).
+    # Après une indexation, elle part toujours automatiquement (v380), même si
+    # l'indexation a échoué (always, sauf annulation), comme l'ancien pas intégré.
+    needs: [index, geo]
+    if: always() && github.event.inputs.what != 'consommation' && needs.index.result != 'cancelled' && needs.geo.result != 'cancelled'
     concurrency:
       group: busdirect-publication
       cancel-in-progress: false
@@ -158,11 +172,21 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      # v384 : cache npm du client R2 (tarballs seulement ; npm revérifie la
+      # dernière version au registre, aucun package-lock à périmer)
+      - name: Cache npm (client R2)
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-busdirect-client-s3-v1
+          restore-keys: ${{ runner.os }}-npm-busdirect-
       - name: Installer le client R2
         run: npm install --no-save --no-package-lock @aws-sdk/client-s3
       - name: Publier les listes, fichiers pays et régionaux
         run: node indexer/publish.mjs
         env:
+          BD_AFTER_INDEX: '1' # v380 : publication automatique après indexation, aucun lancement manuel
+          UV_THREADPOOL_SIZE: 16   # v384 : décompression Brotli asynchrone en parallèle
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
