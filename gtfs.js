@@ -499,17 +499,8 @@ async function buildIndexInner(B, f, progress) {
       /* Fichier combiné par période : base + courses communes + calendrier + période, concaténés tels quels
          (chaque morceau reste compressé séparément). Le téléphone le télécharge en UNE demande directe sur R2
          au lieu de 4 lectures par plages ; le fichier unique reste là en secours (anciennes versions, étalement). */
-      const ONE = [];
-      for (let k = 0; k < weeks.length; k++) {
-        const parts = [cz[0], cz[1], cz[cz.length - 1], cz[2 + k]]; // b, g, c, w[k]
-        const tot1 = parts.reduce((a, c) => a + c.length, 0), one = new Uint8Array(tot1), o1 = [];
-        { let o = 0; for (const c of parts) { one.set(c, o); o1.push([o, c.length]); o += c.length; } }
-        const d1 = await sha7(one), h1 = [...d1.slice(0, 8)].map((x) => x.toString(16).padStart(2, '0')).join(''), key1 = `idx/${f.id}/o/${h1}.json`;
-        used.add(key1);
-        if (!have.has(key1)) { have.add(key1); wb += one.length; written++; await B.put(key1, one, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } }); }
-        ONE.push({ h: h1, b: o1[0], g: o1[1], c: o1[2], w: o1[3] });
-      }
-      PACKS[HF] = { enc, b: offs[0], g: offs[1], c: offs[offs.length - 1], w: offs.slice(2, offs.length - 1), nG: Gset.size, one: ONE };
+      const ONE = []; /* v377 : plus de fichier combiné par semaine (commun dupliqué), lecture par plages du fichier unique */
+    PACKS[HF] = { enc, b: offs[0], g: offs[1], c: offs[offs.length - 1], w: offs.slice(2, offs.length - 1), nG: Gset.size };
   return { HF, weeks };
     };
     const zoneOfStop = stops.map((x) => Math.floor(x[2]) + '_' + Math.floor(x[3]));
@@ -552,8 +543,8 @@ async function buildIndexInner(B, f, progress) {
       if (typeof nv === 'string' && typeof oh === 'string' && oh.includes('@')) { const hf = oh.split('@')[0], ok = `idx/${f.id}/o/${hf}.json`; if (oh !== nv && have.has(ok)) { rtPrev[y] = oh; used.add(ok); if (oldMeta.rtPacks && oldMeta.rtPacks[hf]) PACKS[hf] = oldMeta.rtPacks[hf]; } return; } /* fichier unique précédent gardé pour l'étalement */
       if (typeof nv === 'string' && typeof oh === 'string') { const ok = `idx/${f.id}/o/${oh}.json`; if (oh !== nv && have.has(ok)) { rtPrev[y] = oh; used.add(ok); } return; }
       if (typeof nv === 'object' && typeof oh === 'object') { const p = {}; for (const [z, h] of Object.entries(oh)) { const ok = `idx/${f.id}/o/${String(h).split('@')[0]}.json`; if (nv[z] && nv[z] !== h && have.has(ok)) { p[z] = h; used.add(ok); if (oldMeta.rtPacks && oldMeta.rtPacks[String(h).split('@')[0]]) PACKS[String(h).split('@')[0]] = oldMeta.rtPacks[String(h).split('@')[0]]; } } if (Object.keys(p).length) rtPrev[y] = p; } /* v375 : ancien pack régional gardé pendant l'étalement */ };
-    if (!same && RTS > 0) for (const y of Object.keys(RT)) keep(y, oldMeta.rt[y]);
-    if (same && oldMeta.rtPrev && Date.now() - rtAt < RTS * 864e5) for (const [y, oh] of Object.entries(oldMeta.rtPrev)) keep(y, oh);
+    /* v377 : pas d'étalement, une seule génération moteur, anciens packs supprimés par le nettoyage ci-dessous */
+    if (false && same && oldMeta.rtPrev /* v377 : une seule génération moteur par source */ && Date.now() - rtAt < RTS * 864e5) for (const [y, oh] of Object.entries(oldMeta.rtPrev)) keep(y, oh);
   }
   // Fichier d'information léger (quelques Ko) : tout le reste est lu à la demande
   let bb = null; for (const s of stops) bb = bb ? [Math.min(bb[0], s[2]), Math.min(bb[1], s[3]), Math.max(bb[2], s[2]), Math.max(bb[3], s[3])] : [s[2], s[3], s[2], s[3]];
