@@ -3,7 +3,7 @@
 // Avec l'argument « consommation » (job dédié, déclenché uniquement par l'ouverture
 // ou l'actualisation de l'écran Consommation) : publie seulement pub/usage.json,
 // toujours, sans toucher aux listes ni indexer quoi que ce soit.
-import { withCfg } from '../refresh.js';
+import { withCfg, progHub } from '../refresh.js';
 import { publishPub, publishUsage } from '../publish.js';
 
 const envOf = (rawBucket) => withCfg({ BUCKET: rawBucket, CF_ACCOUNT_ID: process.env.CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN: process.env.CF_ANALYTICS_TOKEN });
@@ -17,7 +17,14 @@ export async function publishAll(rawBucket, usage = false) {
     console.log('publication : aucune mise à jour due selon la fréquence Sources, rien à publier');
     return false;
   }
+  const P = progHub(env);
+  try { const old = JSON.parse((await env.CFG.get('progress').catch(() => null)) || 'null'); if (old && old.items && Date.now() - (old.updatedAt || 0) < 6 * 3600e3) { P.items = old.items; P.startedAt = old.startedAt || Date.now(); } } catch {}
+  P.phase = 'publication';
+  env.onProgress = async (pct, step) => { await P.set('__publication', { name: 'Publication des listes', state: pct >= 100 ? 'done' : 'running', pct, step, phase: 'publication', startedAt: P.items.__publication?.startedAt || Date.now() }, pct >= 100); };
+  await env.onProgress(1, 'Publication : démarrage');
   const changed = await publishPub(env);
+  await env.onProgress(100, changed ? 'Publication terminée' : 'Publication : rien de modifié');
+  P.phase = 'terminé'; P._dirty = true; await P.flush(true);
   await env.CFG.put('pub_pending', '0').catch(() => {});
   console.log(changed ? 'pub/start.json + listes republiés' : 'listes publiques inchangées');
   if (usage) await publishUsage(env, true).then((u) => { if (u) console.log('pub/usage.json republié'); })
