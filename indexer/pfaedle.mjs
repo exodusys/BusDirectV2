@@ -9,7 +9,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, createReadS
 import { createInterface } from 'node:readline';
 import { brotliCompress, constants as ZC } from 'node:zlib';
 import { withAuth } from '../auth.js';
-const br11 = (b) => new Promise((res, rej) => brotliCompress(b, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: b.length } }, (e, x) => (e ? rej(e) : res(x))));
+/* v384 : Brotli 11 borné à 8 (file à curseur), packs régionaux en parallèle */
+const brSem = (() => { let busy = 0, head = 0; const q = [];
+  return { slot: () => (busy < 8 ? (busy++, Promise.resolve()) : new Promise((r) => q.push(r))),
+    free: () => { if (head < q.length) { const r = q[head++]; if (head > 1024 && head * 2 > q.length) { q.splice(0, head); head = 0; } r(); } else busy--; } }; })();
+const br11 = async (b) => { await brSem.slot();
+  try { return await new Promise((res, rej) => brotliCompress(b, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: b.length } }, (e, x) => (e ? rej(e) : res(x)))); }
+  finally { brSem.free(); } };
 const run = (cmd, args) => new Promise((res) => { const ch = spawn(cmd, args, { stdio: 'inherit' }); ch.on('exit', (c) => res(c === 0)); ch.on('error', () => res(false)); });
 
 // Compactage avant stockage : simplification ~3 m, coordonnées 5 décimales (~1 m),
@@ -115,8 +121,15 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
     let zip = null;
     if (f.uploaded) { const o = await B.get(`gtfs/${f.id}.zip`).catch(() => null); if (o) zip = Buffer.from(await o.arrayBuffer()); }
     else if (f.url) { const [u, h] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-indexer' });
-      const r = await fetch(u, { headers: h, redirect: 'follow' }).catch(() => null);
-      if (r && r.ok) zip = Buffer.from(await r.arrayBuffer()); else fails.push(`${f.id} : téléchargement GTFS impossible (${r ? 'HTTP ' + r.status : 'réseau'})`); }
+      /* v384 : délai d'inactivité 60 s, relancé à chaque morceau reçu */
+      const ac = new AbortController(); let tt = null;
+      const arm = () => { clearTimeout(tt); tt = setTimeout(() => ac.abort(new Error('délai dépassé')), 60000); }; arm();
+      try {
+        const r = await fetch(u, { headers: h, redirect: 'follow', signal: ac.signal }).catch(() => null);
+        if (r && r.ok) { const chunks = []; for await (const c of r.body) { arm(); chunks.push(c); } zip = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))); }
+        else fails.push(`${f.id} : téléchargement GTFS impossible (${r ? 'HTTP ' + r.status : 'réseau'})`);
+      } catch { fails.push(`${f.id} : téléchargement GTFS interrompu (délai)`); }
+      finally { clearTimeout(tt); } }
     if (!zip) { if (!f.uploaded && !f.url) fails.push(`${f.id} : aucune adresse GTFS`); if (f.uploaded) fails.push(`${f.id} : fichier importé introuvable dans R2`); console.error(`pfaedle ${f.id} : GTFS indisponible`); continue; }
     writeFileSync(`${D}/gtfs/feed.zip`, zip);
     // -D : remplace aussi les shapes déjà présents dans le GTFS, pour que tous les tracés suivent OSM
@@ -137,11 +150,14 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
       const pk = packs[rk] || (packs[rk] = { parts: [], off: 0 });
       index[nid] = [b.length, rk, pk.off]; pk.parts.push(b); pk.off += b.length; rawLen += txt.length; }
     let packBytes = 0;
-    for (const [rk, pk] of Object.entries(packs)) { const pb = await br11(Buffer.concat(pk.parts));
-      await B.put(`geo/${cc}/pfaedle/${f.id}/reg/${rk}.br`, pb, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
-      bytes += pb.length; packBytes += pb.length; }
-    // q : suite d'arrêts → tronçons dans l'ordre ; s : tronçon → [longueur, région, offset dans le pack]
-    const ibr = await br11(Buffer.from(JSON.stringify({ s: index, q: cp.seqMap, f: 2 }))); // f:2 = pack en un seul Brotli, offsets bruts
+    const ibrP = br11(Buffer.from(JSON.stringify({ s: index, q: cp.seqMap, f: 2 }))); // f:2 = pack en un seul Brotli, offsets bruts ; v384 : index compressé pendant les packs
+    { const entries = Object.entries(packs); let nx = 0;
+      await Promise.all([...Array(Math.min(4, entries.length || 1))].map(async () => { /* v384 : packs 4 à la fois */
+        while (nx < entries.length) { const [rk, pk] = entries[nx++];
+          const pb = await br11(Buffer.concat(pk.parts));
+          await B.put(`geo/${cc}/pfaedle/${f.id}/reg/${rk}.br`, pb, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
+          bytes += pb.length; packBytes += pb.length; } })); }
+    const ibr = await ibrP;
     console.log(`pfaedle ${f.id} : ${cp.total} tracés → ${cp.kept} uniques, ${cp.seqs} suites d'arrêts, ${cp.segments.length} tronçons uniques, ${rawLen} octets avant Brotli`);
     await B.put(`geo/${cc}/pfaedle/${f.id}/shapes-index.json.br`, ibr, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
     bytes += ibr.length;

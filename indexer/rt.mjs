@@ -3,11 +3,12 @@
 // fichier gzip multi-membres rt/all.pb.gz (un membre gzip par flux) + rt/index.json
 // {at, feeds:{<id>:{country, offset, length, at}}} : le téléphone lit l'index puis
 // télécharge par Range uniquement le membre de son pays. Si mode Worker : sortie immédiate.
-import { gzipSync } from 'node:zlib';
+import { gzip } from 'node:zlib'; /* v384 : gzip asynchrone */
+const gzipA = (b) => new Promise((res, rej) => gzip(b, { level: 9 }, (e, x) => (e ? rej(e) : res(x))));
 import { r2Buckets } from './r2.mjs';
 import { withCfg, getConfig, getSettings } from '../refresh.js';
 import { withAuth } from '../auth.js';
-const env = withCfg({ BUCKET: await r2Buckets() });
+const env = withCfg({ BUCKET: await r2Buckets(), _bdCache: 1 }); /* v384 */
 const settings = await getSettings(env).catch(() => ({}));
 if (settings.rtMode !== 'github') { console.log('Temps réel : mode Worker, rien à faire dans GitHub Actions.'); process.exit(0); }
 let feeds = (await getConfig(env)).filter((f) => f.kind === 'rt' && f.url && !/gtfs-sa|alert/i.test(f.url));
@@ -29,16 +30,22 @@ while (Date.now() < end) {
     if (s.rtMode !== 'github') { console.log('Temps réel : mode repassé sur Worker, arrêt de la boucle GitHub.'); break; }
     feeds = (await getConfig(env)).filter((f) => f.kind === 'rt' && f.url && !/gtfs-sa|alert/i.test(f.url)); }
   let changed = false;
-  for (const f of feeds) {
-    if (Date.now() < (next.get(f.id) || 0)) continue;
-    next.set(f.id, Date.now() + Math.max(10, +f.rtGap || 120) * 1000);
-    try { const [u, h] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-indexer' });
-      const r = await fetch(u, { headers: h }); if (!r.ok) { console.error(f.id, 'HTTP', r.status); continue; }
-      const buf = Buffer.from(await r.arrayBuffer());
-      members.set(f.id, { gz: gzipSync(buf, { level: 9 }), at: Date.now() }); changed = true;
-      console.log(f.id, buf.length, 'octets');
-    } catch (e) { console.error(f.id, e.message); }
-  }
+  /* v384 : flux dus relevés 8 à la fois avec délai de 20 s (avant : en série sans
+     délai, un fournisseur figé bloquait tous les autres flux du relevé) */
+  const due = feeds.filter((f) => Date.now() >= (next.get(f.id) || 0));
+  let nx = 0;
+  await Promise.all([...Array(Math.min(8, due.length || 1))].map(async () => {
+    while (nx < due.length) {
+      const f = due[nx++];
+      next.set(f.id, Date.now() + Math.max(10, +f.rtGap || 120) * 1000);
+      try { const [u, h] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-indexer' });
+        const r = await fetch(u, { headers: h, signal: AbortSignal.timeout(20000) }); if (!r.ok) { console.error(f.id, 'HTTP', r.status); continue; }
+        const buf = Buffer.from(await r.arrayBuffer());
+        members.set(f.id, { gz: await gzipA(buf), at: Date.now() }); changed = true;
+        console.log(f.id, buf.length, 'octets');
+      } catch (e) { console.error(f.id, e.message); }
+    }
+  }));
   if (changed) await publish();
   await new Promise((r) => setTimeout(r, 5000));
 }

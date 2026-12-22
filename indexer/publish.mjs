@@ -6,7 +6,7 @@
 import { withCfg, progHub } from '../refresh.js';
 import { publishPub, publishUsage } from '../publish.js';
 
-const envOf = (rawBucket) => withCfg({ BUCKET: rawBucket, CF_ACCOUNT_ID: process.env.CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN: process.env.CF_ANALYTICS_TOKEN });
+const envOf = (rawBucket) => withCfg({ BUCKET: rawBucket, _bdCache: 1, /* v384 : config/meta partagés */ CF_ACCOUNT_ID: process.env.CF_ACCOUNT_ID, CF_ANALYTICS_TOKEN: process.env.CF_ANALYTICS_TOKEN });
 
 export async function publishAll(rawBucket, usage = false) {
   const env = envOf(rawBucket);

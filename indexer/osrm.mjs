@@ -26,14 +26,14 @@ export function routerFor(cc, pbf) {
 // Parcours avec étapes : un tracé par tronçon (entre deux étapes), demi-tour interdit aux étapes
 export async function routeLegs(base, pts) {
   const url = `${base}/route/v1/driving/${pts.map((p) => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(';')}?overview=false&steps=true&geometries=geojson&continue_straight=true`;
-  const r = await fetch(url).catch(() => null); if (!r || !r.ok) return null;
+  const r = await fetch(url, { signal: AbortSignal.timeout(60000) }).catch(() => null); /* v384 : OSRM local figé ne bloque plus le job */ if (!r || !r.ok) return null;
   const j = await r.json().catch(() => null); if (!j || j.code !== 'Ok' || !j.routes?.[0]) return null;
   return j.routes[0].legs.map((L) => { const c = []; for (const st of L.steps || []) for (const q of st.geometry?.coordinates || []) { const l = c[c.length - 1]; if (!l || l[0] !== q[0] || l[1] !== q[1]) c.push(q); } return { coords: c, dist: L.distance }; });
 }
 // pts : [[lon, lat], ...] → { coords: [[lon, lat], ...], dist (m) } ou null
 export async function routeLine(base, pts) {
   const url = `${base}/route/v1/driving/${pts.map((p) => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(';')}?overview=full&geometries=geojson&continue_straight=false`;
-  const r = await fetch(url).catch(() => null); if (!r || !r.ok) return null;
+  const r = await fetch(url, { signal: AbortSignal.timeout(60000) }).catch(() => null); /* v384 : OSRM local figé ne bloque plus le job */ if (!r || !r.ok) return null;
   const j = await r.json().catch(() => null); if (!j || j.code !== 'Ok' || !j.routes?.[0]) return null;
   return { coords: j.routes[0].geometry.coordinates, dist: j.routes[0].distance };
 }
@@ -58,13 +58,14 @@ const hav = (a, b) => { const r = Math.PI / 180, x = (b[0] - a[0]) * r * Math.co
 // Parcours (suites d'arrêts) lus dans le fichier du moteur rapide (index allégé : plus de fichiers de courses)
 const DIAG = [];
 async function engineShapes(B, f, meta, segs, pats, prog) {
-  const { gunzipSync, brotliDecompressSync } = await import('node:zlib'); const seen = new Set();
+  const { gunzip, brotliDecompress } = await import('node:zlib'); const seen = new Set(); /* v384 : décompression asynchrone */
+  const decA = (fn, u) => new Promise((res, rej) => fn(u, (e, b) => (e ? rej(e) : res(new Uint8Array(b)))));
   /* fichier unique (rtPacks) : base (arrêts, lignes) + courses communes + morceaux ; chaque morceau compressé seul */
   if (meta.rtPacks && Object.keys(meta.rtPacks).length) {
     for (const [HF, P] of Object.entries(meta.rtPacks)) {
       const o = await B.get(`idx/${f.id}/o/${HF}.json`).catch(() => null); if (!o) { DIAG.push(`${f.id}/${HF} : absent`); continue; }
-      const all = new Uint8Array(await o.arrayBuffer()), part = ([a, l]) => { const u = all.subarray(a, a + l); return new Uint8Array(P.enc === 'gzip' ? gunzipSync(u) : brotliDecompressSync(u)); };
-      const base = JSON.parse(new TextDecoder().decode(part(P.b))), S = base.s.la.map((la, i) => [la, base.s.lo[i]]);
+      const all = new Uint8Array(await o.arrayBuffer()), part = async ([a, l]) => decA(P.enc === 'gzip' ? gunzip : brotliDecompress, all.subarray(a, a + l));
+      const base = JSON.parse(new TextDecoder().decode(await part(P.b))), S = base.s.la.map((la, i) => [la, base.s.lo[i]]);
       const blob = (u) => { let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = u[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
         if (get() !== 4) return; const nS = get(), R = get(), nTr = get(); get();
         const nst = new Int32Array(R), ntr = new Int32Array(R); let nRS = 0, nTM = 0; for (let r = 0; r < R; r++) { nst[r] = get(); ntr[r] = get(); nRS += nst[r]; nTM += nst[r] * ntr[r] * 2; }
@@ -77,7 +78,7 @@ async function engineShapes(B, f, meta, segs, pats, prog) {
           const pp = [...st].map((g) => S[g]).filter(Boolean).map((A) => [A[1], A[0]]);
           if (pp.length > 1) { const pkey = k + pp.map((q2) => q2[0].toFixed(5) + ',' + q2[1].toFixed(5)).join(';'); if (!pats.has(pkey)) pats.set(pkey, [k, pp]); }
           for (let j = 0; j + 1 < pp.length; j++) { const a = pp[j], b = pp[j + 1], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b]); } } };
-      try { blob(part(P.g)); for (const w of P.w) { const u = part(w); let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = u[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; };
+      try { blob(await part(P.g)); for (const w of P.w) { const u = await part(w); let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = u[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; };
           const nd = get(); for (let d = 0; d < nd; d++) { get(); const c = get(); for (let i = 0; i < c; i++) get(); } blob(u.subarray(q)); } }
       catch (e) { DIAG.push(`${f.id}/${HF} : ${e.message}`); }
       prog(20, `tracés : parcours lus dans le fichier unique ${f.name || f.id}`);
@@ -86,7 +87,7 @@ async function engineShapes(B, f, meta, segs, pats, prog) {
   }
   for (const h of new Set(Object.values(meta.rt).flatMap((v) => (typeof v === 'string' ? [v] : Object.values(v || {}))))) { // un fichier par jour, ou un par région if (seen.has(h)) continue; seen.add(h);
     const o = await B.get(`idx/${f.id}/o/${h}.json`).catch((e) => (DIAG.push(`${f.id}/${h} : lecture ${e.message}`), null)); if (!o) { DIAG.push(`${f.id}/${h} : absent`); continue; }
-    let u = new Uint8Array(await o.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(gunzipSync(u)); /* Brotli : déjà décompressé par r2.mjs */ // moteur en Brotli
+    let u = new Uint8Array(await o.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = await decA(gunzip, u); /* Brotli : déjà décompressé par r2.mjs */ // moteur en Brotli
     let q = 0; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
     if (meta.rtv !== 2) { DIAG.push(`${f.id} : moteur rtv ${meta.rtv}`); return; }
     try {
@@ -112,8 +113,8 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   DIAG.length = 0; const segs = new Map(), pats = new Map(); // clé → [kind, a, b] ; suites d'arrêts (parcours) → [kind, points]
   for (const f of feeds) {
     const mo = await B.get(`idx/${f.id}/meta.json`); if (!mo) { DIAG.push(`${f.id} : meta.json absent`); continue; }
-    let meta; try { const { gunzipSync, brotliDecompressSync } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer());
-      if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); 
+    let meta; try { const { gunzip } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer());
+      if (u[0] === 0x1f && u[1] === 0x8b) u = await new Promise((res, rej) => gunzip(u, (e, b) => (e ? rej(e) : res(b)))); /* v384 */ 
       meta = JSON.parse(new TextDecoder().decode(u)); } catch (e) { console.warn(`tracés : ${f.id} meta illisible (${e.message}), ignorée`); DIAG.push(`${f.id} : meta ${e.message}`); continue; }
     const hb = meta.h?.b || {};
     if (!Object.keys(hb).length && meta.rt) { try { await engineShapes(B, f, meta, segs, pats, prog); } catch (e) { DIAG.push(`${f.id} : ${e.message}`); } continue; }
@@ -122,8 +123,8 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
     // paquets de courses lus en parallèle (32 à la fois) au lieu d'un par un
     await Promise.all(Array.from({ length: 32 }, async () => { while (ni < names.length) { const name = names[ni++];
       const o = await B.get(`idx/${f.id}/o/${hb[name]}.json`).catch(() => null); if (!o) continue;
-      let pk; try { const { gunzipSync, brotliDecompressSync } = await import('node:zlib'); let u = new Uint8Array(await o.arrayBuffer());
-        if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); 
+      let pk; try { const { gunzip } = await import('node:zlib'); let u = new Uint8Array(await o.arrayBuffer());
+        if (u[0] === 0x1f && u[1] === 0x8b) u = await new Promise((res, rej) => gunzip(u, (e, b) => (e ? rej(e) : res(b)))); /* v384 */ 
         pk = JSON.parse(new TextDecoder().decode(u)); } catch (e) { if (DIAG.length < 5) DIAG.push(`${f.id}/${name} : ${e.message}`); continue; }
       if (!pk || !Array.isArray(pk.t)) continue;
       for (const t of pk.t) {
@@ -139,7 +140,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   prog(25, `tracés : préparation des cartes routières et ferroviaires`);
   const srv = await routerFor(cc, pbf); if (!srv) throw new Error('OSRM indisponible');
   // test : Genève → Lausanne sur les voies (diagnostic dans le journal)
-  { const t = await fetch(`${srv.rail}/route/v1/driving/6.1424,46.2104;6.6291,46.5167?overview=false`).then((r) => r.text()).catch((e) => 'erreur ' + e.message);
+  { const t = await fetch(`${srv.rail}/route/v1/driving/6.1424,46.2104;6.6291,46.5167?overview=false`, { signal: AbortSignal.timeout(30000) }).then((r) => r.text()).catch((e) => 'erreur ' + e.message);
     console.log(`${cc} : test rail Genève → Lausanne : ${String(t).slice(0, 300)}`); }
   // 1) Parcours entiers (tous les arrêts d'une course comme étapes, sans demi-tour aux arrêts) : chaque tronçon suit la route
   //    dans le bon sens, sans boucle autour d'un giratoire ni aller-retour. Un tronçon partagé garde le tracé du 1er parcours (ordre fixe).
@@ -161,7 +162,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   // 3) Tronçons de bus trop longs (arrêt accroché à une petite rue voisine → détour) : on essaie les 3 routes les plus proches
   //    de chaque arrêt et on garde le chemin le plus court
   { const plen = (c) => { let L = 0; for (let j = 1; j < c.length; j++) L += hav(c[j - 1], c[j]); return L; };
-    const near = async (p) => { const r = await fetch(`${srv.car}/nearest/v1/driving/${p[0].toFixed(6)},${p[1].toFixed(6)}?number=3`).then((x) => x.json()).catch(() => null);
+    const near = async (p) => { const r = await fetch(`${srv.car}/nearest/v1/driving/${p[0].toFixed(6)},${p[1].toFixed(6)}?number=3`, { signal: AbortSignal.timeout(30000) }) /* v384 */.then((x) => x.json()).catch(() => null);
       return (r?.waypoints || []).filter((w) => w.distance < 50).map((w) => w.location); };
     // tous les tronçons de bus qui ne vont pas à peu près tout droit (plus de 5 % + 15 m au-delà de la distance directe)
     const bad = [...best.entries()].filter(([key, [, a, coords]]) => key[0] === 'C' && segs.get(key) && plen(coords) > hav(a, segs.get(key)[2]) * 1.05 + 15);

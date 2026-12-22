@@ -9,9 +9,8 @@ import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createHash } from 'node:crypto';
-import { gzip } from 'node:zlib';
 import { open } from 'node:fs/promises';
-import { withCfg, getConfig, cleanOrphans } from '../refresh.js';
+import { withCfg, getConfig, cleanOrphans, deleteKeys } from '../refresh.js'; /* v384 */
 
 export const GEOFABRIK = { CH: 'switzerland', LI: 'liechtenstein', DE: 'germany', FR: 'france', IT: 'italy', AT: 'austria', NL: 'netherlands', BE: 'belgium',
   LU: 'luxembourg', ES: 'spain', PT: 'portugal', GB: 'great-britain', IE: 'ireland-and-northern-ireland', DK: 'denmark', SE: 'sweden', NO: 'norway',
@@ -42,11 +41,24 @@ function lv95(E, N) {
 let PROG = () => {};
 import { brotliCompress as brC7, constants as ZC7 } from 'node:zlib';
 // tout en Brotli (niveau max) : JSON des adresses, lieux, couleurs, manifestes et index
-const gzipA = (b) => new Promise((res, rej) => { const u = typeof b === 'string' ? Buffer.from(b) : b; brC7(u, { params: { [ZC7.BROTLI_PARAM_QUALITY]: 11, [ZC7.BROTLI_PARAM_LGWIN]: 24, [ZC7.BROTLI_PARAM_SIZE_HINT]: u.length } }, (e, x) => (e ? rej(e) : res(x))); });
+/* v384 : Brotli 11 borné à 8 compressions simultanées (file à curseur) pour tout
+   le job geo — régions, tronçons, packs et manifestes partagent le même pool au
+   lieu de s'empiler sans limite dans la file libuv (UV_THREADPOOL_SIZE=16). */
+const brSem = (() => { let busy = 0, head = 0; const q = [];
+  return { slot: () => (busy < 8 ? (busy++, Promise.resolve()) : new Promise((r) => q.push(r))),
+    free: () => { if (head < q.length) { const r = q[head++]; if (head > 1024 && head * 2 > q.length) { q.splice(0, head); head = 0; } r(); } else busy--; } }; })();
+const gzipA = async (b) => { const u = typeof b === 'string' ? Buffer.from(b) : b; await brSem.slot();
+  try { return await new Promise((res, rej) => brC7(u, { params: { [ZC7.BROTLI_PARAM_QUALITY]: 11, [ZC7.BROTLI_PARAM_LGWIN]: 24, [ZC7.BROTLI_PARAM_SIZE_HINT]: u.length } }, (e, x) => (e ? rej(e) : res(x)))); }
+  finally { brSem.free(); } };
+/* v384 : délai d'inactivité des téléchargements (60 s sans données = reprise/échec,
+   jamais d'attente jusqu'au timeout du job) */
+const stall = (ms = 60000) => { const ac = new AbortController(); let t = null;
+  const arm = () => { clearTimeout(t); t = setTimeout(() => ac.abort(new Error('délai dépassé : ' + Math.round(ms / 1000) + ' s sans données')), ms); };
+  arm(); return { signal: ac.signal, arm, stop: () => clearTimeout(t) }; };
 // Téléchargement rapide : 8 connexions en parallèle sur des morceaux de 32 Mo (si le serveur l'accepte)
 export async function download(url, file) {
   const UA = { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' };
-  const h = await fetch(url, { method: 'HEAD', headers: UA, redirect: 'follow' }).catch(() => null);
+  const h = await fetch(url, { method: 'HEAD', headers: UA, redirect: 'follow', signal: AbortSignal.timeout(30000) }).catch(() => null); /* v384 */
   const size = +(h?.headers.get('content-length') || 0);
   if (h?.ok && size > 64e6 && h.headers.get('accept-ranges') === 'bytes') {
     if (existsSync(file)) rmSync(file);
@@ -54,12 +66,12 @@ export async function download(url, file) {
     let next = 0, got = 0, lastP = 0;
     try {
       await Promise.all(Array.from({ length: 8 }, async () => { while (next < parts) { const p = next++, a = p * CH, b = Math.min(size, a + CH) - 1;
-        for (let t = 0; ; t++) { try {
-          const r = await fetch(h.url || url, { headers: { ...UA, Range: `bytes=${a}-${b}` } }); if (r.status !== 206) throw new Error('HTTP ' + r.status);
-          let off = a; for await (const c of r.body) { await fh.write(c, 0, c.length, off); off += c.length; got += c.length;
+        for (let t = 0; ; t++) { const st = stall(); try { /* v384 */
+          const r = await fetch(h.url || url, { headers: { ...UA, Range: `bytes=${a}-${b}` }, signal: st.signal }); if (r.status !== 206) throw new Error('HTTP ' + r.status);
+          let off = a; for await (const c of r.body) { st.arm(); await fh.write(c, 0, c.length, off); off += c.length; got += c.length;
             if (Date.now() - lastP > 3000) { lastP = Date.now(); PROG(base + (got / size) * span, `téléchargement ${Math.round(got / 1e6)} / ${Math.round(size / 1e6)} Mo`); } }
           if (off !== b + 1) throw new Error('morceau incomplet'); break;
-        } catch (e) { if (t >= 4) throw e; await new Promise((r) => setTimeout(r, 2000 * (t + 1))); } } } }));
+        } catch (e) { if (t >= 4) throw e; await new Promise((r) => setTimeout(r, 2000 * (t + 1))); } finally { st.stop(); } } } }));
     } finally { await fh.close(); }
     return;
   }
@@ -72,11 +84,15 @@ async function downloadOne(url, file) { // jusqu'à 5 essais (coupure réseau : 
 }
 async function downloadOnce(url, file) {
   if (existsSync(file)) rmSync(file);
-  const r = await fetch(url, { headers: { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' } });
+  const st = stall(); /* v384 */
+  try {
+  const r = await fetch(url, { headers: { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' }, signal: st.signal });
   if (!r.ok) throw new Error(url + ' : HTTP ' + r.status);
-  const total = +r.headers.get('content-length') || 0, base = PROG.base ?? 0, span = PROG.span ?? 30; let got = 0;
-  const counter = new TransformStream({ transform(chunk, ctl) { got += chunk.length; if (total) PROG(base + (got / total) * span, `téléchargement ${Math.round(got / 1e6)} / ${Math.round(total / 1e6)} Mo`); ctl.enqueue(chunk); } });
+  const total = +r.headers.get('content-length') || 0, base = PROG.base ?? 0, span = PROG.span ?? 30; let got = 0, lastP = 0;
+  const counter = new TransformStream({ transform(chunk, ctl) { st.arm(); got += chunk.length;
+    if (total && Date.now() - lastP > 3000) { lastP = Date.now(); PROG(base + (got / total) * span, `téléchargement ${Math.round(got / 1e6)} / ${Math.round(total / 1e6)} Mo`); } ctl.enqueue(chunk); } });
   await pipeline(Readable.fromWeb(r.body.pipeThrough(counter)), createWriteStream(file));
+  } finally { st.stop(); }
   console.log(`↓ ${url} (${Math.round(statSync(file).size / 1e6)} Mo)`);
 }
 const lines = (cmd, args) => { const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'inherit'] }); return createInterface({ input: p.stdout, crlfDelay: Infinity }); };
@@ -84,7 +100,7 @@ const lines = (cmd, args) => { const p = spawn(cmd, args, { stdio: ['ignore', 'p
 // ---------- Collecte ----------
 export const GEO_TYPES = ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'pfaedle', 'walk', 'near'], GEO_DEFAULT = ['places', 'addr', 'poi', 'colors'];
 let TYPES = new Set(GEO_DEFAULT); // données choisies pour le pays en cours
-let colorsB = 0, colorRows = null, shapeSec = null, walkSec = null, shapeRows = null, walkData = null, walkStops = []; // arrêts OSM pour limiter la marche, même si « arrêts » n'est pas coché // sections du moteur // taille du fichier des couleurs (affichée dans la page)
+let colorsB = 0, colorRows = null, shapeRows = null, walkData = null, walkStops = []; /* v384 : shapeSec/walkSec morts retirés */ // arrêts OSM pour limiter la marche, même si « arrêts » n'est pas coché // sections du moteur // taille du fichier des couleurs (affichée dans la page)
 const streets = new Map(); // « rue|localité » → { n, z, c, h: [[numéro, lat, lon]] }
 const places = new Map();  // « nom|lat≈|lon≈ » → [nom, détail, lat, lon, poids]
 function addAddr(cc, street, num, loc, la, lo, canton = '') {
@@ -178,15 +194,15 @@ async function osmColors(cc) {
 // seules les relations « route » avec une couleur sont gardées → geo/EU/colors.json (un seul petit fichier, lu par tous les téléphones)
 async function europeColors(B, prog, prevRows = 0) {
   const seen = new Map(), dec = (v) => v.replace(/%([0-9a-f]+)%/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))), all = Object.keys(GEOFABRIK); let k = 0, failed = 0;
-  const queue=[...all]; const worker=async()=>{ while(queue.length){ const cc=queue.shift(); k++; prog(Math.round(k / all.length * 95), `couleurs Europe : ${cc} (${k}/${all.length})`);
+  let qi=0; const worker=async()=>{ while(qi<all.length){ const cc=all[qi++]; k++; /* v384 : curseur, pas shift() */ prog(Math.round(k / all.length * 95), `couleurs Europe : ${cc} (${k}/${all.length})`);
     // Overpass API : seulement les étiquettes des lignes ayant une couleur (quelques Ko–Mo par pays), aucune carte téléchargée
     const q = `[out:json][timeout:120];area["ISO3166-1"="${cc === 'UK' ? 'GB' : cc}"][admin_level=2]->.a;rel(area.a)[type=route][route~"^(bus|trolleybus|tram|subway|train|light_rail|monorail|ferry|funicular|aerialway)$"][~"^colou?r$"~"."];out tags;`;
     let okCc = false; for (let essai = 0; essai < 3; essai++) { try {
-      const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'BusDirect-indexer' }, body: 'data=' + encodeURIComponent(q) });
+      const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', signal: AbortSignal.timeout(150000), /* v384 : requête Overpass bornée à 120 s côté serveur */ headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'BusDirect-indexer' }, body: 'data=' + encodeURIComponent(q) });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       for (const el of (await r.json()).elements || []) { const t = el.tags || {}, col = t.colour || t.color; if (!t.ref || !col) continue;
         const row = [t.ref, t.network || '', t.operator || '', t.route, col, t['colour:text'] || t.text_colour || '', cc]; seen.set(row.slice(0, 4).join('|') + '|' + col + '|' + cc, row); }
-      okCc = true; break; } catch (e) { console.error(`couleurs Europe ${cc} (essai ${essai + 1}) : ${e.message}`); await new Promise((r) => setTimeout(r, 20000 * (essai + 1))); } }
+      okCc = true; break; } catch (e) { console.error(`couleurs Europe ${cc} (essai ${essai + 1}) : ${e.message}`); if (essai < 2) await new Promise((r) => setTimeout(r, 20000 * (essai + 1))); /* v384 : pas d'attente après le dernier essai (60 s perdues par pays en échec) */ } }
     if (!okCc) failed++; } }; await Promise.all([worker(),worker()]); /* v366 : 2 pays en parallèle, Overpass refuse 4 */
   const rows = [...seen.values()];
   // v363 : ne jamais publier vide (ou très incomplet) par-dessus les couleurs existantes.
@@ -208,48 +224,31 @@ function centroid(geo) {
 // ---------- Écriture par pays (mise à jour incrémentale : seuls les fichiers modifiés sont envoyés) ----------
 // geo/<CC>/manifest.json + geo/<CC>/o/<empreinte>.json ; geo/index.json résume les pays en ligne
 // Zones (fichiers par clé) écrites seulement si elles ont changé ; taille compressée gardée dans manifest.json
-async function writeTiles(B, pre, tiles) {
-  const mo = await B.get(pre + 'manifest.json').catch(() => null); let old = {};
-  if (mo) { try { old = JSON.parse(await mo.text()); } catch {} }
-  const man = {}, list = [...tiles.entries()]; let i = 0, bytes = 0;
-  await Promise.all(Array.from({ length: 48 }, async () => { while (i < list.length) { const [k, v] = list[i++];
-    const body = JSON.stringify(v), h = createHash('sha1').update(body).digest('hex').slice(0, 12), o = String(old[k] || '').split(':');
-    if (o[0] === h && +o[1]) { man[k] = old[k]; bytes += +o[1]; continue; }
-    const z = await gzipA(body); man[k] = h + ':' + z.length; bytes += z.length;
-    await B.put(pre + k + '.json', z, { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'public, max-age=86400' } }); } }));
-  const gone = Object.keys(old).filter((k) => !man[k]).map((k) => pre + k + '.json');
-  for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000)).catch(() => {});
-  await B.put(pre + 'manifest.json', JSON.stringify(man), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
-  return { tiles: list.length, bytes };
-}
 async function removePrefix(B, pre) { const keys = []; let cur;
   do { const l = await B.list({ prefix: pre, cursor: cur, limit: 1000 }); l.objects.forEach((o) => keys.push(o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
-  for (let j = 0; j < keys.length; j += 1000) await B.delete(keys.slice(j, j + 1000)).catch(() => {}); }
+  await deleteKeys(B, keys).catch(() => {}); } /* v384 : lots en parallèle */
 async function writeCountry(B, cc) {
-  const shards = new Map(), raw = { addr: 0, places: 0, poi: 0, stops: 0 }, TY = { p: 'places', o: 'poi', s: 'stops' };
-  const push = (k, e) => { let a = shards.get(k); if (!a) shards.set(k, (a = [])); a.push(e); raw[e[0] === 0 ? 'addr' : TY[e[6]] || 'places'] += JSON.stringify(e).length; };
+  /* v384 : shards morts supprimés. Les petits fichiers par clé de 3 lettres ne sont
+     plus écrits depuis le moteur unique (jobs toujours vide, manifeste shards:{}),
+     mais chaque rue/lieu était encore dupliqué dans les listes par clé. On ne
+     garde que le comptage brut (tailles affichées, inchangées) et le nombre de
+     clés distinctes (files, inchangé). */
+  const raw = { addr: 0, places: 0, poi: 0, stops: 0 }, TY = { p: 'places', o: 'poi', s: 'stops' }, keySet = new Set();
   for (const s of streets.values()) {
     s.h.sort((a, b) => (parseInt(a[0]) || 0) - (parseInt(b[0]) || 0) || a[0].localeCompare(b[0]));
     let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } la /= s.h.length; lo /= s.h.length;
     const L = Math.round(la * 1e5), O = Math.round(lo * 1e5);
     const nums = s.h.filter((h) => h[0]).map((h) => h[0].replace(/[|:]/g, '') + ':' + (Math.round(h[1] * 1e5) - L) + ':' + (Math.round(h[2] * 1e5) - O)).join('|');
-    const e = [0, s.n, s.z, L / 1e5, O / 1e5, nums];
-    for (const k of keysOf(s.n)) push(k, e);
+    const ks = keysOf(s.n); for (const k of ks) keySet.add(k);
+    raw.addr += JSON.stringify([0, s.n, s.z, L / 1e5, O / 1e5, nums]).length * ks.size;
   }
-  for (const p of places.values()) { const e = [1, p[0], p[1], +p[2].toFixed(5), +p[3].toFixed(5), Math.round(p[4] * 10) / 10, p[6]]; for (const k of keysOf(p[0])) push(k, e); }
+  for (const p of places.values()) {
+    const ks = keysOf(p[0]); for (const k of ks) keySet.add(k);
+    raw[TY[p[6]] || 'places'] += JSON.stringify([1, p[0], p[1], +p[2].toFixed(5), +p[3].toFixed(5), Math.round(p[4] * 10) / 10, p[6]]).length * ks.size;
+  }
   const pre = `geo/${cc}/o/`, have = new Set(); let cur;
   do { const l = await B.list({ prefix: pre, cursor: cur, limit: 1000 }); l.objects.forEach((o) => have.add(o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
-  const man = {}, used = new Set(), jobs = []; let written = 0, bytes = 0, i = 0, gzTot = 0, rawTot = 0; // moteur seul : plus de petits fichiers par lettres (les anciens sont supprimés de R2)
-  await Promise.all([...Array(64)].map(async () => {
-    while (i < jobs.length) {
-      const [k, list] = jobs[i++], body = JSON.stringify(list), h = createHash('sha1').update('br|').update(body).digest('hex').slice(0, 16), key = pre + h + '.json';
-      man[k] = h; bytes += body.length;
-      if (used.has(key)) continue; used.add(key);
-      const gz = await gzipA(body); gzTot += gz.length; rawTot += body.length;
-      if (!have.has(key)) { await B.put(key, gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'public, max-age=31536000, immutable' } }); written++; }
-      if (i % 200 === 0) PROG(90 + (i / jobs.length) * 9, `écriture ${i} / ${jobs.length} fichiers`);
-    }
-  }));
+  const man = {}, used = new Set(); const written = 0, bytes = 0; // moteur seul : plus de petits fichiers par lettres
   // ---------- Moteur adresses & lieux : UN fichier binaire hyper compressé par pays (tout ce qui est sélectionné) ----------
   // Format v1 : entiers variables, textes sans doublons, positions en entiers (1e-5°) en différences, numéros de maison en écarts au centre de la rue
   const encEng = (SL, PL, colors, shS, wkS) => { let vb = new Uint8Array(1 << 22), vn = 0; const grow = (n) => { if (vn + n > vb.length) { const nb = new Uint8Array(Math.max(vb.length * 2, vn + n)); nb.set(vb.subarray(0, vn)); vb = nb; } };
@@ -283,8 +282,7 @@ async function writeCountry(B, cc) {
   // • fichier de base du pays : villes, quartiers, lieux + couleurs des lignes (petit, téléchargé par tous)
   // • un fichier par région (cases de 0,5° ≈ 50 km) : rues et numéros, POI, arrêts, tracés des lignes, chemins à pied
   const { encShapes } = await import('./osrm.mjs'), { encWalk } = await import('./walk.mjs');
-  const { brotliCompress, constants: ZC } = await import('node:zlib');
-  const br11 = (u) => new Promise((ok, ko) => brotliCompress(u, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: u.length } }, (e, b) => (e ? ko(e) : ok(b))));
+  const br11 = gzipA; /* v384 : même pool Brotli 11 borné (8) pour toutes les sections */
   // Sections main / tracés OSM (sh) / marche (walk) en membres Brotli 11 séparés, concaténés :
   // le téléphone télécharge par Range uniquement la section voulue (off = positions compressées).
   const putEng = async (e) => { const all = e.all, off0 = e.off || {};
@@ -293,15 +291,15 @@ async function writeCountry(B, cc) {
     const parts = [['main', all.subarray(0, first)]];
     const bufs = [], off = {}; let pos = 0;
     for (const [k, u] of parts) { const b = await br11(u); off[k] = [pos, b.length]; bufs.push(b); pos += b.length; }
-    if (e.shParts) { const start = pos, comp = [];
-      for (const u of e.shParts.segs) comp.push(await br11(u));
+    if (e.shParts) { const start = pos;
+      const comp = await Promise.all(e.shParts.segs.map((u) => br11(u))); /* v384 : tronçons en parallèle, ordre gardé */
       const iw = []; const put = (x) => { x >>>= 0; while (x > 127) { iw.push((x & 127) | 128); x >>>= 7; } iw.push(x); };
       put(comp.length); let ph = 0; e.shParts.hashes.forEach((h, i) => { put(h - ph); ph = h; put(comp[i].length); });
       const ib = await br11(Uint8Array.from(iw)); off.shi = [pos, ib.length]; bufs.push(ib); pos += ib.length;
       for (const b of comp) { bufs.push(b); pos += b.length; }
       off.sh = [start, pos - start]; }
-    if (e.walkParts) { const start = pos, comp = [];
-      for (const u of e.walkParts.segs) comp.push(await br11(u));
+    if (e.walkParts) { const start = pos;
+      const comp = await Promise.all(e.walkParts.segs.map((u) => br11(u))); /* v384 */
       const iw = []; const put = (x) => { x >>>= 0; while (x > 127) { iw.push((x & 127) | 128); x >>>= 7; } iw.push(x); };
       put(comp.length); let pk = 0; e.walkParts.keys.forEach((k, i) => { put(k - pk); pk = k; put(comp[i].length); });
       const ib = await br11(Uint8Array.from(iw)); off.walki = [pos, ib.length]; bufs.push(ib); pos += ib.length;
@@ -312,48 +310,51 @@ async function writeCountry(B, cc) {
     if (!have.has(k)) await B.put(k, gz, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } });
     return { h, b: gz.length, off }; };
   const RG = 2, rkOf = (la, lo) => Math.floor(la * RG) + '_' + Math.floor(lo * RG);
-  const PL = [...places.values()], base = encEng([], PL.filter((p) => (p[6] || 'p') === 'p'), colorRows, null, null), bp = await putEng(base);
+  const PL = [...places.values()], base = encEng([], PL.filter((p) => (p[6] || 'p') === 'p'), colorRows, null, null);
+  const bpP = putEng(base); /* v384 : base compressée pendant la préparation des régions */
   const RGN = new Map(), rg = (k) => RGN.get(k) || RGN.set(k, { s: [], p: [], sh: [], w: [], e: [] }).get(k);
   for (const s of streets.values()) { let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } rg(rkOf(la / s.h.length, lo / s.h.length)).s.push(s); }
   for (const p of PL) if ((p[6] || 'p') !== 'p') rg(rkOf(p[2], p[3])).p.push(p);
   for (const r of shapeRows || []) rg(rkOf(r[1][1], r[1][0])).sh.push(r);
   if (walkData) { for (const w of walkData.ways) { const ks = new Set(); for (const [a, b] of w[1]) ks.add(rkOf(a / 5e4, b / 5e4)); for (const k of ks) rg(k).w.push(w); } // tronçon à cheval : dans les deux régions
     for (const e of walkData.elev || []) rg(rkOf(e[0] / 5e4, e[1] / 5e4)).e.push(e); }
-  const reg = {}; let total = bp.b, nAll = base.n, ri = 0;
-  for (const [k, x] of [...RGN].sort()) { PROG(92 + (ri++ / RGN.size) * 6, `moteur : région ${ri} / ${RGN.size}`);
-    const e = encEng(x.s, x.p, [], null, null); if (x.sh.length) e.shParts = encShapes(x.sh);
-    if (x.w.length) { const tiles = new Map(); // marche par tuile 0,02° : correspondance = tuiles autour des deux arrêts seulement
-      for (const w of x.w) { const ks = new Set(); for (const [a, b] of w[1]) ks.add(Math.floor(a / 1000) * 100000 + Math.floor(b / 1000)); for (const k of ks) { let t = tiles.get(k); if (!t) tiles.set(k, t = { w: [], e: [] }); t.w.push(w); } }
-      for (const ev of x.e) { const k = Math.floor(ev[0] / 1000) * 100000 + Math.floor(ev[1] / 1000); let t = tiles.get(k); if (!t) tiles.set(k, t = { w: [], e: [] }); t.e.push(ev); }
-      const ks = [...tiles.keys()].sort((a, b) => a - b);
-      e.walkParts = { keys: ks, segs: ks.map((k) => encWalk(tiles.get(k).w, tiles.get(k).e)) }; }
-    const r = await putEng(e);
-    reg[k] = { h: r.h, b: r.b, off: r.off }; total += r.b; nAll += e.n; }
+  /* v384 : régions encodées/compressées 4 à la fois (Brotli global borné à 8),
+     résultat rangé dans l'ordre trié d'origine : manifeste et empreinte hv
+     identiques à l'exécution en série. */
+  const regEntries = [...RGN].sort(), regOut = new Array(regEntries.length);
+  let ri = 0, regDone = 0;
+  await Promise.all([...Array(Math.min(4, regEntries.length || 1))].map(async () => {
+    while (ri < regEntries.length) {
+      const idx = ri++, [k, x] = regEntries[idx];
+      const e = encEng(x.s, x.p, [], null, null); if (x.sh.length) e.shParts = encShapes(x.sh);
+      if (x.w.length) { const tiles = new Map(); // marche par tuile 0,02° : correspondance = tuiles autour des deux arrêts seulement
+        for (const w of x.w) { const ks = new Set(); for (const [a, b] of w[1]) ks.add(Math.floor(a / 1000) * 100000 + Math.floor(b / 1000)); for (const k of ks) { let t = tiles.get(k); if (!t) tiles.set(k, t = { w: [], e: [] }); t.w.push(w); } }
+        for (const ev of x.e) { const k = Math.floor(ev[0] / 1000) * 100000 + Math.floor(ev[1] / 1000); let t = tiles.get(k); if (!t) tiles.set(k, t = { w: [], e: [] }); t.e.push(ev); }
+        const ks = [...tiles.keys()].sort((a, b) => a - b);
+        e.walkParts = { keys: ks, segs: ks.map((k) => encWalk(tiles.get(k).w, tiles.get(k).e)) }; }
+      const r = await putEng(e);
+      regOut[idx] = [k, { h: r.h, b: r.b, off: r.off }, e.n];
+      regDone++; PROG(92 + (regDone / Math.max(1, RGN.size)) * 6, `moteur : région ${regDone} / ${RGN.size}`);
+    }
+  }));
+  const bp = await bpP;
+  const reg = {}; let total = bp.b, nAll = base.n;
+  for (const [k, v, n] of regOut) { reg[k] = v; total += v.b; nAll += n; }
   const hE = createHash('sha1').update(bp.h + '|' + Object.entries(reg).map(([k, v]) => k + ':' + v.h).join(',')).digest('hex').slice(0, 16);
-  let hist = [], oldAt = null; try { const mo = await B.get(`geo/${cc}/manifest.json`); if (mo) { const { gunzipSync } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = gunzipSync(u); const om = JSON.parse(new TextDecoder().decode(u)); hist = om.engine?.hist || []; if (om.engine?.hv === hE) oldAt = om.engine.at; } } catch {}
+  let hist = [], oldAt = null; try { const mo = await B.get(`geo/${cc}/manifest.json`); if (mo) { const { gunzip } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = await new Promise((res, rej) => gunzip(u, (e, b) => (e ? rej(e) : res(b)))); /* v384 */ const om = JSON.parse(new TextDecoder().decode(u)); hist = om.engine?.hist || []; if (om.engine?.hv === hE) oldAt = om.engine.at; } } catch {}
   const how = process.env.GITHUB_EVENT_NAME === 'schedule' ? 'auto' : 'manuel';
   if (!oldAt) hist = [...hist, { at: Date.now(), how, h: hE, b: total }].slice(-30); // nouvelle version publiée
   const geoEng = { h: bp.h, off: bp.off, hv: hE, rg: RG, reg, b: total, n: nAll, at: oldAt || Date.now(), how: oldAt ? (hist.at(-1)?.how || how) : how, hist };
   console.log(`${cc} : moteur adresses & lieux — base ${(bp.b / 1e6).toFixed(2)} Mo + ${RGN.size} régions, ${(total / 1e6).toFixed(1)} Mo en tout (plus grosse région ${(Math.max(0, ...Object.values(reg).map((v) => v.b)) / 1e6).toFixed(2)} Mo)`);
   await B.put(`geo/${cc}/manifest.json`, await gzipA(JSON.stringify({ at: new Date().toISOString(), shards: man, engine: geoEng })), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
   const gone = [...have].filter((k) => !used.has(k));
-  for (let j = 0; j < gone.length; j += 1000) await B.delete(gone.slice(j, j + 1000));
+  await deleteKeys(B, gone); /* v384 */
   const cnt = { p: 0, o: 0, s: 0 }; for (const p of places.values()) cnt[p[6]]++;
-  // adresse de ma position : rues regroupées par zones de 0,05° (≈ 5 km), avec leurs numéros
-  let nearB = 0, nearN = 0;
-  if (false) { const tiles = new Map(); // « adresse de ma position » : lue directement dans le moteur
-    for (const s of streets.values()) { if (!s.h.length) continue;
-      let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } la /= s.h.length; lo /= s.h.length;
-      const L = Math.round(la * 1e5), O = Math.round(lo * 1e5);
-      const nums = s.h.map((h) => (h[0] || '').replace(/[|:]/g, '') + ':' + (Math.round(h[1] * 1e5) - L) + ':' + (Math.round(h[2] * 1e5) - O)).join('|');
-      const k = Math.floor(la * 20) + '_' + Math.floor(lo * 20); let a = tiles.get(k); if (!a) tiles.set(k, (a = [])); a.push([s.n, s.z, L / 1e5, O / 1e5, nums, s.k || '']); }
-    const w = await writeTiles(B, `geo/${cc}/near/`, tiles); nearB = w.bytes; nearN = w.tiles;
-  }
-  // fin du processus : on ne garde que le moteur (et le manifest) → anciens fichiers séparés supprimés
-  await removePrefix(B, `geo/${cc}/near/`).catch(() => {}); await B.delete([`geo/${cc}/colors.json`]).catch(() => {});
-  const ratio = rawTot ? gzTot / rawTot : 0.3, sizes = {}; for (const t of Object.keys(raw)) if (raw[t]) sizes[t] = Math.round(raw[t] * ratio);
-  if (nearB) sizes.near = nearB;
-  const r = { at: new Date().toISOString(), sizes, near: TYPES.has('near') && streets.size ? 1 : 0, eng: geoEng ? geoEng.b : 0, streets: streets.size, places: cnt.p, poi: cnt.o, stops: cnt.s, types: [...TYPES], files: shards.size, bytes, written, removed: gone.length };
+  /* v384 : bloc « near » mort supprimé (if(false)) et ses suppressions R2 à chaque
+     pays aussi : les anciens fichiers near/ et colors.json sont balayés par
+     cleanOrphans en fin de job, comme tout orphelin. */
+  const sizes = {}; for (const t of Object.keys(raw)) if (raw[t]) sizes[t] = Math.round(raw[t] * 0.3); /* estimation historique (ratio de repli) */
+  const r = { at: new Date().toISOString(), sizes, near: TYPES.has('near') && streets.size ? 1 : 0, eng: geoEng ? geoEng.b : 0, streets: streets.size, places: cnt.p, poi: cnt.o, stops: cnt.s, types: [...TYPES], files: keySet.size, bytes, written, removed: gone.length };
   console.log(`${cc} : ${r.streets} rues, ${r.places} lieux, ${r.files} fichiers (${written} écrits, ${gone.length} supprimés)`);
   streets.clear(); places.clear();
   return r;
@@ -369,7 +370,7 @@ export async function main(B) {
   currentB = B;
   // Pays choisis dans sources.html (onglet « Adresses & lieux ») ; sinon ceux des sources GTFS installées.
   // Une demande peut viser certains pays seulement (bouton « Préparer » d'un pays).
-  const env = withCfg({ BUCKET: B });
+  const env = withCfg({ BUCKET: B, _bdCache: 1 }); /* v384 : config partagée */
   await env.CFG.put('geo_stop', 'false'); // un arrêt demandé avant le démarrage ne bloque pas cette exécution
   const cfg = JSON.parse((await env.CFG.get('geo')) || '{}'), job = JSON.parse((await env.CFG.get('geo_job')) || '{}');
   // lancement automatique (planifié chaque lundi par GitHub) : seulement si la fréquence choisie est atteinte (Sources → Adresses & lieux)
@@ -394,7 +395,7 @@ export async function main(B) {
     await env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); await env.CFG.put('geo_stop', 'false').catch(() => {});
     process.exit(0);
   }, 4000); watch.unref?.();
-  PROG = (pct, what) => { st.cpct = Math.round(pct); st.cstep = what; if (Date.now() - lastP > 5000) { lastP = Date.now(); st.beat = new Date().toISOString(); env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); } };
+  PROG = (pct, what) => { st.cpct = Math.round(pct); st.cstep = what; if (Date.now() - lastP > 10000) { /* v384 : statut geo coalescé 10 s */ lastP = Date.now(); st.beat = new Date().toISOString(); env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); } };
   // Pays décochés : retirés de R2
   for (const cc of Object.keys(index.countries)) if (!wanted.includes(cc)) { await status(`${cc} : suppression`, cc); await removeCountry(B, cc); delete index.countries[cc]; }
   console.log('Pays à préparer : ' + (list.join(', ') || 'aucun'));
@@ -431,7 +432,7 @@ export async function main(B) {
       walkStops = []; // arrêts du pays en cours, collectés par osm()
       if (cc === 'CH' || cc === 'LI') { if (TYPES.has('addr')) await swisstopo(cc, cc === 'CH' ? SWISSTOPO_CSV : SWISSTOPO_LI); await osm(cc, false); }
       else await osm(cc, true);
-      let colors = 0; colorsB = 0; colorRows = null; shapeSec = null; walkSec = null; shapeRows = null; walkData = null;
+      let colors = 0; colorsB = 0; colorRows = null; shapeRows = null; walkData = null;
       if (TYPES.has('colors')) colors = await osmColors(cc);
       // tracés des lignes (OSRM) et chemins à pied (osmium) calculés EN MÊME TEMPS (indépendants, tous les cœurs utilisés)
       let shapes = null, walk = null;
@@ -443,13 +444,13 @@ export async function main(B) {
         await status(`${cc} : tracés des lignes et chemins à pied`, cc);
         const { buildShapes } = await import('./osrm.mjs');
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
-        try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); shapeSec = shapes?.sec || null; shapeRows = shapes?.rows || null; }
+        try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); shapeRows = shapes?.rows || null; }
         catch (e) { console.error(`${cc} tracés : ${e.message}`); st.errors[cc] = 'tracés : ' + e.message; }
       } else { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); } })();
       const walkP = (async () => { const W = await import('./walk.mjs');
         if (TYPES.has('walk')) {
           const stopsP = shapesP.then(() => { const s = [...walkStops]; for (const p of places.values()) if (p[6] === 's') s.push([p[3], p[2]]); if (shapes?.stops) for (const x of shapes.stops) s.push(x); return s; });
-          try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopsP); walkSec = walk?.sec || null; walkData = walk ? { ways: walk.ways, elev: walk.elev } : null; }
+          try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopsP); walkData = walk ? { ways: walk.ways, elev: walk.elev } : null; }
           catch (e) { console.error(`${cc} chemins à pied : ${e.message}`); st.errors[cc] = 'chemins à pied : ' + e.message; } }
         else await W.removeWalk(B, cc).catch(() => {}); })();
       let pfaedle = null;

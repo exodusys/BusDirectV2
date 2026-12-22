@@ -3,6 +3,7 @@ import { S3Client, GetObjectCommand, PutObjectCommand, HeadObjectCommand, ListOb
 import { mkdirSync, writeFileSync, existsSync, statSync, createReadStream, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Readable } from 'node:stream';
+import { createBrotliDecompress } from 'node:zlib'; /* v384 */
 
 export async function r2Bucket(bucketName) {
   const clean = (v) => String(v || '').replace(/\s+/g, '');
@@ -23,14 +24,15 @@ export async function r2Bucket(bucketName) {
     const https = await import('node:https');
     requestHandler = new NodeHttpHandler({ httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 96 }), connectionTimeout: 30000, requestTimeout: 120000 }); // 96 connexions (réglage des versions rapides) ; au-delà, R2 refuse d'en ouvrir à temps
   } catch (e) { console.warn('Gestionnaire HTTP par défaut (' + e.message + ')'); }
-  const s3 = new S3Client({ region: 'auto', endpoint, forcePathStyle: true, maxAttempts: 8, ...(requestHandler ? { requestHandler } : {}),
+  const s3 = new S3Client({ region: 'auto', endpoint, forcePathStyle: true, maxAttempts: 4, /* v384 : moins de réessais en série sur erreur (le SDK espace déjà les tentatives) */ ...(requestHandler ? { requestHandler } : {}),
     credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY } });
   const Bucket = R2_BUCKET;
   const notFound = (e) => e?.$metadata?.httpStatusCode === 404 || e?.name === 'NoSuchKey' || e?.name === 'NotFound';
   const wrap = (r) => {
     let body = r.Body.transformToWebStream();
     if (r.ContentEncoding === 'gzip') body = body.pipeThrough(new DecompressionStream('gzip')); // anciens fichiers gzip
-    else if (r.ContentEncoding === 'br') { const raw = body; body = new ReadableStream({ async start(c) { const { brotliDecompressSync } = await import('node:zlib'); try { c.enqueue(new Uint8Array(brotliDecompressSync(Buffer.from(await new Response(raw).arrayBuffer())))); c.close(); } catch (e) { c.error(e); } } }); } // fichiers Brotli
+    else if (r.ContentEncoding === 'br') { /* v384 : décompression Brotli asynchrone en flux (avant : brotliDecompressSync bloquait toute la boucle sur les gros fichiers) */
+      body = Readable.toWeb(Readable.fromWeb(body).pipe(createBrotliDecompress())); }
     return { body, size: r.ContentLength, httpEtag: r.ETag, httpMetadata: { contentType: r.ContentType, contentEncoding: r.ContentEncoding }, customMetadata: r.Metadata || {}, arrayBuffer: () => new Response(body).arrayBuffer(), text: () => new Response(body).text(), json: () => new Response(body).json() };
   };
   const toBuf = async (v) => typeof v === 'string' ? Buffer.from(v) : v instanceof ReadableStream ? Buffer.from(await new Response(v).arrayBuffer()) : Buffer.from(v instanceof ArrayBuffer ? new Uint8Array(v) : v);
@@ -82,8 +84,12 @@ export async function r2Bucket(bucketName) {
     async delete(keys) {
       keys = [].concat(keys);
       for (const k of keys) if (isLocal(k) && existsSync(loc(k))) rmSync(loc(k));
-      for (let i = 0; i < keys.length; i += 1000)
-        await s3.send(new DeleteObjectsCommand({ Bucket, Delete: { Objects: keys.slice(i, i + 1000).map((Key) => ({ Key })) } }));
+      /* v384 : lots de 1000 supprimés 4 à la fois au lieu d'en série */
+      const lots = []; for (let i = 0; i < keys.length; i += 1000) lots.push(keys.slice(i, i + 1000));
+      let nx = 0;
+      await Promise.all([...Array(Math.min(4, lots.length || 1))].map(async () => {
+        while (nx < lots.length) await s3.send(new DeleteObjectsCommand({ Bucket, Delete: { Objects: lots[nx++].map((Key) => ({ Key })) } }));
+      }));
     },
   };
 }

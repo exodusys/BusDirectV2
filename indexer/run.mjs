@@ -1,8 +1,8 @@
 // Indexation des GTFS par GitHub Actions : traite toute la file d'attente (sans serveur intermédiaire).
-import { withCfg, runBatch, emptyTrash, housekeeping, getConfig, cleanOrphans } from '../refresh.js';
+import { withCfg, runBatch, emptyTrash, housekeeping, getConfig, cleanOrphans, getIdxMeta, setIdxMeta, deleteKeys } from '../refresh.js'; /* v384 */
 
 // Mesure exacte et en direct de R2 : une liste complète au départ (pas de limite sur GitHub),
-// puis chaque écriture / suppression met le total à jour ; publié toutes les 10 s pour sources.html.
+// puis chaque écriture / suppression met le total à jour ; publié toutes les 30 s pour sources.html (v384).
 async function tracked(raw) {
   const sizes = new Map();
   let cursor;
@@ -23,7 +23,7 @@ async function tracked(raw) {
     return { total, count, by, per, perN, free: FREE, available: Math.max(0, FREE - total), at: Date.now(), exact: true, live: !closed };
   };
   const flush = async () => { if (!dirty) return; dirty = false; try { await raw.put(CACHE, JSON.stringify(snapshot())); } catch (e) { dirty = true; } };
-  const timer = setInterval(flush, 10000);
+  const timer = setInterval(flush, 30000); /* v384 : mesure du stockage publiée toutes les 30 s (snapshot O(n) + écriture R2), finale à la fermeture */
   console.log(`R2 au départ : ${sizes.size} objets`);
   const B = {
     ...raw,
@@ -45,10 +45,10 @@ export async function main(rawBucket, maxMs = 5 * 3600e3) {
 }
 
 async function run(BUCKET, maxMs) {
-  const env = withCfg({ BUCKET, INDEXER_RUN: 'github' });
+  const env = withCfg({ BUCKET, INDEXER_RUN: 'github', _bdCache: 1 }); /* v384 : config/meta partagés */
   // Passage au compartiment public : les anciens index du compartiment privé sont effacés et tout est réindexé une fois
   if (BUCKET.pub && (await env.CFG.get('pub_migrated')) !== '1') {
-    for (const pre of ['idx/', 'geo/', 'rt/']) { let cur; do { const l = await BUCKET.priv.list({ prefix: pre, cursor: cur, limit: 1000 }); if (l.objects.length) await BUCKET.priv.delete(l.objects.map((o) => o.key)); cur = l.truncated ? l.cursor : null; } while (cur); }
+    await Promise.all(['idx/', 'geo/', 'rt/'].map(async (pre) => { let cur; do { const l = await BUCKET.priv.list({ prefix: pre, cursor: cur, limit: 1000 }); if (l.objects.length) await BUCKET.priv.delete(l.objects.map((o) => o.key)); cur = l.truncated ? l.cursor : null; } while (cur); })); /* v384 */
     const st = JSON.parse((await env.CFG.get('status')) || '{}'); for (const id of Object.keys(st)) if (st[id]) { st[id].fmt = 0; st[id].search = null; }
     await env.CFG.put('status', JSON.stringify(st)); await env.CFG.put('pub_migrated', '1');
     console.log('Compartiment public activé : anciens index effacés, réindexation complète.');
@@ -73,16 +73,23 @@ async function run(BUCKET, maxMs) {
 // et ses fichiers sont supprimés dès que la période d'étalement est passée → une seule version sur R2.
 async function cleanSpread(env) {
   const B = env.BUCKET, H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Object.values(v));
-  for (const f of (await getConfig(env)).filter((x) => x.kind === 'static')) {
-    const mo = await B.get(`idx/${f.id}/meta.json`).catch(() => null); if (!mo) continue; const m = await mo.json().catch(() => null);
-    if (!m || !m.rtPrev || !Object.keys(m.rtPrev).length) continue;
-    if (Date.now() - (m.rtAt || 0) < Math.max(1, m.rts || 1) * 864e5) continue; // étalement pas encore terminé
-    const F = (h) => String(h).split('@')[0], cur = new Set([...Object.values(m.rt || {}).flatMap(H), ...(m.rtBase ? [m.rtBase] : [])].map(F));
-    const del = [...new Set(Object.values(m.rtPrev).flatMap(H).map(F))].filter((h) => !cur.has(h)).map((h) => `idx/${f.id}/o/${h}.json`);
-    m.rtPrev = {}; if (m.rtPacks) for (const k of Object.keys(m.rtPacks)) if (!cur.has(k)) delete m.rtPacks[k]; await B.put(`idx/${f.id}/meta.json`, JSON.stringify(m), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } }); // d'abord plus annoncés…
-    for (let i = 0; i < del.length; i += 1000) await B.delete(del.slice(i, i + 1000)); // …puis supprimés
-    console.log(`${f.id} : fin de l’étalement, ${del.length} ancien(s) fichier(s) moteur supprimé(s)`);
-  }
+  const feeds = (await getConfig(env)).filter((x) => x.kind === 'static');
+  let nx = 0; /* v384 : sources 8 à la fois, meta partagés (avant : une lecture meta en série par source) */
+  await Promise.all([...Array(Math.min(8, feeds.length || 1))].map(async () => {
+    while (nx < feeds.length) {
+      const f = feeds[nx++];
+      const m = await getIdxMeta(env, f.id); if (!m) continue;
+      if (!m.rtPrev || !Object.keys(m.rtPrev).length) continue;
+      if (Date.now() - (m.rtAt || 0) < Math.max(1, m.rts || 1) * 864e5) continue; // étalement pas encore terminé
+      const F = (h) => String(h).split('@')[0], cur = new Set([...Object.values(m.rt || {}).flatMap(H), ...(m.rtBase ? [m.rtBase] : [])].map(F));
+      const del = [...new Set(Object.values(m.rtPrev).flatMap(H).map(F))].filter((h) => !cur.has(h)).map((h) => `idx/${f.id}/o/${h}.json`);
+      m.rtPrev = {}; if (m.rtPacks) for (const k of Object.keys(m.rtPacks)) if (!cur.has(k)) delete m.rtPacks[k];
+      await B.put(`idx/${f.id}/meta.json`, JSON.stringify(m), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } }); // d'abord plus annoncés…
+      setIdxMeta(env, f.id, m);
+      await deleteKeys(B, del); // …puis supprimés, lots en parallèle
+      console.log(`${f.id} : fin de l’étalement, ${del.length} ancien(s) fichier(s) moteur supprimé(s)`);
+    }
+  }));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

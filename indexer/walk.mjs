@@ -5,12 +5,10 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
-import { gzip } from 'node:zlib';
 import { existsSync, rmSync } from 'node:fs';
 
 export const WALK_STEP = 50; // 1 / 0,02°
-import { brotliCompress as brC7 } from 'node:zlib';
-const gz = (b) => new Promise((res, rej) => brC7(typeof b === 'string' ? Buffer.from(b) : b, (e, x) => (e ? rej(e) : res(x))));
+/* v384 : gz mort retiré (Brotli qualité par défaut, jamais appelé) */
 const KEEP = ['highway', 'sidewalk', 'sidewalk:both', 'sidewalk:left', 'sidewalk:right', 'footway', 'railway', 'public_transport', 'indoor', 'conveying', 'foot', 'access', 'level', 'ramp', 'ramp:wheelchair', 'incline', 'wheelchair'];
 const HW = 'footway,pedestrian,path,steps,corridor,living_street,elevator,cycleway,residential,service,track,unclassified,tertiary,tertiary_link,secondary,secondary_link,primary,primary_link,platform,road';
 function enc5(coords) { let out = '', pl = 0, pn = 0;
@@ -93,7 +91,9 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
 export async function removeWalk(B, cc) {
   const pre = `geo/${cc}/walk/`; const keys = []; let cur;
   do { const l = await B.list({ prefix: pre, cursor: cur, limit: 1000 }); l.objects.forEach((o) => keys.push(o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
-  for (let j = 0; j < keys.length; j += 1000) await B.delete(keys.slice(j, j + 1000)).catch(() => {});
+  const lots = []; for (let j = 0; j < keys.length; j += 1000) lots.push(keys.slice(j, j + 1000));
+  let nx = 0; /* v384 : lots en parallèle */
+  await Promise.all([...Array(Math.min(4, lots.length || 1))].map(async () => { while (nx < lots.length) await B.delete(lots[nx++]).catch(() => {}); }));
 }
 
 // Section « chemins à pied » du moteur (tronçons [classe, points en unités de 2e-5°], ascenseurs)
