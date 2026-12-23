@@ -268,7 +268,11 @@
     if (p.startsWith('/search/')) {
       const id = decodeURIComponent(p.slice(8)).replace(/\.json$/, '');
       const r = await realFetch(PUBLIC_BASE + '/idx/' + encodeURIComponent(id) + '/search.json?cors=1');
-      return r.ok ? new Response(await r.arrayBuffer(), { headers: { 'Content-Type': 'application/json' } }) : err('introuvable', 404);
+      if (!r.ok) return err('introuvable', 404);
+      /* v415 : fichier en Brotli 11 (ancien gzip/clair aussi) : décodé avant renvoi,
+         sinon le navigateur recevrait des octets compressés sans en-tête d'encodage */
+      const j = await gunzipJson({ arrayBuffer: () => r.arrayBuffer(), httpMetadata: { contentEncoding: r.headers.get('content-encoding') || '' } }).catch(() => null);
+      return j ? json(j) : err('illisible', 502);
     }
     if (p === '/pubcfg') {
       const cfg = creds() ? (await getConfig()).map(({ auth, headers, ...f }) => f)

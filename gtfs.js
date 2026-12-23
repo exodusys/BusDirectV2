@@ -695,7 +695,10 @@ export async function buildSearch(B, f) {
   });
   const s = [...groups.values()].flat().map((x) => x.slice(0, 5));
   const sk = 'idx/' + f.id + '/search.json', body = { f: f.id, c: f.country || '', n: f.name || '', s };
-  const prev = await B.get(sk).then((o) => (o ? o.json() : null)).catch(() => null); // réécrit seulement s'il a changé
+  const prev = await B.get(sk).then(async (o) => { if (!o) return null; try { let u = new Uint8Array(await o.arrayBuffer());
+    if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    else if (u[0] !== 0x7b) { const zlib = await import('node:zlib'); u = new Uint8Array(await new Promise((res, rej) => zlib.brotliDecompress(u, (e, b) => e ? rej(e) : res(b)))); } /* v415 : ancien exemplaire en Brotli 11 */
+    return JSON.parse(new TextDecoder().decode(u)); } catch { return null; } }).catch(() => null); // réécrit seulement s'il a changé
   if (!prev || JSON.stringify({ f: prev.f, c: prev.c, n: prev.n, s: prev.s }) !== JSON.stringify(body))
     await B.put(sk, JSON.stringify({ ...body, at: new Date().toISOString() }), { httpMetadata: { contentType: 'application/json' } });
   return s.length;

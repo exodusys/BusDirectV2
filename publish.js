@@ -28,6 +28,21 @@ async function decompress(u, format) {
   }
 }
 
+/* v415 : tout JSON publié en Brotli 11 sous Node/GitHub (mesuré le 2026-12-23 :
+   recherche arrêts groupée 28 012 572 octets en clair, 9 345 592 gzip,
+   6 767 084 Brotli 11, soit -27,6 %). Repli gzip seulement dans le Worker,
+   où CompressionStream ne connaît que gzip/deflate et node:zlib est absent :
+   impossibilité prouvée, le téléphone décode les deux (r2json). */
+async function packJson(body) {
+  const plain = typeof body === 'string' ? new TextEncoder().encode(body) : body;
+  try { const zlib = await import('node:zlib');
+    const b = await new Promise((res, rej) => zlib.brotliCompress(plain, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_LGWIN]: 24, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: plain.length } }, (e, x) => e ? rej(e) : res(x)));
+    return { b: new Uint8Array(b.buffer, b.byteOffset, b.length), enc: 'br' };
+  } catch { return { b: new Uint8Array(await new Response(new Blob([plain]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()), enc: 'gzip' }; }
+}
+const putJson = async (env, k, body, cache = 'public, max-age=30') => { const p = await packJson(body);
+  await env.BUCKET.put(k, p.b, { httpMetadata: { contentType: 'application/json', contentEncoding: p.enc, cacheControl: cache } }); return p; };
+
 // Rattrapage des moteurs combinés par période, sans réindexation complète.
 // Les index publiés avant le fichier combiné (meta.rtPacks sans « one ») obligent le téléphone
 // à lire le moteur en 4 plages (base, courses communes, calendrier, période). Ici on fabrique
@@ -104,11 +119,11 @@ export async function publishPub(env) {
      ni réécrire aucun fichier pays/région. Seuls les meta modifiés sont relus ensuite. */
   const statics = cfg.filter((f) => f.kind === 'static');
   const ccOf = (f) => String(f.country || '').toUpperCase();
-  const headKeys = [...statics.map((f) => `idx/${f.id}/meta.json`), 'geo/index.json',
+  const headKeys = [...statics.map((f) => `idx/${f.id}/meta.json`), 'geo/index.json', 'geo/EU/colors.json', /* v411 : couleurs Europe dans le groupé, signature suit leur fichier */
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sigOf = (heads) => 'v408|' /* v408 : réglage Carte sans appel R2 ajouté (en-tête temps réel + groupé) */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
+  const sigOf = (heads) => 'v415|' /* v415 : JSON publiés en Brotli 11 (recherche arrêts, start, pays, listes) ; v414 : tout Adresses & lieux, tout Europe, horaires de la semaine courante ET calendrier dans le groupé ; moteur base/commun séparé en Range, aucune duplication du moteur dans les régions */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
   let heads = await poolP(headKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 : pool empreintes 16 */
   let sig = sigOf(heads);
   if ((await env.CFG.get('pub_sig')) === sig) {
@@ -147,19 +162,18 @@ export async function publishPub(env) {
     searchArr.push({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at, bbox: metaById.get(f.id)?.bbox || null, regs: regsByCc[String(f.country || '').toUpperCase()] || [] });
   }
   const search = JSON.stringify(searchArr);
-  // Recherche d'arrêts : fichiers individuels en gzip, lus par le téléphone seulement à la première
-  // recherche. Ils ne sont plus dans le démarrage groupé (v313).
+  // Recherche d'arrêts : fichiers individuels en Brotli 11 (v415, gzip avant),
+  // lus par le téléphone seulement à la première recherche, en repli du groupé.
   await poolP(cfg.filter((f) => f.kind === 'static' && st[f.id]?.search), 8, async (f) => { /* v384 */
     const k = `idx/${f.id}/search.json`;
     try {
       const h = await env.BUCKET.head(k).catch(() => null);
-      if (!h || h.httpMetadata?.contentEncoding === 'gzip') return;
+      if (!h || h.httpMetadata?.contentEncoding === 'br') return; /* v415 : déjà Brotli 11, rien à refaire */
       const o = await env.BUCKET.get(k).catch(() => null);
       const j = o ? await gunzipJson(o).catch(() => null) : null;
       if (!j) return;
-      const gz = await new Response(new Blob([JSON.stringify(j)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
-      await env.BUCKET.put(k, gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } });
-    } catch (e) { console.warn('search gzip ' + f.id + ' : ' + e.message); }
+      await putJson(env, k, JSON.stringify(j));
+    } catch (e) { console.warn('search Brotli ' + f.id + ' : ' + e.message); }
   });
   /* v389 : recherche d'arrêts de TOUTES les sources installées en un seul
      fichier groupé, téléchargé par le téléphone à la première recherche
@@ -176,10 +190,20 @@ export async function publishPub(env) {
     });
     if (parts.some((x) => !x || !Array.isArray(x.s))) { stopsIncomplete = true; console.warn('publication : recherche arrêts groupée incomplète, ancien fichier gardé'); }
     else {
-      const body = JSON.stringify({ v: 389, at: Date.now(), files: parts });
-      const gz = await new Response(new Blob([body]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
-      await env.BUCKET.put('pub/stops.json', gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } });
-      console.log(`publication : recherche arrêts groupée ${parts.length} source(s), ${parts.reduce((a, x) => a + x.s.length, 0)} arrêts, ${gz.byteLength} octets gzip`);
+      /* v415 : Brotli 11. Sur 28 Mo en clair il prend ~99 s mesurées : si le
+         contenu n'a pas changé et que le fichier en ligne est déjà en Brotli,
+         on ne recompresse pas (empreinte gardée dans cfg/stops_hash). */
+      const filesJson = JSON.stringify(parts);
+      const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(filesJson)))].map((x) => x.toString(16).padStart(2, '0')).join('');
+      const head = await env.BUCKET.head('pub/stops.json').catch(() => null);
+      if (head?.httpMetadata?.contentEncoding === 'br' && (await env.CFG.get('stops_hash').catch(() => null)) === hash)
+        console.log('publication : recherche arrêts groupée inchangée, déjà en Brotli 11, non recompressée');
+      else {
+        const body = JSON.stringify({ v: 415, at: Date.now(), files: parts });
+        const p = await putJson(env, 'pub/stops.json', body);
+        if (p.enc === 'br') await env.CFG.put('stops_hash', hash).catch(() => {});
+        console.log(`publication : recherche arrêts groupée ${parts.length} source(s), ${parts.reduce((a, x) => a + x.s.length, 0)} arrêts, ${p.b.length} octets ${p.enc === 'br' ? 'Brotli 11' : 'gzip (repli Worker)'}`);
+      }
     }
   } catch (e) { stopsIncomplete = true; console.warn('publication : recherche arrêts groupée : ' + e.message); }
   // Ancien fichier groupé : ses entrées géographiques sont reprises si leur relecture échoue
@@ -207,20 +231,18 @@ export async function publishPub(env) {
       if (!fresh) { incomplete = true; console.warn(`publication : manifeste ${k} illisible, ancien exemplaire repris, signature non enregistrée`); }
       const v = fresh || prevFiles[k];
       if (v) files[k] = v;
-    })); // geo/EU/colors.json (2,4 Mo) lu directement sur R2, plus dans le démarrage groupé
+    })); // v411 : geo/EU/colors.json n'est plus lu séparément par le téléphone, il est filtré par pays dans chaque groupé ci-dessous
   }
   lap('groupé préparé'); const bundle = JSON.stringify({ v: 1, at: Date.now(), files });
-  const gz = await new Response(new Blob([bundle]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
-  const o = { httpMetadata: { contentType: 'application/json', cacheControl: 'public, max-age=30' } };
-  await Promise.all([ /* v384 : envois en parallèle */
-    env.BUCKET.put('pub/feeds.json', feeds, o),
-    env.BUCKET.put('pub/search.json', search, o),
-    env.BUCKET.put('pub/start.json', gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } }),
+  await Promise.all([ /* v415 : listes et démarrage groupé en Brotli 11 (gzip repli Worker) */
+    putJson(env, 'pub/feeds.json', feeds),
+    putJson(env, 'pub/search.json', search),
+    putJson(env, 'pub/start.json', bundle),
   ]);
   /* v314 : un fichier groupé par pays, lu en une demande par le téléphone pour les seuls pays
      de ses parcours enregistrés (meta des sources du pays, manifeste, listes filtrées).
      Pas de fichier de recherche d'arrêts dedans. */
-  const ccs = [...new Set(cfg.map((f) => String(f.country || '').toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))];
+  const ccs = [...new Set([...cfg.map((f) => String(f.country || '').toUpperCase()), ...Object.keys(geoIndex?.countries || {})].filter((c) => /^[A-Z]{2}$/.test(c) && c !== 'EU'))]; /* v411 : pays préparés via Europe même sans horaire GTFS installé : leur groupé région/pays est aussi publié */
   /* v384 : octets pays gardés en mémoire (forme en clair, celle que le re-GET
      décompressé rendait) : la section du fichier .bin les réutilise sans relire
      R2. Envois des pays en parallèle (4). */
@@ -229,13 +251,12 @@ export async function publishPub(env) {
     const ids = new Set(cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id));
     const cf = { 'pub/feeds.json': feedsArr.filter((f) => ids.has(f.id)), 'pub/search.json': searchArr.filter((x) => ids.has(x.id)) };
     for (const id of ids) if (files[`idx/${id}/meta.json`]) cf[`idx/${id}/meta.json`] = files[`idx/${id}/meta.json`];
-    if (files['geo/index.json']) cf['geo/index.json'] = { countries: { [cc]: (files['geo/index.json'].countries || {})[cc] } };
+    if (files['geo/index.json']) { const gc = files['geo/index.json'].countries || {}; cf['geo/index.json'] = { countries: { [cc]: gc[cc], ...(gc.EU ? { EU: gc.EU } : {}) } }; } /* v411 : entrée Europe (types préparés) dans le groupé, aucun appel en plus */
     if (files[`geo/${cc}/manifest.json`]) cf[`geo/${cc}/manifest.json`] = files[`geo/${cc}/manifest.json`];
     cf['pub/settings.json'] = files['pub/settings.json'];
     const plain = JSON.stringify({ v: 1, cc, at: Date.now(), files: cf });
     countryPlain.set(cc, new TextEncoder().encode(plain));
-    const cg = await new Response(new Blob([plain]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
-    await env.BUCKET.put(`pub/country/${cc}.json`, cg, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } });
+    await putJson(env, `pub/country/${cc}.json`, plain); /* v415 : Brotli 11 */
   });
   /* v315 : un seul fichier régional par région, sections avec index d'offsets en tête.
      Contient le groupé pays, le moteur adresses régional (adresses, tracés OSM, marche),
@@ -259,7 +280,7 @@ export async function publishPub(env) {
     })());
     return secCache.get(key);
   };
-  /* v332 : couleurs Europe hors fichier (téléchargées séparément, v330). v331 : tous les téléchargements d'un pays réunis en un fichier, selon les parcours
+  /* v411 : couleurs Europe DANS le fichier (Chris, remplace v330/v332 séparées), filtrées au pays du groupé (+ pays voisins de la région) : jamais les 27 945 lignes entières dans chaque région. v331 : tous les téléchargements d'un pays réunis en un fichier, selon les parcours
      enregistrés. La publication ne connaît pas les extrémités (elles sont dans le téléphone),
      donc deux formes du même contenu, sections identiques :
      - pub/region/<pays>_<région>.bin : groupé pays (meta, manifeste, listes), moteur adresses de la région (tracés OSM et
@@ -269,8 +290,17 @@ export async function publishPub(env) {
        régions du pays. Une seule demande par pays si les extrémités sont dans plusieurs
        régions, au prix de la taille du pays entier (Suisse : moteurs régionaux
        17 275 489 octets mesurés le 2026-12-21), gardé ensuite selon la durée Sources.
-     Moteur horaires et temps réel hors fichier : le moteur dépend de la période et le
-     temps réel change selon le réglage Sources, les inclure casserait leur fraîcheur. */
+     v414 (Chris : « grouper calendrier aussi ») : sections horaires de la
+     semaine courante (part w) ET calendrier (part c) de chaque source du pays
+     embarqués. Le moteur (base b, courses communes g) reste séparé, lu en
+     Range contigu comme avant v412 et gardé en cache téléphone : aucune
+     duplication du moteur dans les 38 régions suisses (~333 Mo évités).
+     Appels froid parcours local : 2 (groupé + 1 Range base/commun).
+     Duplication restante = horaires semaine + calendrier : Suisse mesurée le
+     2026-12-23 (1 957 767 + 173 610) x 38 régions = ~81 Mo. Fraîcheur :
+     signature contient pack@semaine, première publication de la semaine
+     suivante réécrit le groupé. Semaine non embarquée : repli Range séparé.
+     Temps réel Worker inchangé. */
   const writeBin = async (key, cc, rk, sections) => {
     const head0 = { v: 2, cc, rk: rk || null, at: Date.now(), sections: {} };
     let off = 0; const parts = [];
@@ -289,6 +319,49 @@ export async function publishPub(env) {
   const binSigs = JSON.parse((await env.CFG.get('pub_bin_sigs').catch(() => null)) || '{}');
   let binSigsDirty = false;
   const headOf = new Map(heads.map((h) => { const i = h.lastIndexOf('='); return [h.slice(0, i), h.slice(i + 1)]; }));
+  /* v411 : couleurs Europe lues une seule fois par publication, filtrées par pays.
+     Mesuré le 2026-12-23 : 27 945 lignes, 178 337 octets Brotli 11 au total ;
+     part suisse 1 860 lignes = 11 439 octets Brotli 11, part française 9 501
+     lignes = 71 544 octets. Embarquer le fichier entier dans chaque région
+     multiplierait le stockage R2 et le téléchargement pour rien. Section
+     présente même vide (marqueur v411 : le téléphone ne retombe alors jamais
+     sur l'ancien appel séparé) ; fichier EU illisible alors que l'index
+     annonce des couleurs = publication incomplète, ancien groupé gardé par
+     la signature non enregistrée, jamais de couleurs écrasées par du vide. */
+  let euColorRows = null;
+  try { const o = await env.BUCKET.get('geo/EU/colors.json').catch(() => null); const j = o ? await gunzipJson(o).catch(() => null) : null; if (Array.isArray(j)) euColorRows = j; } catch {}
+  if (!euColorRows && +(geoIndex?.countries?.EU?.colors || 0) > 0) { incomplete = true; console.warn('publication : couleurs Europe illisibles, sections couleurs non embarquées, signature non enregistrée'); }
+  const euSecCache = new Map();
+  const euColorsSection = (cc) => {
+    if (!euSecCache.has(cc)) euSecCache.set(cc, (async () => {
+      if (!euColorRows) return null;
+      const rows = euColorRows.filter((r) => Array.isArray(r) && r[6] === cc);
+      const plain = new TextEncoder().encode(JSON.stringify(rows));
+      try { const zlib = await import('node:zlib'); const b = await new Promise((res, rej) => zlib.brotliCompress(plain, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }, (e, x) => e ? rej(e) : res(x))); return [`geo/EU/colors-${cc}.json.br`, new Uint8Array(b)]; }
+      catch { const gz = await new Response(new Blob([plain]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer(); return [`geo/EU/colors-${cc}.json.gz`, new Uint8Array(gz)]; } /* Worker sans node:zlib : gzip, le téléphone décode les deux */
+    })());
+    return euSecCache.get(cc);
+  };
+  const euNeighborCcs = (rk) => { const [la, lo] = rk.split('_').map(Number), out = [];
+    for (const [cc2, v] of Object.entries(geoIndex?.countries || {})) { if (cc2 === 'EU' || !Array.isArray(v?.regs)) continue;
+      if (v.regs.some((k) => { const [a, b] = k.split('_').map(Number); return Math.abs(a - la) <= 1 && Math.abs(b - lo) <= 1; })) out.push(cc2); }
+    return out; }; /* pays dont une région publiée touche la région du groupé : lignes transfrontalières couvertes sans embarquer toute l'Europe */
+  /* v414 : sections horaires semaine courante (part w) + calendrier (part c). */
+  const engWeekOf = (id) => { const meta = metaById.get(id); if (!meta?.rtPacks || !meta.rt) return null;
+    let ymd; try { ymd = new Intl.DateTimeFormat('en-CA', { timeZone: meta.tz || 'Europe/Zurich', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()).replace(/-/g, ''); }
+    catch { const d = new Date(); ymd = '' + d.getUTCFullYear() + String(d.getUTCMonth() + 1).padStart(2, '0') + String(d.getUTCDate()).padStart(2, '0'); }
+    const v = meta.rt[ymd] || meta.rt[Object.keys(meta.rt).sort().filter((d) => d <= ymd).pop()];
+    if (typeof v !== 'string' || !v.includes('@')) return null; /* pack régional ancien format : repli Range séparé */
+    const [HF, ks] = v.split('@'), P = meta.rtPacks[HF], k = +ks;
+    if (!P || !P.w?.[k] || !P.b || !P.g) return null;
+    return { id, HF, k, P, parts: [['b', P.b], ['g', P.g], ...(P.c ? [['c', P.c]] : []), ['w' + k, P.w[k]]] }; };
+  const engSections = async (cc) => { const out = {}; let bytes = 0, ok = true;
+    for (const id of cfg.filter((f) => String(f.country || '').toUpperCase() === cc && f.kind === 'static').map((f) => f.id)) {
+      const ew = engWeekOf(id); if (!ew) continue;
+      for (const [name, ol] of ew.parts) { if (!name.startsWith('w') && name !== 'c') continue; /* v414 : horaires + calendrier, moteur base/commun séparé */
+        try { const b = await sliceOf(env, `idx/${id}/o/${ew.HF}.json`, ol); out[`idx/${id}/o/${ew.HF}.json#${ol[0]}-${ol[1]}`] = b; bytes += b.length; }
+        catch (e) { ok = false; console.warn(`publication : section horaires ${id} ${name} illisible : ${e.message}`); } } }
+    return { sections: out, bytes, ok }; };
   for (const cc of ccs) {
     const man = files[`geo/${cc}/manifest.json`]; const regs = man?.engine?.reg || {};
     if (!Object.keys(regs).length) continue;
@@ -296,7 +369,7 @@ export async function publishPub(env) {
     const mapOnCc = files['pub/settings.json']?.showMapBtn !== false;
     const packKeys = mapOnCc ? Object.keys(regs).flatMap((rk) => idsCc.map((id) => `geo/${cc}/pfaedle/${id}/reg/${rk}.br`)) : [];
     const packHeads = await poolP(packKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 */
-    const binSig = ['v381', cc, 'map:' + mapOnCc, headOf.get(`geo/${cc}/manifest.json`) || '-',
+    const binSig = ['v414', cc, cfg.filter((f) => String(f.country || '').toUpperCase() === cc && f.kind === 'static').map((f) => { const ew = engWeekOf(f.id); return ew ? ew.HF + '@' + ew.k : '-'; }).join(','), headOf.get('geo/EU/colors.json') || '-', 'map:' + mapOnCc, headOf.get(`geo/${cc}/manifest.json`) || '-',
       ...idsCc.map((id) => headOf.get(`idx/${id}/meta.json`) || '-'),
       ...idsCc.map((id) => headOf.get(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`) || '-'),
       JSON.stringify(Object.entries(regs).map(([rk, r]) => [rk, r.h || ''])), ...packHeads]
@@ -311,17 +384,50 @@ export async function publishPub(env) {
     const countryBytes = countryPlain.get(cc) || null; /* v384 : gardés en mémoire, aucun re-GET */
     const ids = cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id);
     const common = {};
+    /* v414 : horaires semaine + calendrier dans le groupé, moteur base/commun séparé Range */
+    const engFull = await engSections(cc);
+    const engRegional = engFull;
+    if (!engFull.ok) incomplete = true;
+    console.log(`publication : ${cc} horaires semaine + calendrier ${engFull.bytes} octets, duplication régionale estimée ${engFull.bytes * Object.keys(regs).length} octets, moteur base/commun séparé Range`);
     if (countryBytes) common[`pub/country/${cc}.json`] = countryBytes;
+    { const es = await euColorsSection(cc); if (es) common[es[0]] = es[1]; } /* v411 : couleurs Europe du pays dans le même appel groupé */
     const mapOn = files['pub/settings.json']?.showMapBtn !== false; /* v347 : carte désactivée = ni chemins à pied ni tracés dans le fichier téléchargé */
     if (mapOn)     for (const id of ids) { const b = await readSection(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`); if (b) common[`geo/${cc}/pfaedle/${id}/shapes-index.json.br`] = b; }
-    const countrySections = { ...common };
+    /* v409 : moteur de base du pays dans le groupé (avant : relu séparément à chaque
+       ouverture de carte/recherche, un des 22 appels adresses de la capture du 23.12) */
+    /* v410 : base du pays toujours dans le groupé (lieux, adresses, POI, couleurs
+       du pays, near) même carte désactivée ; carte désactivée = seule la section
+       principale, ni tracés ni marche téléchargés (règle v347 conservée). */
+    if (man?.engine?.h) { const b = await readSection(`geo/${cc}/o/${man.engine.h}.bin`), mo = man.engine.off?.main;
+      if (b && mapOn) common[`geo/${cc}/o/${man.engine.h}.bin`] = b;
+      else if (b && mo) common[`geo/${cc}/o/${man.engine.h}.bin#${mo[0]}-${mo[1]}`] = b.subarray(mo[0], mo[0] + mo[1]); }
+    const countrySections = { ...common, ...engFull.sections }; /* v414 : fichier pays = horaires semaine + calendrier, moteur séparé */
+    Object.assign(common, engRegional.sections); /* v414 : fichiers régionaux = horaires semaine + calendrier */
     let ccIncomplete = false;
     /* v381 : régions écrites en parallèle (4), sections lues une seule fois (secCache) */
-    await poolP(Object.entries(regs), 8, async ([rk, r]) => { /* v384 : régions écrites 8 à la fois */
+    await poolP(Object.entries(regs), 8, async ([rk, r]) => { /* v414 : horaires+calendrier ~2,1 Mo, écriture 8 à la fois */
       const sections = { ...common };
       const add = async (key, into) => { const b = await readSection(key); if (b) into[key] = b; };
-      if (mapOn && r.h) { await add(`geo/${cc}/o/${r.h}.bin`, sections); await add(`geo/${cc}/o/${r.h}.bin`, countrySections); }
+      const addEng = async (ent, into) => { if (!ent?.h) return; const b = await readSection(`geo/${cc}/o/${ent.h}.bin`); if (!b) return;
+        if (mapOn) into[`geo/${cc}/o/${ent.h}.bin`] = b;
+        else if (ent.off?.main) into[`geo/${cc}/o/${ent.h}.bin#${ent.off.main[0]}-${ent.off.main[1]}`] = b.subarray(ent.off.main[0], ent.off.main[0] + ent.off.main[1]); };
+      await addEng(r, sections); await addEng(r, countrySections); /* v410 : moteur régional toujours groupé */
       if (mapOn) for (const id of ids) { await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, sections); await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, countrySections); }
+      /* v409 (Chris : « réunis tous les appels à des tracés OSM, pfaedle et marche à
+         pied en un seul appel sur R2 », capture 28 appels dont 22 adresses) : le fichier
+         régional embarque aussi les 8 régions voisines (moteur geo = tracés OSM +
+         marche, packs pfaedle). Un parcours local traverse ces régions : avant, chaque
+         région traversée = un appel Range/pack séparé. Maintenant : 1 seul appel, le
+         fichier régional, gardé selon la durée Sources. Genève 92_12 mesurée le
+         2026-12-23 : région seule 489 293 octets, avec voisines ~1,75 Mo de moteurs
+         geo, contre 13 323 923 octets pour le fichier pays entier. */
+      { const [la, lo] = rk.split('_').map(Number); /* v410 : voisines toujours (recherche/position), pfaedle seulement si carte */
+        for (let dla = -1; dla <= 1; dla++) for (let dlo = -1; dlo <= 1; dlo++) {
+          if (!dla && !dlo) continue; const nk = (la + dla) + '_' + (lo + dlo), nr = regs[nk]; if (!nr) continue;
+          await addEng(nr, sections);
+          if (mapOn) for (const id of ids) await add(`geo/${cc}/pfaedle/${id}/reg/${nk}.br`, sections);
+        } }
+      for (const cc2 of euNeighborCcs(rk)) { if (cc2 === cc) continue; const es = await euColorsSection(cc2); if (es) sections[es[0]] = es[1]; } /* v411 : couleurs des pays voisins de la région, même appel */
       if (Object.keys(sections).length < (mapOn ? 2 : 1)) { ccIncomplete = true; console.warn(`publication : région ${cc}_${rk} non écrite (sections insuffisantes)`); return; }
       await writeBin(`pub/region/${cc}_${rk}.bin`, cc, rk, sections);
     });
@@ -380,6 +486,6 @@ export async function publishUsage(env, force = false) {
     r2: { size, objects }, buckets,
     limits: { requestsDay: 100000, classA: 1e6, classB: 1e7, size: 10e9 } };
   await env.CFG.put('usage_cache', JSON.stringify(out));
-  await env.BUCKET.put('pub/usage.json', JSON.stringify(out), { httpMetadata: { contentType: 'application/json', cacheControl: 'public, max-age=60' } });
+  await putJson(env, 'pub/usage.json', JSON.stringify(out), 'public, max-age=60'); /* v415 : Brotli 11 */
   return true;
 }

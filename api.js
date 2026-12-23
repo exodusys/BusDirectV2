@@ -113,16 +113,17 @@ async function rtBridge(id) { try { const r = await fetch(RT_WORKER + '/rt/' + e
   return { obj: { arrayBuffer: async () => buf.buffer }, at: Date.now() }; } catch { return null; } }
 
 let rtIndexP = null;
-async function rtGrouped(id, retry = false) { try { // un seul fichier gzip multi-membres : index puis Range du seul flux du pays
+async function rtGrouped(id, retry = false) { try { // v415 : un seul fichier multi-membres Brotli 11 (rt/all.pb.br, ancien gzip rt/all.pb.gz lu en repli) : index puis Range du seul flux du pays
   if (retry) rtIndexP = null; // index relu : le fichier a pu être réécrit entre l'index et le Range (positions décalées)
   rtIndexP ||= fetch('https://pub-a30426a765f644d5abe4071160287a10.r2.dev/rt/index.json', { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).catch(() => null).finally(() => setTimeout(() => { rtIndexP = null; }, 30000));
   const ix = await rtIndexP, e = ix?.feeds?.[id]; if (!e) return null;
-  const r = await fetch('https://pub-a30426a765f644d5abe4071160287a10.r2.dev/rt/all.pb.gz', { cache: 'no-store', headers: { Range: `bytes=${e.offset}-${e.offset + e.length - 1}` } });
+  const r = await fetch('https://pub-a30426a765f644d5abe4071160287a10.r2.dev/' + (ix.enc === 'br' ? 'rt/all.pb.br' : 'rt/all.pb.gz'), { cache: 'no-store', headers: { Range: `bytes=${e.offset}-${e.offset + e.length - 1}` } });
   if (!r.ok && r.status !== 206) return retry ? null : rtGrouped(id, true);
   let buf = new Uint8Array(await r.arrayBuffer());
   if (r.status === 200 && buf.length > e.length) buf = buf.subarray(e.offset, e.offset + e.length); // Range ignoré : on découpe localement
-  if (buf.length !== e.length || buf[0] !== 0x1f || buf[1] !== 0x8b) return retry ? null : rtGrouped(id, true); // morceau incohérent : index périmé
-  buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  if (buf.length !== e.length) return retry ? null : rtGrouped(id, true); // morceau incohérent : index périmé
+  if (buf[0] === 0x1f && buf[1] === 0x8b) buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); /* ancien membre gzip */
+  else buf = await unbr(buf, 'br'); /* v415 : membre Brotli 11 */
   return { obj: { arrayBuffer: async () => buf.buffer }, at: e.at || Date.now() }; } catch { return retry ? null : rtGrouped(id, true); } }
 async function realtime(env, cc) {
   if (typeof document !== 'undefined' && document.hidden) return mem.rt.get(cc || '')?.data || {}; // app en arrière-plan : aucun appel
@@ -141,7 +142,7 @@ async function realtimeLoad(env, cc) {
     const IX = [];
     // un seul fichier par flux du pays des parcours : rt/<id>.pb en direct sur R2
     await Promise.all(feeds.map(async (f) => { try { const polled = await isPolled(env, await config(env), f.id), maxAge = polled ? Infinity : RT_FRESH_MS // tolérance indéfinie : la dernière copie connue s'affiche toujours;
-      const c = f.rtMode === 'github' ? await rtGrouped(f.id) : await rtBridge(f.id); // GitHub : Range dans rt/all.pb.gz ; Worker : pont sans R2
+      const c = f.rtMode === 'github' ? await rtGrouped(f.id) : await rtBridge(f.id); // GitHub : Range dans rt/all.pb.br ; Worker : pont sans R2
       if (c) { if (window.bdCrumb) window.bdCrumb('temps réel : index ' + f.id); IX.push(indexTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } } catch (e) { if (window.bdLog) window.bdLog('temps réel : erreur ' + e.message); } }));
     const all = new Proxy({}, { get: (t, k) => { if (typeof k !== 'string' || k === '_byKey') return undefined; for (const x of IX) { const v = x.get(k); if (v) return v; } return undefined; },
       has: (t, k) => IX.some((x) => x.has(k)), ownKeys: () => [], getOwnPropertyDescriptor: () => undefined });
@@ -355,7 +356,14 @@ async function brText(r) { const u = new Uint8Array(await r.arrayBuffer());
 async function pfFetch(url, opt) { /* v315 : section du fichier régional unique si présente, sinon réseau */
   try { if (typeof window !== 'undefined' && window.bdRegionReady && !window.bdRegionSections) await window.bdRegionReady().catch(() => null); /* v321 : attendre le fichier régional (packs voisins inclus) avant tout pack séparé */
     const m = /\/(geo\/[^?#]+)$/.exec(url); const sec = m && !(opt && opt.cache === 'reload') && typeof window !== 'undefined' && window.bdRegionSections && window.bdRegionSections.get(decodeURIComponent(m[1])); /* relecture forcée après incohérence : réseau, pas la section périmée */
-    if (sec) return new Response(sec.slice(), { status: 200 }); } catch {}
+    if (sec) return new Response(sec.slice(), { status: 200 });
+    /* v409 : pack/index pfaedle absent du groupé chargé : UN appel groupé régional
+       (tracés OSM + pfaedle + marche), jamais un appel par pack. */
+    const gm = m && /^geo\/([A-Z]{2})\/pfaedle\/[^/]+\/reg\/(-?\d+_-?\d+)\.br$/.exec(decodeURIComponent(m[1]));
+    if (gm && typeof window !== 'undefined' && window.bdMapGrouped && await window.bdMapGrouped(gm[1], gm[2])) {
+      const s2 = window.bdRegionSections.get(decodeURIComponent(m[1]));
+      if (s2) return new Response(s2.slice(), { status: 200 }); }
+    if (m && typeof window !== 'undefined') return new Response(null, { status: 404 }); } catch {} /* v410 : aucun appel geo séparé sur le téléphone */
   return fetch(url, opt); }
 async function pfaedleShape(env, I, tr, B, i0, i1) {
   try { if (typeof localStorage !== 'undefined' && localStorage.getItem('bd_show_map_btn') === '0') return null; } catch {} /* v353 : carte désactivée = aucun tracé téléchargé */
@@ -392,7 +400,7 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
       if (!pk || attempt) { pk = (async () => { const r = await pfFetch(data.base + 'reg/' + rk + '.br', attempt ? { cache: 'reload' } : undefined); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; })(); data.packs.set(rk, pk); }
       const all = await pk; if (!all) throw new Error('pack région absent');
       u = all.subarray(off, off + len);
-    } else { const r = await fetch(data.base + 'shapes.txt.br', { cache: 'no-store', headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } });
+    } else { throw new Error('ancien format pfaedle hors groupé'); const r = await fetch(data.base + 'shapes.txt.br', { cache: 'no-store', headers: { Range: `bytes=${e[0]}-${e[0] + e[1] - 1}` } }); /* v410 */
       if (!r.ok && r.status !== 206) throw new Error('range ' + r.status);
       u = new Uint8Array(await r.arrayBuffer());
       if (r.status === 200 && u.length > e[1]) u = u.subarray(e[0], e[0] + e[1]); }
@@ -748,7 +756,9 @@ async function planChain(env, q, first, t00) {
      le couloir départ→arrivée (pub/search.json, déjà lu par la recherche). */
   const extraBefore = new Set(EXTRA_FEEDS); /* v394 : sources du couloir retirées après la chaîne (sinon tous les calculs locaux suivants balayent 17 sources) */
   const cleanupExtra = () => { for (const id of [...EXTRA_FEEDS]) if (!extraBefore.has(id) && id !== idOf0(q.get('fromPlace')) && id !== idOf0(q.get('toPlace'))) EXTRA_FEEDS.delete(id); };
-  try { const so = await env.BUCKET.get('pub/search.json'), list = so ? await so.json().catch(() => []) : []; /* v394 : liste complète servie par index.html (le groupé pays ne contient que CH) */
+  try { const so = await env.BUCKET.get('pub/search.json'), list = so ? await (async () => { try { let u = new Uint8Array(await so.arrayBuffer());
+      if (u[0] === 0x1f && u[1] === 0x8b) u = await unbr(u, 'gzip'); else if (u[0] !== 0x5b && u[0] !== 0x7b) u = await unbr(u, 'br'); /* v415 : liste en Brotli 11, ancien clair/gzip lu aussi */
+      return JSON.parse(new TextDecoder().decode(u)); } catch { return []; } })() : []; /* v394 : liste complète servie par index.html (le groupé pays ne contient que CH) */
     const la0 = Math.min(A.lat, B.lat) - 2, la1 = Math.max(A.lat, B.lat) + 2, lo0 = Math.min(A.lon, B.lon) - 3, lo1 = Math.max(A.lon, B.lon) + 3;
     const corridor = (Array.isArray(list) ? list : []).filter((x) => x && x.id && Array.isArray(x.bbox) && x.bbox[2] >= la0 && x.bbox[0] <= la1 && x.bbox[3] >= lo0 && x.bbox[1] <= lo1).map((x) => x.id);
     await Promise.all([...new Set(corridor)].map((id) => ensureFeed(env, id))); } catch {}

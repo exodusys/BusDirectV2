@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00408'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00415'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -310,7 +310,7 @@ async function bdRegionLoad(){
      pub/region/<pays>_<région>.bin (groupé pays, moteur adresses avec
      tracés OSM et marche, index et pack pfaedle de la région). Extrémités dans plusieurs
      régions du même pays : pub/country/<pays>.bin, mêmes sections pour tout le pays, une
-     demande aussi. Moteur horaires et temps réel hors fichier (période et fraîcheur).
+     demande aussi. v414 (Chris) : horaires de la semaine courante et calendrier voyagent dans le même fichier ; le moteur base/commun reste séparé en Range contigu comme avant, gardé en cache téléphone. Temps réel Worker inchangé.
      La correspondance parcours -> pays/régions est gardée dans le téléphone : la liste
      légère des zones n'est relue que si les destinations changent. */
   try{
@@ -371,7 +371,7 @@ async function bdRegionLoad(){
       if(lr&&lr.ok) clearAbsentFromSearch(await lr.json().catch(()=>null)); }
     const markAbsent=k=>{ absent[k]=Date.now(); try{ localStorage.setItem('bd_region_absent',JSON.stringify(absent)) }catch{} };
     for(const [cc,rks] of Object.entries(byCc)){
-      const keys=['pub/country/'+cc+'.bin',...(rks.length===1?['pub/region/'+cc+'_'+rks[0]+'.bin']:[])]; /* v387 : fichier pays d'abord, un seul appel pub (Chris : ~3 fichiers comme v373) */
+      const keys=rks.length===1?['pub/region/'+cc+'_'+rks[0]+'.bin','pub/country/'+cc+'.bin']:['pub/country/'+cc+'.bin']; /* v409 : fichier régional d'abord (tracés OSM + pfaedle + marche + voisines en 1 appel, ~1,75 Mo Genève) ; le fichier pays entier (13,3 Mo CH mesurés) seulement si extrémités dans plusieurs régions ou régional absent */
       let done=false;
       for(const k of keys){ if(isAbsent(k)) continue; const r=await r2fetchDirect(k).catch(()=>null);
         if(r&&r.status===404) markAbsent(k);
@@ -388,6 +388,23 @@ async function bdRegionLoad(){
     return bdStart;
   }catch{ return null }
 }
+/* v409 : région traversée hors voisines du fichier régional (long parcours) : son
+   fichier groupé régional est lu en UN appel (tracés OSM + pfaedle + marche dedans),
+   jamais un appel par tracé/pack/section. Dédupliqué, gardé selon la durée Sources
+   par l'intercepteur fetch. Carte désactivée : aucun appel. */
+const bdMapGroupedP=new Map();
+window.bdMapGrouped=(cc,rk)=>{ if(!cc||!rk) return Promise.resolve(false); /* v410 : groupé Adresses & lieux aussi carte désactivée (recherche, position) */
+  const k=cc+'_'+rk; if(bdMapGroupedP.has(k)) return bdMapGroupedP.get(k);
+  const p=(async()=>{ try{ const r=await r2fetchDirect('pub/region/'+k+'.bin'); if(!r||!r.ok) return false;
+    const buf=new Uint8Array(await r.arrayBuffer()); if(buf.length<4) return false;
+    const hl=new DataView(buf.buffer,buf.byteOffset).getUint32(0);
+    const head=JSON.parse(new TextDecoder().decode(buf.subarray(4,4+hl))), base=4+hl;
+    window.bdRegionSections=window.bdRegionSections||new Map();
+    for(const [kk,[off,len]] of Object.entries(head.sections||{}))
+      if(!window.bdRegionSections.has(kk)){ window.bdRegionSections.set(kk,buf.subarray(base+off,base+off+len));
+        if(/^geo\/EU\/colors-[A-Z]{2}\.json\.(br|gz)$/.test(kk)&&window.bdEuColorsMerge) window.bdEuColorsMerge(kk); } /* v411 : couleurs Europe du pays traversé fusionnées dès l'arrivée du groupé, même appel */
+    return true }catch{ return false } })();
+  bdMapGroupedP.set(k,p); return p };
 async function gunzipBytes(u){ try{ return new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) }catch{ return u } }
 function bdStartLoad(){
   if(bdHasTiles()) return bdStartP||=(async()=>{ const r=await bdRegionLoad().catch(()=>null); return r||bdCountryLoad(); })(); /* v408 : aucun appel ajouté pour le réglage Carte */ /* dalles : groupé par pays seulement, jamais le groupé complet */
@@ -416,8 +433,8 @@ async function r2fetchNet(k){
        meta déclaré absent sans demande, destination sans source, aucun départ.
        Le meta d'une source explicitement demandée (arrêt choisi) est lu directement
        sur R2, une seule demande ; le manifeste geo absent reste sans demande. */
-    if(b&&b.files&&!(k in b.files)&&/^geo\/[^/]+\/manifest\.json$/.test(k))
-      return new Response(null,{status:404});
+    if(b&&b.files&&!(k in b.files)&&/^geo\/(index\.json|[^/]+\/manifest\.json)$/.test(k))
+      return new Response(null,{status:404}); /* v411 : geo et Europe dans le groupé, aucun appel geo séparé */
   }
   return r2fetchDirect(k);
 }
@@ -734,7 +751,7 @@ const snrm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,''
    Allemagne 15,3 Mo en JSON clair) étaient téléchargés et analysés en parallèle,
    et rien ne s'affichait avant la fin du dernier : sur iPhone, recherche morte.
    Maintenant : sources chargées 2 à 2 (les grosses une par une), résultats affichés
-   dès chaque source arrivée, fichier groupé pub/stops.json sondé en arrière-plan
+   dès chaque source arrivée, fichier groupé pub/stops.json (Brotli 11 depuis v415, gzip ancien lu aussi par r2json) sondé en arrière-plan
    sans jamais bloquer (404 = repli immédiat), erreurs au journal. */
 let gtfsIdx=[], gtfsLoaded=new Set(), gtfsLoading=null, gtfsDone=false, gtfsTotal=0, gtfsErrs=[];
 const gtfsListeners=new Set();
@@ -820,13 +837,13 @@ const r2json=async k=>{ const r=await r2fetch(k); if(!r.ok) return null; // fich
   let u=new Uint8Array(await r.arrayBuffer()); if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   else if(u[0]!==0x7b&&u[0]!==0x5b){ try{ u=await unbr(u) }catch{} } /* Brotli sans Content-Encoding (R2 public, ex. geo/EU/colors.json) */
   return JSON.parse(new TextDecoder().decode(u)) };
-async function geoIndex(){ if(!geoMem.idx||Date.now()-geoMem.at>3600e3){ geoMem.idx=(await r2json('geo/index.json'))||{countries:{}}; geoMem.at=Date.now(); geoMem.man={} } return geoMem.idx }
+async function geoIndex(){ if(!geoMem.idx){ await bdStartLoad().catch(()=>null); geoMem.idx=bdStart?.files?.['geo/index.json']||{countries:{}}; geoMem.at=Date.now() } return geoMem.idx } /* v410 : index geo dans le groupé pays/région, aucun appel geo séparé */
 // Décodage du moteur adresses & lieux (format v1 : entiers variables, textes sans doublons, positions en différences)
 // Fichier du moteur adresses & lieux : un seul téléchargement partagé (recherche + chemins à pied), oublié après 60 s (mémoire du téléphone)
 // manifeste adresses & lieux d'un pays : une seule demande à la fois, et un pays absent (404) n'est redemandé qu'après 5 min
 const geoManMiss={}, geoManP={};
-function geoMan(cc){ if(geoMem.man[cc]) return Promise.resolve(geoMem.man[cc]); if(geoManMiss[cc]&&Date.now()-geoManMiss[cc]<5*60e3) return Promise.resolve(null);
-  return geoManP[cc]||(geoManP[cc]=r2json(`geo/${cc}/manifest.json`).catch(()=>null).then(m=>{ delete geoManP[cc]; if(m) geoMem.man[cc]=m; else geoManMiss[cc]=Date.now(); return m })) }
+function geoMan(cc){ if(geoMem.man[cc]) return Promise.resolve(geoMem.man[cc]);
+  return geoManP[cc]||(geoManP[cc]=(async()=>{ await bdStartLoad().catch(()=>null); const m=bdStart?.files?.[`geo/${cc}/manifest.json`]||null; delete geoManP[cc]; if(m) geoMem.man[cc]=m; return m })()) } /* v410 : manifeste dans le groupé, aucun appel geo séparé */
 const geoBinMem=new Map(), GEO_STATS=new Map(); // GEO_STATS : fichiers du moteur adresses & lieux chargés pendant cette visite (affichés dans Paramètres)
 let brotliP=null; const unbr=async u=>{ brotliP||=import('./brotli.js'); return (await brotliP).brotliDecode(u) };
 async function geoRange(cc,h,off){ /* un seul fichier par région, gardé dans le téléphone selon la durée Sources : pas de retéléchargement à chaque ouverture */
@@ -837,19 +854,22 @@ async function geoRange(cc,h,off){ /* un seul fichier par région, gardé dans l
   if(sec&&off[0]+off[1]<=sec.length) return sec.slice(off[0],off[0]+off[1]);
   const sub=window.bdRegionSections&&window.bdRegionSections.get(`geo/${cc}/o/${h}.bin#${off[0]}-${off[1]}`); /* v328 : section OSM/marche de région voisine embarquée */
   if(sub&&sub.length===off[1]) return sub.slice();
+  /* v409 : section absente du groupé chargé (région traversée lointaine ou ancien
+     groupé sans carte en cache) : UN appel groupé régional, puis lecture locale.
+     Avant : un appel Range séparé par région/section (22 appels adresses, 23.12). */
+  { const man=geoMem.man&&geoMem.man[cc], rk=man&&Object.entries(man.engine?.reg||{}).find(([,v])=>v.h===h)?.[0];
+    if(rk&&await window.bdMapGrouped(cc,rk)){ const s2=window.bdRegionSections.get(`geo/${cc}/o/${h}.bin`);
+      if(s2&&off[0]+off[1]<=s2.length) return s2.slice(off[0],off[0]+off[1]); } }
   const ck='https://bd-range.local/geo/'+cc+'/o/'+h+'.bin?'+off[0]+'-'+off[1]; let c=null; try{ c=await r2Cache() }catch{}
   if(c){ const hit=await c.match(ck).catch(()=>null), ttl=(window.bdPhoneTtl?window.bdPhoneTtl():2*864e5), at=hit&&+(hit.headers.get('X-BD-At')||0);
     if(hit&&at&&Date.now()-at<ttl) return new Uint8Array(await hit.arrayBuffer());
     if(hit) await c.delete(ck).catch(()=>{}); }
-  const r=await fetch(r2url(`geo/${cc}/o/${h}.bin`),{headers:{Range:`bytes=${off[0]}-${off[0]+off[1]-1}`}}); if(!r.ok&&r.status!==206) return null;
-  let u=new Uint8Array(await r.arrayBuffer()); if(r.status===200&&u.length>off[1]) u=u.slice(off[0],off[0]+off[1]);
-  if(c&&u.length===off[1]) c.put(ck,new Response(u,{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{});
-  return u }
+  return null } /* v410 : section absente du groupé = aucun appel geo séparé (publication v410 requise) */
 function geoBin(cc,h,off){ const k=cc+'/'+h+(off?'/'+off[0]:''); let p=geoBinMem.get(k); if(p) return p;
   p=(async()=>{ let u;
     if(off){ u=await geoRange(cc,h,off); if(!u) return null }
-    else { const sec=window.bdRegionSections&&window.bdRegionSections.get(`geo/${cc}/o/${h}.bin`); /* v321 : moteur entier déjà dans le fichier régional */
-      if(sec) u=sec.slice(); else { const r=await fetch(r2url(`geo/${cc}/o/${h}.bin`)); if(!r.ok) return null; u=new Uint8Array(await r.arrayBuffer()) } }
+    else { const sec=window.bdRegionSections&&window.bdRegionSections.get(`geo/${cc}/o/${h}.bin`);
+      if(sec) u=sec.slice(); else return null } /* v410 : aucun appel geo séparé */
     try{ u=await unbr(u) }catch{ if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) }
     GEO_STATS.set(k,{cc,h,b:u.length,at:Date.now()}); return u })();
   geoBinMem.set(k,p); p.catch(()=>geoBinMem.delete(k)); setTimeout(()=>geoBinMem.delete(k),60e3); return p }
@@ -907,7 +927,7 @@ async function geocodeGeo(text){
     if(far.length){ ENGS=await geoEngines(far.slice(0,3)); for(const [cc,E,k] of ENGS) if(!done.has(cc+'/'+k)){ done.add(cc+'/'+k); geoEngSearch(E,cc,words,num,out) } } }
   await Promise.all(Object.keys(ix.countries||{}).filter(cc=>!engCCs.includes(cc)).flatMap(cc=>keys.map(k3=>[cc,k3])).map(async([cc,k3])=>{
     const m=await geoMan(cc); const h=m?.shards?.[k3]; if(!h) return;
-    const sk=cc+'/'+h; let list=geoMem.shard.get(sk); if(!list){ list=(await r2json(`geo/${cc}/o/${h}.json`))||[]; geoMem.shard.set(sk,list); if(geoMem.shard.size>40) geoMem.shard.delete(geoMem.shard.keys().next().value) }
+    const sk=cc+'/'+h; let list=geoMem.shard.get(sk); if(!list){ const sec=window.bdRegionSections&&window.bdRegionSections.get(`geo/${cc}/o/${h}.json`); list=sec?JSON.parse(new TextDecoder().decode(sec)):[]; geoMem.shard.set(sk,list); /* v410 : shards morts, section groupée seulement */ if(geoMem.shard.size>40) geoMem.shard.delete(geoMem.shard.keys().next().value) }
     for(const e of list){
       const hay=' '+snrm(e[1]+' '+e[2]);
       if(!words.every(w=>hay.includes(' '+w))) continue;
@@ -1076,13 +1096,18 @@ function localApi(){
       const r=await f0(r2url(k),{mode:'cors',credentials:'omit',headers:{Range:'bytes='+off+'-'+(off+len-1)}}); if(!r.ok) throw new Error('R2 '+r.status);
       let u=new Uint8Array(await r.arrayBuffer()); if(r.status===200&&u.length>len) u=u.slice(off,off+len);
       if(c&&u.length===len) c.put(ck,new Response(u,{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); return u };
-    const range=async(k,off,len)=>{ const sec=window.bdRegionSections&&window.bdRegionSections.get(k);
+    const range=async(k,off,len)=>{ /* v414 : sections horaires semaine + calendrier embarquées dans le groupé ; moteur base/commun séparé Range/cache */ const sec=window.bdRegionSections&&window.bdRegionSections.get(k);
       if(sec&&off+len<=sec.length) return sec.slice(off,off+len);
       const sub=window.bdRegionSections&&window.bdRegionSections.get(k+'#'+off+'-'+len); if(sub&&sub.length===len) return sub.slice();
       const ck='https://bd-range.local/'+k+'?'+off+'-'+len; let c=null; try{ c=await r2Cache() }catch{}
       if(c){ const hit=await c.match(ck).catch(()=>null), ttl=(window.bdPhoneTtl?window.bdPhoneTtl():2*864e5), at=hit&&+(hit.headers.get('X-BD-At')||0);
         if(hit&&at&&Date.now()-at<ttl) return new Uint8Array(await hit.arrayBuffer()); }
-      if(!/^idx\/[^/]+\/o\//.test(k)) return rangeOne(k,off,len); /* v388 : la clé commence par idx/ sans slash, le motif v387 ne regroupait jamais rien (4 appels capture 01 h 26) */
+      if(!/^idx\/[^/]+\/o\//.test(k)){ /* v409 : tracé OSM d'une région hors groupé chargé : un appel groupé régional, pas un Range séparé */
+        const gm=/^geo\/([A-Z]{2})\/o\/([0-9a-f]+)\.bin$/.exec(k);
+        if(gm){ const man=geoMem.man&&geoMem.man[gm[1]], rk=man&&Object.entries(man.engine?.reg||{}).find(([,v])=>v.h===gm[2])?.[0];
+          if(rk&&await window.bdMapGrouped(gm[1],rk)){ const s2=window.bdRegionSections.get(k);
+            if(s2&&off+len<=s2.length) return s2.slice(off,off+len); } }
+        if(gm) throw new Error('geo hors groupé'); return rangeOne(k,off,len); } /* v410 */ /* v388 : la clé commence par idx/ sans slash, le motif v387 ne regroupait jamais rien (4 appels capture 01 h 26) */
       return new Promise((resolve,reject)=>{
         let b=rangeBatch.get(k);
         if(!b){ b={items:[],timer:setTimeout(async()=>{ rangeBatch.delete(k);
@@ -1994,11 +2019,19 @@ function refreshColorsUI(){clearTimeout(colT);colT=setTimeout(()=>{
 /* Couleurs des lignes : 1) fichier GTFS (route_color) ; 2) OpenStreetMap, d'après la base BusDirect préparée par GitHub Actions
    (geo/<pays>/colors.json sur R2, aucune requête vers un serveur OSM) ; 3) couleur du mode. */
 const OSMCOL={rows:null,loading:null};
+const euSeen=new Set(); /* v411 : sections couleurs Europe déjà fusionnées */
+async function bdJsonBytes(u){ if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  else if(u[0]!==0x7b&&u[0]!==0x5b){ try{ u=await unbr(u) }catch{} } return JSON.parse(new TextDecoder().decode(u)) }
+window.bdEuColorsMerge=async k=>{ if(euSeen.has(k)) return; euSeen.add(k);
+  try{ const sec=window.bdRegionSections&&window.bdRegionSections.get(k); if(!sec) return; const rows=await bdJsonBytes(sec); if(!Array.isArray(rows)||!rows.length) return;
+    if(!OSMCOL.rows){ loadOsmColors(); return }
+    for(const row of rows){ const key=String(row[0]).toLowerCase().replace(/\s+/g,''); (OSMCOL.rows.get(key)||OSMCOL.rows.set(key,[]).get(key)).push(row) }
+    refreshColorsUI() }catch{} }; /* v411 : groupé d'une région traversée arrivé après le premier affichage */
 function loadOsmColors(){
   if(OSMCOL.rows||OSMCOL.loading) return;
   OSMCOL.loading=(async()=>{ try{
     const all=[];
-    if(bdHasTiles()) await bdStartLoad().catch(()=>null); /* v332 : couleurs Europe hors fichier pays/région, demande séparée ci-dessous (Chris) */
+    if(bdHasTiles()) await bdStartLoad().catch(()=>null); /* v411 : couleurs Europe dans le fichier groupé région/pays (Chris, remplace v330/v332 séparées) */
     /* v378 : les moteurs geo ne sont chargés à l'ouverture que si un pays (hors EU) a
        réellement des couleurs dans son moteur (geo/index.json : colors > 0). Mesuré le
        2026-12-22 : Suisse types shapes/walk seuls, colors 0, section main de la base et
@@ -2010,7 +2043,15 @@ function loadOsmColors(){
       return Object.entries(c).some(([cc,v])=>cc!=='EU'&&v&&+v.colors>0) }catch{ return false } })();
     if(geoCols){ const tpts=(typeof tileRoutePoints==='function'?tileRoutePoints():[])||[];
       try{ for(const [,E] of await geoEngines(tpts)) if(E.C) all.push(...E.C) }catch{} } /* v369 */ /* v329 : couleurs uniquement des pays/régions des parcours sauvegardés */
-    try{ let eu=await r2json('geo/EU/colors.json'); if(Array.isArray(eu)&&!eu.length){ await window.bdForgetR2(R2_PUBLIC+'/geo/EU/colors.json'); const r=await r2fetchDirect('geo/EU/colors.json'); if(r&&r.ok){ let u=new Uint8Array(await r.arrayBuffer()); if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); else if(u[0]!==0x7b&&u[0]!==0x5b){ try{ u=await unbr(u) }catch{} } eu=JSON.parse(new TextDecoder().decode(u)) } } if(Array.isArray(eu)) all.push(...eu) }catch{} /* v367 : couleurs vides oubliées (cache + mémoire de visite) et relues directement sur R2 dès la première réouverture ; v365 relisait la même copie vide en mémoire */ /* v330 : couleurs Europe toujours téléchargées (~0,2 Mo, demande de Chris), même avec des dalles ; une seule demande, gardée selon la durée Sources (RJ) */
+    /* v411 : sections couleurs Europe du groupé déjà téléchargé (part du pays
+       des parcours + pays voisins de la région, filtrées à la publication).
+       Section présente même vide = groupé v411, aucun appel séparé, jamais.
+       Repli séparé uniquement si aucune section : ancien groupé en cache
+       d'avant la publication v411, ou aucun parcours sauvegardé (pas de
+       groupé chargé) — dans ce dernier cas c'est le seul appel geo. */
+    const euSecs=[...(window.bdRegionSections||new Map()).entries()].filter(([k])=>/^geo\/EU\/colors-[A-Z]{2}\.json\.(br|gz)$/.test(k));
+    for(const [k,sec] of euSecs){ euSeen.add(k); try{ const rows=await bdJsonBytes(sec); if(Array.isArray(rows)) all.push(...rows) }catch{} }
+    if(!euSecs.length) try{ let eu=await r2json('geo/EU/colors.json'); if(Array.isArray(eu)&&!eu.length){ await window.bdForgetR2(R2_PUBLIC+'/geo/EU/colors.json'); const r=await r2fetchDirect('geo/EU/colors.json'); if(r&&r.ok){ eu=await bdJsonBytes(new Uint8Array(await r.arrayBuffer())) } } if(Array.isArray(eu)) all.push(...eu) }catch{} /* v367 : couleurs vides oubliées et relues directement, repli ancien groupé seulement */
     const m=new Map(); for(const row of all){ const k=String(row[0]).toLowerCase().replace(/\s+/g,''); (m.get(k)||m.set(k,[]).get(k)).push(row) }
     OSMCOL.rows=m; refreshColorsUI();
   }catch(e){ OSMCOL.rows=new Map() } })();
@@ -4034,7 +4075,7 @@ async function walkTile(W,key){ let els=W.cache.get(key); if(els) return els;
   const u=await unbr(W.all.subarray(W.O[mi],W.O[mi+1])).catch(()=>null); if(!u) return [];
   els=walkDecode(u); W.cache.set(key,els); return els }
 async function walkTilesArea(b){
-  try{ if(!walkCCs){ const ix=(await r2json('geo/index.json').catch(()=>null))||{countries:{}}; walkCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.walk).map(([c])=>c) }
+  try{ if(!walkCCs){ const ix=await geoIndex().catch(()=>({countries:{}})); walkCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.walk).map(([c])=>c) }
     if(!walkCCs.length) return null;
     const keys=[]; for(let la=Math.floor(b[0]*50);la<=Math.floor(b[2]*50);la++) for(let lo=Math.floor(b[1]*50);lo<=Math.floor(b[3]*50);lo++) keys.push(la+'_'+lo);
     if(keys.length>16) return null;
