@@ -207,7 +207,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00394'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00397'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -846,7 +846,11 @@ const GEOZ=new Set();
 function geoNeed(la,lo){ if(!isFinite(la)||!isFinite(lo)) return; GEOZ.add(Math.floor(la*2)+'_'+Math.floor(lo*2)) } /* seulement la région du point demandé (pas les voisines) */
 async function geoEngines(pts){ const ix=(await geoIndex().catch(()=>null))||{countries:{}}, out=[];
   GEOZ.clear(); for(const p of pts||[]) geoNeed(+p.lat,+p.lon); /* régions : uniquement les points demandés (parcours sur la carte, recherche), plus rien autour de ta position */
-  let ccs=Object.keys(ix.countries||{});
+  let ccs=Object.keys(ix.countries||{}).filter(cc=>cc!=='EU'); /* v397 : EU = agrégat, jamais un moteur à télécharger */
+  /* v397 : Europe entière préparée ≠ 42 manifestes téléchargés : seuls les pays dont une région
+     publiée contient un point demandé sont lus (regs dans geo/index.json, aucun appel en plus).
+     Anciens index sans regs : comportement inchangé pour ces pays-là. */
+  if(GEOZ.size) ccs=ccs.filter(cc=>{ const r=ix.countries[cc]?.regs; return !Array.isArray(r)||r.some(k=>GEOZ.has(k)) });
   if(pts&&pts.length&&bdStart&&bdStart.files&&Array.isArray(bdStart.files['pub/search.json'])){ const rks=new Set(pts.map(p=>Math.floor(p.lat*2)+'_'+Math.floor(p.lon*2))); const ok=new Set(bdStart.files['pub/search.json'].filter(x=>!Array.isArray(x.regs)||x.regs.some(r=>rks.has(r))).map(x=>String(x.c||'').toUpperCase())); const f=ccs.filter(cc=>ok.has(cc)); if(f.length) ccs=f; } /* v387 : pays du point seulement, pas tous les pays installés */ /* v329 : moteur adresses uniquement des pays des parcours sauvegardés */
   await Promise.all(ccs.map(async cc=>{ const m=await geoMan(cc), e=m?.engine; if(!e?.h) return;
     const jobs=[geoEngine(cc,e.h).then(E=>E&&out.push([cc,E,'']))];
