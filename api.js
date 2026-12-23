@@ -1795,13 +1795,11 @@ export async function usedIndex(env) {
 }
 // Préchargement léger à l'ouverture de l'app : index des sources, zones d'arrêts et départs autour de la dernière position,
 // et temps réel en arrière-plan → la première recherche n'attend presque plus le réseau
-// v398 : fichiers gardés compressés sur le téléphone (Cache Storage, durée Sources),
-// décompressés en RAM seulement pour le calcul, puis cache mémoire vidé après calcul.
-// Deux temps pour ne pas ralentir la liste : releaseParts() juste après le calcul
-// (morceaux décompressés, tracés, dalles : le moteur du jour reste, la liste et son
-// recalcul à 60 s gardent leur vitesse), releaseMem() après inactivité ou fermeture
-// (moteurs compris). Le cache persistant compressé n'est jamais touché : le calcul
-// suivant redécompresse localement, sans aucun appel R2 en plus.
+// v399 : fichiers gardés compressés sur le téléphone (Cache Storage, durée Sources),
+// décompressés en RAM seulement pour le calcul, puis tout le cache mémoire vidé
+// 3 s après la fin du calcul (releaseMem(), moteurs du jour compris ; plus de
+// délai de 75 s). Le cache persistant compressé n'est jamais touché : pagination
+// et recalcul suivant redécompressent localement, sans aucun appel R2 en plus.
 export function memStats() { let eng = 0, days = 0;
   for (const L of ENGDAYS.values()) for (const D of L) { days++; for (const k of ['rSO', 'rStops', 'rTO', 'tTi', 'tSh', 'rHO', 'tm', 'trO', 'trTo', 'trSec', 'srO', 'srR', 'srP']) eng += D[k]?.byteLength || 0; eng += (D.X?.tc?.n?.byteLength || 0) + (D.X?.tc?.r?.byteLength || 0) + (D.X?.tc?.h?.byteLength || 0) + (D.X?.tc?.sh?.byteLength || 0); }
   return { pack: PACKMEM.size, base: BASEMEM.size, x: XMEM.size, rt: rtMem.size, sources: ENG.size, days, engBytes: eng, depBytes: depTotal, tiles: mem.tiles.size, pf: pfCache.size }; }

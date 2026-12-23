@@ -208,7 +208,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00398'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00399'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -905,7 +905,7 @@ async function geocode(text,onPartial){
   const geoP=geocodeGeo(text).catch(e=>{ gtfsLog('recherche adresses : échec '+(e.message||e)); return [] });
   const stops=await geocodeGTFS(text,onPartial).catch(e=>{ gtfsLog('recherche arrêts : échec '+(e.message||e)); return searchStops(text) });
   const geo=await Promise.race([geoP,new Promise(r=>setTimeout(()=>r([]),8000))]);
-  try{ bdScheduleRelease() }catch{} /* v398 : index de recherche libéré après inactivité seulement */
+  try{ bdScheduleRelease() }catch{} /* v399 : tout libéré 3 s après la recherche */
   return [...stops,...geo];
 }
 let planVersion=(()=>{try{return localStorage.getItem('bd_planv')}catch{return null}})();
@@ -1124,21 +1124,21 @@ autoCleanIdx(); // suppression des anciens fichiers dès l'ouverture
 // rechargement de la page : on libère d'abord la mémoire du moteur, pour que Safari n'ait pas l'ancienne et la nouvelle page en même temps
 addEventListener('pagehide',()=>{ try{ window.bdLog&&bdLog('page fermée : mémoire libérée'); window.bdRelease&&window.bdRelease(); lastJourneys=[]; }catch{} });
 addEventListener('beforeunload',()=>{ try{ window.bdRelease&&window.bdRelease() }catch{} });
-/* v398 : après un calcul, vider le cache mémoire en deux temps, comme le moteur
-   adresses gardé 60 s puis oublié. Morceaux décompressés libérés après 3 s
-   d'inactivité (le moteur du jour reste : liste, +45 min, pagination et recalcul
-   à 60 s gardent leur vitesse) ; tout le reste, moteurs compris, après 75 s sans
-   calcul ni recherche (le recalcul de liste à 60 s repousse donc l'échéance tant
-   que la liste est ouverte). Tout nouveau calcul/recherche annule. Le cache
-   persistant compressé du téléphone n'est jamais touché : aucun appel R2 en plus,
-   seulement une redécompression locale au calcul suivant. */
-let bdRelT1=null,bdRelT2=null;
-function bdCancelRelease(){ if(bdRelT1)clearTimeout(bdRelT1); if(bdRelT2)clearTimeout(bdRelT2); bdRelT1=bdRelT2=null }
-function bdScheduleRelease(){ bdCancelRelease(); if(!window.bdReleaseParts) return;
-  bdRelT1=setTimeout(()=>{ bdRelT1=null; try{ const s=window.bdMemStats?bdMemStats():{}, n=bdReleaseParts();
-    window.bdLog&&bdLog('cache mémoire : morceaux décompressés libérés après calcul (fichiers '+Math.round(n/1048576*10)/10+' Mo, '+(s.pack||0)+' morceaux moteur, moteur du jour gardé)') }catch{} },3000);
-  bdRelT2=setTimeout(()=>{ bdRelT2=null; try{ const s=window.bdMemStats?bdMemStats():{}; window.bdRelease&&bdRelease();
-    window.bdLog&&bdLog('cache mémoire : tout libéré après inactivité ('+(s.sources||0)+' source(s), moteur ~'+Math.round((s.engBytes||0)/1048576*10)/10+' Mo, fichiers compressés du téléphone gardés)') }catch{} },75000); }
+/* v399 : tout le cache mémoire est libéré 3 s après la fin du calcul, moteurs
+   du jour et index de recherche compris (plus de second délai de 75 s, demande
+   de Chris le 2026-12-23). Tout nouveau calcul, recherche, pagination ou
+   ouverture de parcours/carte annule ; si un calcul/pagination est encore en
+   cours à l'échéance, on repousse de 3 s au lieu de libérer sous ses pieds.
+   Le cache persistant compressé du téléphone n'est jamais touché : aucun appel
+   R2 en plus, seulement une redécompression locale au calcul suivant
+   (pagination et recalcul de liste à 60 s relisent les sections compressées). */
+let bdRelT=null;
+function bdCancelRelease(){ if(bdRelT)clearTimeout(bdRelT); bdRelT=null }
+function bdScheduleRelease(){ bdCancelRelease();
+  bdRelT=setTimeout(()=>{ bdRelT=null;
+    try{ if(loading||moreBusy||pastBusy){ bdScheduleRelease(); return } }catch{}
+    try{ const s=window.bdMemStats?bdMemStats():{}; if(window.bdRelease) bdRelease(); else { gtfsIdx=[]; gtfsLoaded.clear(); gtfsDone=false; gtfsLoading=null; geoMem.shard.clear() } /* recherche seule, moteur jamais chargé */
+      window.bdLog&&bdLog('cache mémoire : tout libéré 3 s après calcul ('+(s.sources||0)+' source(s), moteur ~'+Math.round((s.engBytes||0)/1048576*10)/10+' Mo, fichiers '+(Math.round((s.fileBytes||0)/1048576*10)/10)+' Mo, fichiers compressés du téléphone gardés)') }catch{} },3000); }
 // préchargement du moteur à l'ouverture : attendu 4 s (le temps que l'ancienne page soit libérée), et sauté si la visite précédente a planté
 setTimeout(()=>{ try{ if(window.bdPrevCrashed){ window.bdLog&&bdLog('préchargement du moteur sauté (plantage à la visite précédente)'); return }
   const pts = (typeof tileRoutePoints === 'function' ? tileRoutePoints() : null) || [];
@@ -1755,7 +1755,7 @@ async function loadPastJourneys(){
       if(anchor) document.querySelector('main')?.scrollBy(0,anchor.getBoundingClientRect().top-top0);    
       document.querySelectorAll('#journeys > .jr').forEach((c,i)=>{ if(i<add.length&&!c.dataset.shown){c.dataset.shown=1;c.classList.add('pop')} });
     } else toast('Pas de parcours plus tôt');
-  }catch{} finally{ pastBusy=false; sen.classList.remove('busy','pulling') }
+  }catch{} finally{ pastBusy=false; sen.classList.remove('busy','pulling'); try{ bdScheduleRelease() }catch{} /* v399 */ }
 }
  
 function followTimeBar(){
@@ -1820,7 +1820,7 @@ async function loadMoreJourneys(){
     await new Promise(r=>setTimeout(r,Math.max(0,150-(Date.now()-t0b))));
     if(add.length){ lastJourneys=lastJourneys.concat(add); shown+=5; appending=true; renderJourneyList(); appending=false; animNew() }
     else if(sen) sen.remove();
-  }catch{} finally{ moreBusy=false; $('#more')?.classList.remove('busy') }
+  }catch{} finally{ moreBusy=false; $('#more')?.classList.remove('busy'); try{ bdScheduleRelease() }catch{} /* v399 */ }
 }
 const MODE_COLOR={BUS:['#e30613','#fff'],COACH:['#e30613','#fff'],TRAM:['#00a650','#fff'],SUBWAY:['#0072bc','#fff'],METRO:['#0072bc','#fff'],
   SUBURBAN:['#0072bc','#fff'],REGIONAL_RAIL:['#2d327d','#fff'],REGIONAL_FAST_RAIL:['#2d327d','#fff'],RAIL:['#eb0000','#fff'],
@@ -3008,7 +3008,7 @@ function renderWalkCardInstant(it,preciseKm){
   $('#walkInfo').innerHTML=distance+`<div class="walk-dep">${timing}</div>`;
 }
 
-async function openMap(it,walkLeg){ try{ const g=bdStart?.files?.['pub/settings.json']||Object.values(bdStart?.files||{}).find(v=>v&&v.showMapBtn!=null); if(g&&g.showMapBtn===false) return; if((!g||g.showMapBtn==null)&&localStorage.getItem('bd_show_map_btn')==='0') return }catch{} /* v334 : case Sources décochée = bouton Carte masqué et marches à pied n'ouvrent plus la carte (Chris) */ try{ bdCancelRelease() }catch{} window.bdCrumb&&bdCrumb('ouverture de la carte');
+async function openMap(it,walkLeg){ try{ bdCancelRelease() }catch{} /* v399 */ try{ const g=bdStart?.files?.['pub/settings.json']||Object.values(bdStart?.files||{}).find(v=>v&&v.showMapBtn!=null); if(g&&g.showMapBtn===false) return; if((!g||g.showMapBtn==null)&&localStorage.getItem('bd_show_map_btn')==='0') return }catch{} /* v334 : case Sources décochée = bouton Carte masqué et marches à pied n'ouvrent plus la carte (Chris) */ try{ bdCancelRelease() }catch{} window.bdCrumb&&bdCrumb('ouverture de la carte');
  stopNav();mapStepSel=null;
   delayTarget=0; delayShown=null; vehShown=null; vehLegKey=''; if(nextStopMk){nextStopMk.remove();nextStopMk=null} apprMks.forEach(m=>m.remove()); apprMks.clear(); followVeh=false; $('#btnFollow')?.classList.remove('on');
   mapWalk=Number.isInteger(walkLeg)?walkLeg:null;
@@ -3537,7 +3537,7 @@ function mapFit(user){
     if(go){ mv.style.transform=`translateX(${innerWidth}px)`; mv.style.opacity='0'; setTimeout(()=>{ closeMap(); mv.style.transition='none'; mv.style.transform=''; mv.style.opacity='' },230) }
     else { mv.style.transform=''; mv.style.opacity='' } },{capture:true});
 })();
-function closeMap(){ clearOsmPlatformMarkers(); $('#mapView').classList.remove('open'); mapTimers.forEach(clearInterval); mapTimers=[]; stopNav(); if(meWatch!=null){GEO.clearWatch(meWatch);meWatch=null} }
+function closeMap(){ clearOsmPlatformMarkers(); $('#mapView').classList.remove('open'); mapTimers.forEach(clearInterval); mapTimers=[]; stopNav(); if(meWatch!=null){GEO.clearWatch(meWatch);meWatch=null} try{ bdScheduleRelease() }catch{} /* v399 */ }
 
  
  
