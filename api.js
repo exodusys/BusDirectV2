@@ -1795,8 +1795,18 @@ export async function usedIndex(env) {
 }
 // Préchargement léger à l'ouverture de l'app : index des sources, zones d'arrêts et départs autour de la dernière position,
 // et temps réel en arrière-plan → la première recherche n'attend presque plus le réseau
-// libère toute la mémoire du moteur (appelé quand la page se ferme ou se recharge : Safari libère ainsi l'ancienne page avant de charger la nouvelle)
-export function releaseMem() { try { XMEM.clear(); BASEMEM.clear(); PACKMEM.clear(); rtMem.clear(); ENG.clear(); ENGDAYS.clear(); mem.rt.clear(); } catch {} }
+// v398 : fichiers gardés compressés sur le téléphone (Cache Storage, durée Sources),
+// décompressés en RAM seulement pour le calcul, puis cache mémoire vidé après calcul.
+// Deux temps pour ne pas ralentir la liste : releaseParts() juste après le calcul
+// (morceaux décompressés, tracés, dalles : le moteur du jour reste, la liste et son
+// recalcul à 60 s gardent leur vitesse), releaseMem() après inactivité ou fermeture
+// (moteurs compris). Le cache persistant compressé n'est jamais touché : le calcul
+// suivant redécompresse localement, sans aucun appel R2 en plus.
+export function memStats() { let eng = 0, days = 0;
+  for (const L of ENGDAYS.values()) for (const D of L) { days++; for (const k of ['rSO', 'rStops', 'rTO', 'tTi', 'tSh', 'rHO', 'tm', 'trO', 'trTo', 'trSec', 'srO', 'srR', 'srP']) eng += D[k]?.byteLength || 0; eng += (D.X?.tc?.n?.byteLength || 0) + (D.X?.tc?.r?.byteLength || 0) + (D.X?.tc?.h?.byteLength || 0) + (D.X?.tc?.sh?.byteLength || 0); }
+  return { pack: PACKMEM.size, base: BASEMEM.size, x: XMEM.size, rt: rtMem.size, sources: ENG.size, days, engBytes: eng, depBytes: depTotal, tiles: mem.tiles.size, pf: pfCache.size }; }
+export function releaseParts() { try { PACKMEM.clear(); mem.geoSh.clear(); mem.shapes.clear(); mem.tiles.clear(); tileW.clear(); tileTotal = 0; mem.buckets.clear(); mem.months.clear(); mem.nb.clear(); pfCache.clear(); depMem.clear(); depTotal = 0; } catch {} }
+export function releaseMem() { try { releaseParts(); XMEM.clear(); BASEMEM.clear(); rtMem.clear(); ENG.clear(); ENGDAYS.clear(); mem.rt.clear(); ZSET.clear(); } catch {} }
 export async function warmLight(env, lat, lon, pts) { // préchargement à l'ouverture : uniquement le moteur des parcours des dalles
   const P = Array.isArray(pts) ? pts.filter(p => p && isFinite(p.lat) && isFinite(p.lon)) : [];
   if (!P.length) return; // aucune dalle : aucun moteur, aucun temps réel téléchargés

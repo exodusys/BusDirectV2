@@ -130,6 +130,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
   RC=/\/pub\/country\/[A-Z]{2}\.json(\?|$)/, RR=/\/pub\/(region\/[A-Z]{2}_-?[0-9]+_-?[0-9]+|country\/[A-Z]{2})\.bin(\?|$)/ /* v331 : fichier pays unique, même cache que le fichier régional */; /* v316 : groupé pays (v314) et fichier régional (v315) gardés selon la durée Sources, sinon retéléchargés à chaque ouverture. Leur 404 n'est jamais gardé (voir get) : le fichier publié par l'indexation en cours doit rester visible dès sa parution. */
  const norm=u=>u.replace(/([?&])t=\d+&?/,'$1').replace(/([?&])cors=1&?/,'$1').replace(/[?&]$/,'');
  window.bdForgetR2=async u=>{ const k=norm(u); INF.delete(k); try{ const c=await caches.open(CN); await c.delete(k) }catch{} }; /* v367 : oublier copie téléphone + mémoire de visite */
+ window.bdReleaseVisit=()=>INF.clear(); /* v398 : réponses gardées en RAM pendant la visite oubliées après calcul ; la copie compressée du téléphone reste, relue localement sans appel R2 */
  // La durée du Cache Storage téléphone est exactement celle du réglage Sources « Durée téléchargée par téléphone » (meta.rtb, en jours).
  const phoneCacheTtl=()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:DEFAULT_TTL }catch{ return DEFAULT_TTL } }; window.bdPhoneTtl=phoneCacheTtl;
  async function get(u,o,k,isB,force){ let c=null; try{ c=self.caches&&await caches.open(CN) }catch{}
@@ -207,7 +208,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00397'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00398'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -898,11 +899,13 @@ async function geocodeGeo(text){
   const seen=new Set(); return out.filter(x=>{ const k=snrm(x.name)+'|'+x.lat.toFixed(3)+'|'+x.lon.toFixed(3); if(seen.has(k)) return false; seen.add(k); return true }).slice(0,12);
 }
 async function geocode(text,onPartial){
+  try{ bdCancelRelease() }catch{} /* v398 */
   // Arrêts affichés dès les premières sources chargées ; adresses/lieux ajoutés ensuite,
   // sans jamais faire attendre les arrêts (v390).
   const geoP=geocodeGeo(text).catch(e=>{ gtfsLog('recherche adresses : échec '+(e.message||e)); return [] });
   const stops=await geocodeGTFS(text,onPartial).catch(e=>{ gtfsLog('recherche arrêts : échec '+(e.message||e)); return searchStops(text) });
   const geo=await Promise.race([geoP,new Promise(r=>setTimeout(()=>r([]),8000))]);
+  try{ bdScheduleRelease() }catch{} /* v398 : index de recherche libéré après inactivité seulement */
   return [...stops,...geo];
 }
 let planVersion=(()=>{try{return localStorage.getItem('bd_planv')}catch{return null}})();
@@ -911,6 +914,7 @@ const placeOf=p=>p.type==='STOP'&&p.id?p.id:`${p.lat},${p.lon}`;
 const fromPlaceOf=p=>Number.isFinite(+p.lat)&&Number.isFinite(+p.lon)?`${p.lat},${p.lon}`:placeOf(p);
 const __planPartial=new Map(); let __planPartialSeq=0; /* v394 : affichage progressif, premier trajet dès trouvé */
 async function plan(dest, time, cursor, from, quick, par, onPartial){
+  try{ bdCancelRelease() }catch{} /* v398 : un calcul en cours garde son moteur en RAM */
   if(!from&&!pos) throw new Error('nopos');
   const P=(!from&&listPos)?listPos:pos;    
   const to = dest.type==='STOP' && dest.id ? dest.id+(Number.isFinite(+dest.lat)&&Number.isFinite(+dest.lon)&&dest.lat!==''&&dest.lat!=null?`@${dest.lat},${dest.lon}`:'') : `${dest.lat},${dest.lon}`; /* position jointe : l'arrêt reste juste même si l'index a été refait (numéros changés) */
@@ -1081,7 +1085,14 @@ function localApi(){
       }) };
     const env={ range, BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } }, has:async k=>{ if(MEM.has(k)) return true; try{ const c=await r2Cache(); return !!(c&&await c.match(k)) }catch{ return false } }, // fichier déjà dans le téléphone ?
       CFG:{ get:async k=>{ if(k!=='feeds') return null; /* liste des sources : fichier de démarrage groupé, sinon compartiment public direct */ const p=await r2fetchNet('pub/feeds.json').catch(()=>null); return p&&p.ok?p.text():'[]' }, put:async()=>{} } };
-    const run=(path,q,cb)=>m.handleApi(cb?{...env,onProgress:cb}:env,path,q); /* v394 : progressif par calcul */ run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r,lat,lon,pts)=>m.warmEngine?m.warmEngine(env,r,lat??pos?.lat,lon??pos?.lon,pts):null; run.engineInfo=()=>m.engineInfo?m.engineInfo(env):[]; run.kindsOf=()=>m.kindsOf?m.kindsOf(env):new Map(); run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b,pts)=>m.warmLight?m.warmLight(env,a,b,pts):null; window.bdRelease=m.releaseMem||null; return run;
+    const run=(path,q,cb)=>m.handleApi(cb?{...env,onProgress:cb}:env,path,q); /* v394 : progressif par calcul */ run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r,lat,lon,pts)=>m.warmEngine?m.warmEngine(env,r,lat??pos?.lat,lon??pos?.lon,pts):null; run.engineInfo=()=>m.engineInfo?m.engineInfo(env):[]; run.kindsOf=()=>m.kindsOf?m.kindsOf(env):new Map(); run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b,pts)=>m.warmLight?m.warmLight(env,a,b,pts):null;
+    /* v398 : décompressé en RAM pour le calcul, cache mémoire vidé après calcul.
+       Stockage téléphone inchangé et compressé (gzip/Brotli, durée Sources, 8 sections
+       moteur) : on ne vide que la RAM, jamais Cache Storage. */
+    window.bdMemStats=()=>({files:MEM.size,fileBytes:memTot,...(m.memStats?m.memStats():{})});
+    window.bdReleaseParts=()=>{ const n=memTot; MEM.clear(); MEMSZ.clear(); memTot=0; bdPubMemo.clear(); window.bdReleaseVisit&&bdReleaseVisit(); geoBinMem.clear(); m.releaseParts&&m.releaseParts(); return n };
+    window.bdRelease=()=>{ window.bdReleaseParts(); geoMem.eng={}; geoMem.shard.clear(); try{ walkEngMem.clear(); osmWalkCache.clear(); legWalkGeo.clear() }catch{} gtfsIdx=[]; gtfsLoaded.clear(); gtfsDone=false; gtfsLoading=null; m.releaseMem&&m.releaseMem() };
+    return run;
   }).catch(e=>{ localApiP=null; throw e });
 }
 // Préchauffage : liste des sources, index et temps réel chargés dès l'ouverture, puis toutes les 30 s seulement quand une liste ou la carte est ouverte (le flux suisse pèse plusieurs Mo)
@@ -1113,6 +1124,21 @@ autoCleanIdx(); // suppression des anciens fichiers dès l'ouverture
 // rechargement de la page : on libère d'abord la mémoire du moteur, pour que Safari n'ait pas l'ancienne et la nouvelle page en même temps
 addEventListener('pagehide',()=>{ try{ window.bdLog&&bdLog('page fermée : mémoire libérée'); window.bdRelease&&window.bdRelease(); lastJourneys=[]; }catch{} });
 addEventListener('beforeunload',()=>{ try{ window.bdRelease&&window.bdRelease() }catch{} });
+/* v398 : après un calcul, vider le cache mémoire en deux temps, comme le moteur
+   adresses gardé 60 s puis oublié. Morceaux décompressés libérés après 3 s
+   d'inactivité (le moteur du jour reste : liste, +45 min, pagination et recalcul
+   à 60 s gardent leur vitesse) ; tout le reste, moteurs compris, après 75 s sans
+   calcul ni recherche (le recalcul de liste à 60 s repousse donc l'échéance tant
+   que la liste est ouverte). Tout nouveau calcul/recherche annule. Le cache
+   persistant compressé du téléphone n'est jamais touché : aucun appel R2 en plus,
+   seulement une redécompression locale au calcul suivant. */
+let bdRelT1=null,bdRelT2=null;
+function bdCancelRelease(){ if(bdRelT1)clearTimeout(bdRelT1); if(bdRelT2)clearTimeout(bdRelT2); bdRelT1=bdRelT2=null }
+function bdScheduleRelease(){ bdCancelRelease(); if(!window.bdReleaseParts) return;
+  bdRelT1=setTimeout(()=>{ bdRelT1=null; try{ const s=window.bdMemStats?bdMemStats():{}, n=bdReleaseParts();
+    window.bdLog&&bdLog('cache mémoire : morceaux décompressés libérés après calcul (fichiers '+Math.round(n/1048576*10)/10+' Mo, '+(s.pack||0)+' morceaux moteur, moteur du jour gardé)') }catch{} },3000);
+  bdRelT2=setTimeout(()=>{ bdRelT2=null; try{ const s=window.bdMemStats?bdMemStats():{}; window.bdRelease&&bdRelease();
+    window.bdLog&&bdLog('cache mémoire : tout libéré après inactivité ('+(s.sources||0)+' source(s), moteur ~'+Math.round((s.engBytes||0)/1048576*10)/10+' Mo, fichiers compressés du téléphone gardés)') }catch{} },75000); }
 // préchargement du moteur à l'ouverture : attendu 4 s (le temps que l'ancienne page soit libérée), et sauté si la visite précédente a planté
 setTimeout(()=>{ try{ if(window.bdPrevCrashed){ window.bdLog&&bdLog('préchargement du moteur sauté (plantage à la visite précédente)'); return }
   const pts = (typeof tileRoutePoints === 'function' ? tileRoutePoints() : null) || [];
@@ -1498,7 +1524,7 @@ async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdC
   }catch(e){
     if(/connexion impossible/.test(window.planErr||'')) window.planErr+=' — vérifie la connexion et que les fichiers sont bien dans le compartiment R2 public';
     if(gen===jGen&&(first||!lastJourneys.length)) box.innerHTML='<div class="card glass empty">Les horaires BusDirect n’ont pas pu être lus dans le téléphone. Vérifie que des sources sont installées et indexées, puis appuie sur Maintenant pour réessayer.'+(window.planErr?'<div style="font-size:12px;opacity:.7;margin-top:8px">Détail : '+esc(window.planErr)+' · version '+BD_BUILD+'</div>':'')+'</div>'; }
-  finally{ if(gen===jGen){ loading=false; $('#jrHead').classList.remove('busy'); if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>' } }
+  finally{ if(gen===jGen){ loading=false; $('#jrHead').classList.remove('busy'); if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>'; try{ bdScheduleRelease() }catch{} /* v398 : cache mémoire vidé après calcul, liste déjà affichée */ } }
 }
 let shown=5;
 const jStart=it=>+new Date((firstTransit(it)||it.legs?.[0]||it).startTime);
@@ -2193,7 +2219,7 @@ function bindJourneys(box,list,tracked){
  
 let jpIt=null, jpKey=null, jpTracked=false, jpTimer=null;
 let jpFromSuivis=false;
-function openJourneyPage(it,tracked){ window.bdCrumb&&bdCrumb('ouverture d’un parcours');
+function openJourneyPage(it,tracked){ try{ bdCancelRelease() }catch{} window.bdCrumb&&bdCrumb('ouverture d’un parcours');
   jpFromSuivis=!!$('#v-suivis')?.classList.contains('active');    
   if(!it) return; if(jkey(it)!==jpKey) jpOpenLegs=new Set(); jpIt=it; jpKey=jkey(it); jpTracked=!!tracked;
   let pg=$('#jrPage');
@@ -2982,7 +3008,7 @@ function renderWalkCardInstant(it,preciseKm){
   $('#walkInfo').innerHTML=distance+`<div class="walk-dep">${timing}</div>`;
 }
 
-async function openMap(it,walkLeg){ try{ const g=bdStart?.files?.['pub/settings.json']||Object.values(bdStart?.files||{}).find(v=>v&&v.showMapBtn!=null); if(g&&g.showMapBtn===false) return; if((!g||g.showMapBtn==null)&&localStorage.getItem('bd_show_map_btn')==='0') return }catch{} /* v334 : case Sources décochée = bouton Carte masqué et marches à pied n'ouvrent plus la carte (Chris) */ window.bdCrumb&&bdCrumb('ouverture de la carte');
+async function openMap(it,walkLeg){ try{ const g=bdStart?.files?.['pub/settings.json']||Object.values(bdStart?.files||{}).find(v=>v&&v.showMapBtn!=null); if(g&&g.showMapBtn===false) return; if((!g||g.showMapBtn==null)&&localStorage.getItem('bd_show_map_btn')==='0') return }catch{} /* v334 : case Sources décochée = bouton Carte masqué et marches à pied n'ouvrent plus la carte (Chris) */ try{ bdCancelRelease() }catch{} window.bdCrumb&&bdCrumb('ouverture de la carte');
  stopNav();mapStepSel=null;
   delayTarget=0; delayShown=null; vehShown=null; vehLegKey=''; if(nextStopMk){nextStopMk.remove();nextStopMk=null} apprMks.forEach(m=>m.remove()); apprMks.clear(); followVeh=false; $('#btnFollow')?.classList.remove('on');
   mapWalk=Number.isInteger(walkLeg)?walkLeg:null;
