@@ -44,7 +44,15 @@ async function info(env, id) {
   if (c) { if (Date.now() - c.at > 30e3) load().catch(() => {}); return c.I; }
   return load();
 }
-async function infos(env) { return (await Promise.all((await config(env)).filter((f) => f.kind === 'static').map((f) => info(env, f.id)))).filter(Boolean); }
+/* v391 : sources hors liste du téléphone mais explicitement demandées par un arrêt
+   choisi dans la recherche toutes sources (ex. Munich dans fr-83582 alors que seuls
+   les parcours suisses sont sauvegardés). Leur meta est lu directement et elles
+   rejoignent infos() pour le calcul, moteur destination compris. Sans ça :
+   dests:0, « arrivée:aucune source », aucun départ (capture Chris 2026-12-23). */
+const EXTRA_FEEDS = new Set();
+async function ensureFeed(env, id) { if (!id) return null; const I = await info(env, id).catch(() => null); if (I) EXTRA_FEEDS.add(id); return I; }
+async function infos(env) { const ids = [...new Set([...(await config(env)).filter((f) => f.kind === 'static').map((f) => f.id), ...EXTRA_FEEDS])];
+  return (await Promise.all(ids.map((id) => info(env, id)))).filter(Boolean); }
 // Emplacement d'un fichier d'index : par empreinte de contenu (format 5) ou par dossier de version (formats 3-4)
 const fkey = (I, kind, name) => (I.h ? (I.h[kind]?.[name] ? `idx/${I.id}/o/${I.h[kind][name]}.json` : null) : `idx/${I.id}/${I.v}/${kind}/${name}.json`);
 // Fichiers gardés en mémoire dans le téléphone ; une seule requête par fichier même si plusieurs calculs le demandent
@@ -586,7 +594,7 @@ async function parsePlace(env, s) {
   s = s0;
   const [id, g, k] = String(s || '').split('|');
   if (k == null) return P;
-  const I = await info(env, id); if (!I) return P;
+  const I = await ensureFeed(env, id); if (!I) return P; /* v391 : la source de l'arrêt choisi porte le calcul */
   if (supersededToday(await infos(env), I)) return P; /* arrêt enregistré avec l'ancien horaire : on le retrouve par sa position dans l'horaire en vigueur (un seul moteur en mémoire) */
   const okS = (x) => x && x[0] && isFinite(+x[2]) && +x[2] !== 0; // moteur découpé : arrêt hors des régions chargées = ligne vide (position 0,0)
   let E = ENG.get(I.id), st = (E && E.X && E.X.s[+g]) || (await tile(env, I, k))?.s[g];
@@ -720,6 +728,8 @@ async function planChain(env, q, first, t00) {
   const why = first.debug.chainWhy = [], at = (v) => { const m = /@?(-?\d+\.\d+),\s*(-?\d+\.\d+)\s*$/.exec(String(v || '')); return m ? { lat: +m[1], lon: +m[2] } : null; };
   const A = first.from && isFinite(first.from.lat) ? first.from : at(q.get('fromPlace')), B = first.to && isFinite(first.to.lat) ? first.to : at(q.get('toPlace'));
   if (!A || !B) { why.push('position inconnue ' + (A ? '' : 'départ ') + (B ? '' : 'arrivée')); return null; }
+  const idOf0 = (v) => { const m = /^([^|@,]+)\|/.exec(String(v || '')); return m ? m[1] : null; };
+  await Promise.all([ensureFeed(env, idOf0(q.get('fromPlace'))), ensureFeed(env, idOf0(q.get('toPlace')))]); /* v391 : moteurs départ et arrivée, même hors pays des parcours sauvegardés */
   const all = await infos(env), y = (x) => localYmd(x.tz, t00), live = all.filter((x) => !all.some((o) => o !== x && feedFam(o) === feedFam(x) && o.rt && x.rt && Math.min(...Object.keys(o.rt).map(Number)) <= y(x) && Math.min(...Object.keys(o.rt).map(Number)) > Math.min(...Object.keys(x.rt).map(Number))));
   const idOf = (v) => { const m = /^([^|@,]+)\|/.exec(String(v || '')); return m ? m[1] : null; }, oId = idOf(q.get('fromPlace')), dId = idOf(q.get('toPlace'));
   // source de l'arrêt choisi d'abord (ex. arrêt Eurostar), puis les sources dont la zone contient le point

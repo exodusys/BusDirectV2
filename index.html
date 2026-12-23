@@ -207,7 +207,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00390'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00391'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -385,8 +385,14 @@ async function r2fetchNet(k){
     const b=await bdStartLoad().catch(()=>null); /* pas de délai de repli : attendre le groupé évite les lectures en double */
     const v=b&&b.files?b.files[k]:undefined;
     if(v!==undefined) return new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}});
-    if(b&&b.files&&!(k in b.files)&&/^(idx\/[^/]+\/meta\.json|geo\/[^/]+\/manifest\.json)$/.test(k))
-      return new Response(null,{status:404}); /* absent du fichier groupé = absent de R2, pas de demande en plus */
+    /* v391 : absent du fichier groupé pays (parcours sauvegardés) ne veut pas dire absent
+       de R2. Cas Munich 2026-12-23 : arrêt choisi dans la recherche toutes sources
+       (fr-83582, SNCF), mais le téléphone n'avait chargé que le fichier pays CH :
+       meta déclaré absent sans demande, destination sans source, aucun départ.
+       Le meta d'une source explicitement demandée (arrêt choisi) est lu directement
+       sur R2, une seule demande ; le manifeste geo absent reste sans demande. */
+    if(b&&b.files&&!(k in b.files)&&/^geo\/[^/]+\/manifest\.json$/.test(k))
+      return new Response(null,{status:404});
   }
   return r2fetchDirect(k);
 }
