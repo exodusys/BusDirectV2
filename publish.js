@@ -108,7 +108,7 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sigOf = (heads) => 'v386|' /* v386 : republication après retour moteur v373 */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
+  const sigOf = (heads) => 'v389|' /* v389 : fichier groupé recherche arrêts toutes sources */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
   let heads = await poolP(headKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 : pool empreintes 16 */
   let sig = sigOf(heads);
   if ((await env.CFG.get('pub_sig')) === sig) {
@@ -125,6 +125,7 @@ export async function publishPub(env) {
       if (expected) { const have = new Set(regsByCc[cc] || []); for (const rk of expected) if (!have.has(rk)) missing++; }
       if ((expected?.length || (regsByCc[cc] || []).length) && !(await env.BUCKET.head(`pub/country/${cc}.bin`).catch(() => null))) missing++;
     });
+    if (!(await env.BUCKET.head('pub/stops.json').catch(() => null))) missing++;
     if (!missing) { await pp(100, 'Publication : rien de modifié'); console.log('publication : rien de modifié, aucun meta ni manifeste relu, aucun fichier réécrit'); return false; }
     console.warn(`publication : ${missing} fichier(s) pays/région manquant(s) malgré signature à jour, republication`);
   }
@@ -160,6 +161,27 @@ export async function publishPub(env) {
       await env.BUCKET.put(k, gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } });
     } catch (e) { console.warn('search gzip ' + f.id + ' : ' + e.message); }
   });
+  /* v389 : recherche d'arrêts de TOUTES les sources installées en un seul
+     fichier groupé, téléchargé par le téléphone à la première recherche
+     seulement (1 appel au lieu d'un par source). Jamais d'écrasement par un
+     groupé incomplet : si un fichier source est illisible, l'ancien groupé
+     est gardé et la signature n'est pas enregistrée. */
+  let stopsIncomplete = false;
+  try {
+    const srcs = cfg.filter((f) => f.kind === 'static' && st[f.id]?.search);
+    const parts = new Array(srcs.length);
+    await poolP(srcs.map((f, i) => [f, i]), 8, async ([f, i]) => {
+      const o = await env.BUCKET.get(`idx/${f.id}/search.json`).catch(() => null);
+      parts[i] = o ? await gunzipJson(o).catch(() => null) : null;
+    });
+    if (parts.some((x) => !x || !Array.isArray(x.s))) { stopsIncomplete = true; console.warn('publication : recherche arrêts groupée incomplète, ancien fichier gardé'); }
+    else {
+      const body = JSON.stringify({ v: 389, at: Date.now(), files: parts });
+      const gz = await new Response(new Blob([body]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+      await env.BUCKET.put('pub/stops.json', gz, { httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip', cacheControl: 'public, max-age=30' } });
+      console.log(`publication : recherche arrêts groupée ${parts.length} source(s), ${parts.reduce((a, x) => a + x.s.length, 0)} arrêts, ${gz.byteLength} octets gzip`);
+    }
+  } catch (e) { stopsIncomplete = true; console.warn('publication : recherche arrêts groupée : ' + e.message); }
   // Ancien fichier groupé : ses entrées géographiques sont reprises si leur relecture échoue
   // (décompression Brotli impossible dans certains navigateurs), pour ne jamais publier un groupé incomplet.
   let prevFiles = {};
@@ -314,7 +336,7 @@ export async function publishPub(env) {
     }
   }
   lap('fichiers région/pays terminés'); if (binSigsDirty) { sig = sigOf(heads); await env.CFG.put('pub_bin_sigs', JSON.stringify(binSigs)).catch(() => {}); } /* v384 : signature recalculée une fois, après tous les pays */
-  if (incomplete || !combineOk) console.warn('publication incomplète : signature non enregistrée, réessai à la prochaine publication');
+  if (incomplete || stopsIncomplete || !combineOk) console.warn('publication incomplète : signature non enregistrée, réessai à la prochaine publication');
   else await env.CFG.put('pub_sig', sig);
   return true;
 }

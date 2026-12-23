@@ -207,7 +207,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00388'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00389'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -704,10 +704,15 @@ function loadStopIdx(){
   if(gtfsIdx) return Promise.resolve(gtfsIdx);
   return gtfsIdxP||=(async()=>{
     // fichiers de recherche des arrêts : lus dans le compartiment public (plus d'appel au Worker)
-    let list=await r2json('pub/search.json').catch(()=>null)||[]; // direct sur R2, à la première recherche seulement
-    const pts=(typeof tileRoutePoints==='function'?tileRoutePoints():[])||[];
-    if(pts.length&&list.some(x=>x.bbox)) list=list.filter(x=>!x.bbox||pts.some(p=>p.lat>=x.bbox[0]-0.05&&p.lat<=x.bbox[2]+0.05&&p.lon>=x.bbox[1]-0.05&&p.lon<=x.bbox[3]+0.05)); /* uniquement les sources des parcours enregistrés */
-    const files=await Promise.all(list.map(x=>r2json('idx/'+x.id+'/search.json').catch(()=>null)));
+    /* v389 : toutes les sources installées, pas seulement celles des parcours
+       enregistrés (le filtre bbox ne gardait que CH et FR depuis Genève).
+       Un seul fichier groupé publié, à la première recherche seulement ;
+       repli sur les fichiers par source tant que la publication v389 n'a pas tourné. */
+    let files=null;
+    const grouped=await r2json('pub/stops.json').catch(()=>null);
+    if(grouped&&Array.isArray(grouped.files)&&grouped.files.length) files=grouped.files;
+    else { const list=await r2json('pub/search.json').catch(()=>null)||[];
+      files=await Promise.all(list.map(x=>r2json('idx/'+x.id+'/search.json').catch(()=>null))); }
     const out=[];
     for(const F of files) if(F) for(const [name,lat,lon,g,k] of F.s) out.push({name,lat,lon,id:F.f+'|'+g+'|'+k,key:snrm(name),c:F.c});
     gtfsIdx=out; return out;
