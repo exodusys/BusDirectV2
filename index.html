@@ -114,6 +114,12 @@ var h=document.head,m1=document.createElement('meta');m1.name='theme-color';m1.c
   filter:none!important;
   will-change:auto!important;
 }
+/* v404 : stabilité du rendu — aucune animation d'entrée de page sur la
+   liste, bandeaux fixes opaques (les cartes ne transparaissent plus
+   dessous pendant le défilement). */
+#v-list.pg-in>*,#v-list.pg-out>*,#v-list.pg-back>*{animation:none!important;transform:none!important;opacity:1!important}
+html body #listTop,html body #timeBar{background:rgb(var(--glass-rgb))!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+#journeys>.now-sep,#journeys>.walk-sep,#journeys>.day-sep{animation:none!important;transform:none!important;opacity:1!important}
 #v-parametres>.row:first-child h2{margin-bottom:0}#v-parametres>.row:first-child+h3{margin-top:10px}
 
 /* Zone de la barre d'état iOS : cache fixe (sans flou animé) pour que les cartes ne clignotent plus derrière en défilant */
@@ -208,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00403'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00404'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -1401,9 +1407,8 @@ function goNow(){   // bouton Maintenant : « Maintenant » juste sous la date, 
   if(planTime){ setPlanTime(''); return }
   pastFloor=null; pastReserve=[];pastCur=null;nextCur=null;listCur=null; shown=5;
   insistSet(0); insistTopSet(0); $('#moreTop')?.classList.remove('busy','pulling','insisting');
-  renderJourneyList(); syncTimeBar(); setListTitle(); alignToNow();
-  loadJourneys(true).then(()=>{ alignNow=true; alignToNow() });
-  setTimeout(followTimeBar,500);
+  renderJourneyList(); syncTimeBar(); setListTitle();
+  loadJourneys(true); /* v404 : alignement unique dans le rendu atomique, plus de second alignement différé */
 }
 function setPlanTime(v){
   pastFloor=null;
@@ -1513,14 +1518,22 @@ async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdC
     const ck='bd_jc_'+pairKey+(planTime?'@'+(+planTime):'');
     /* pas de liste gardée en mémoire : chaque ouverture d'un parcours repart d'une recherche neuve (5 parcours) */
     const reqDest=selDest, reqFrom=selFrom;
+    /* v404 : aucun rendu intermédiaire instable. Liste déjà affichée
+       (temps réel, recalcul 60 s) : les partiels sont fusionnés en mémoire
+       sans retrait, seul le résultat final est rendu, en une fois.
+       Première ouverture : affichage dès 5 atteignables, ou après 2,5 s
+       pour la longue distance (premier trajet progressif v394 conservé). */
+    const tLoad=Date.now(); let partialShown=false;
     const data=await nextDepartures(selDest,selFrom,more=>{ if(gen!==jGen||selDest!==reqDest||selFrom!==reqFrom) return;
-      lastJourneys=nearestBoard((more._replace&&first)?more:mergeRefresh(lastJourneys,more)); renderJourneyList(); /* v402 : partiel fusionné dès qu'une liste existe (temps réel : avant, il remplaçait la liste complétée, 7 parcours → 2, vidéo Genève Aubert 23.12 16 h 47) ; remplacement seulement au premier calcul */ try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
+      lastJourneys=(more._replace&&first&&!partialShown)?more:mergeRefresh(lastJourneys,more);
+      if(first&&(visCount(lastJourneys)>=5||Date.now()-tLoad>2500)){ partialShown=true; renderJourneyList() }
+      try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
     try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:data}))}catch{}
     if(gen!==jGen) return;    
     if(selDest!==reqDest||selFrom!==reqFrom){ if(first&&!lastJourneys.length) box.innerHTML=''; return }    
     lastPlanPos=usedPos;
     if(first||!listCur) listCur=data._cur||null;    
-    lastJourneys=nearestBoard(mergeRefresh(lastJourneys,data)); loadedFor=pairKey; // liste gardée + nouvelle : même ligne et direction → seulement l'arrêt le plus proche
+    lastJourneys=mergeRefresh(lastJourneys,data); loadedFor=pairKey; /* v404 : fusion sans retrait, aucun parcours affiché ne disparaît */
     if(!data.length){ const nd=window.__noData;
       box.innerHTML=nd?`<div class="card glass empty">Aucun horaire installé pour le ${String(nd.date).slice(6)}.${String(nd.date).slice(4,6)}.${String(nd.date).slice(0,4)}.<div style="font-size:12.5px;opacity:.75;margin-top:8px">Les horaires installés couvrent ${nd.months.length?'de '+nd.months[0].slice(4)+'.'+nd.months[0].slice(0,4)+' à '+nd.months.at(-1).slice(4)+'.'+nd.months.at(-1).slice(0,4):'—'}. ${(()=>{const d=String(nd.date),ym=d.slice(0,6),y=+d.slice(0,4),f=nd.months[0]||'',before=f&&ym<=f;const yy=before?y:((+d.slice(4,6)===12&&+d.slice(6)>=13)?y+1:y);return before?`Cette date est avant le début de l’horaire installé (changement d’horaire mi-décembre). Installe aussi l’horaire de la période précédente dans la page des sources (ex. « Horaire suisse ${yy} »).`:`Installe l’horaire de la période suivante dans la page des sources (ex. « Horaire suisse ${yy} »).`})()}</div></div>`:'<div class="card glass empty">Aucun départ à proximité.'+(window.__dbg?'<div style="font-size:11px;opacity:.6;margin-top:8px;word-break:break-all">Diagnostic : '+esc(JSON.stringify(window.__dbg))+' · '+BD_BUILD+'</div>':'')+'</div>';return}
     setListTitle();
@@ -1534,17 +1547,18 @@ let shown=5;
 const jStart=it=>+new Date((firstTransit(it)||it.legs?.[0]||it).startTime);
  
 function mergeRefresh(old,data){
-  if(!old.length||!data.length) return data;
-  const keys=new Set(data.map(jkey)), f0=jStart(data[0]), fL=jStart(data.at(-1));
-  const vis=old.slice(0,shown), lastVis=vis.length?jStart(vis.at(-1)):-Infinity;
-  // BusDirect: une réponse partielle de l'API ne doit pas faire disparaître (ex. les 41) des départs déjà affichés.
+  /* v404 : fusion sans retrait. Le temps réel met à jour les parcours
+     connus (même clé) et ajoute les nouveaux ; un parcours déjà affiché
+     absent de la nouvelle réponse reste affiché. Avant, la fenêtre de la
+     réponse partielle retirait des départs déjà visibles. */
+  if(!old.length) return data;
+  if(!data.length) return old;
+  const byKey=new Map(old.map(it=>[jkey(it),it]));
+  for(const it of data) byKey.set(jkey(it),it);
+  const out=[...byKey.values()].sort((a,b)=>jStart(a)-jStart(b));
   const nowMin=(planTime?+planTime:Date.now())-60000;
-  const before=old.filter(it=>!keys.has(jkey(it))&&jStart(it)<f0&&(pastFloor==null?jStart(it)>=nowMin:jStart(it)>=pastFloor));
-  const mid=old.filter(it=>!keys.has(jkey(it))&&jStart(it)>=f0&&jStart(it)<=fL&&jStart(it)>=nowMin);
-  const after=old.filter(it=>!keys.has(jkey(it))&&jStart(it)>fL);
-  const out=before.concat(data,mid,after).sort((a,b)=>jStart(a)-jStart(b));
-  shown=Math.max(5,out.filter(it=>jStart(it)<=lastVis).length);    
-  return out;
+  const past=out.filter(it=>jStart(it)<nowMin), fut=out.filter(it=>jStart(it)>=nowMin);
+  return past.slice(-10).concat(fut.slice(0,80));
 }
 function fastOnly(L){ return L } // tous les départs affichés, même les plus lents (aucun trou)
 const jkey=it=>{const f=firstTransit(it)||it?.legs?.[0];return `${f?.routeShortName}|${f?.from?.name}|${f?.scheduledStartTime||f?.startTime||it?.startTime}`};
@@ -1570,131 +1584,70 @@ addEventListener('bd-rt-ready',()=>{ try{ if(loading){ rtPending=true; } else if
 function renderJourneyList(){ try{ return renderJourneyList0() }catch(e){ console.error('liste',e);
   try{ lastJourneys=lastJourneys.filter(it=>it&&Array.isArray(it.legs)&&it.legs.length&&firstTransit(it)); return renderJourneyList0() }catch(e2){ const b=$('#journeys'); if(b) b.insertAdjacentHTML('afterbegin','<div class="card glass empty" style="font-size:12.5px">Erreur d’affichage : '+String(e2.message||e2).replace(/</g,'&lt;')+'</div>') } } }
 function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
-  const box=$('#journeys');
-  // Positions avant mise à jour : permettent un FLIP fluide quand les horaires changent.
-  const beforeRects=new Map([...box.querySelectorAll(':scope > .jr[data-k]')].map(el=>[el.dataset.k,el.getBoundingClientRect()]));
-   
-  let anc=null, ancTop=0; if(!appending&&(document.querySelector('main')?.scrollTop||0)>2){   // en haut de liste : pas d'ancre, le premier départ en direct reste visible
-    const hh=(document.querySelector('header')?.getBoundingClientRect().bottom)||0;
-    for(const c of box.querySelectorAll(':scope > .jr')){ const r=c.getBoundingClientRect(); if(r.bottom>hh+4){anc=c.dataset.k;ancTop=r.top;break} } }
+  /* v404 : UN seul rendu atomique. La liste complète (bandes comprises) est
+     construite en chaîne hors écran puis insérée en une seule écriture DOM.
+     Avant : cartes mutées/déplacées une à une, cartes « leave » gardées
+     250 ms, FLIP, alignements différés et fitListGap à 300/1000 ms —
+     d'où parcours superposés, bandeaux qui se chevauchent et liste qui
+     saute (vidéo Genève Aubert 23.12 17 h 20). Aucune animation de liste. */
+  const box=$('#journeys'), main=document.querySelector('main');
+  // Ancre de défilement : première carte visible, restaurée dans la même
+  // image après le remplacement (pas de saut, pas de timer).
+  let anc=null, ancTop=0;
+  if(!appending&&main&&main.scrollTop>2){
+    const hh=(document.querySelector('#timeBar')?.getBoundingClientRect().bottom)||0;
+    for(const c of box.querySelectorAll(':scope > .jr[data-k]')){ const r=c.getBoundingClientRect(); if(r.bottom>hh+4){anc=c.dataset.k;ancTop=r.top;break} }
+  }
   if(selDest?.type!=='TRIP') lastJourneys=lastJourneys.filter(it=>{const f=firstTransit(it);if(!f) return false;return new Date(f.startTime)>Math.min(pastFloor??Infinity,(planTime?+planTime:Date.now())-60000)});
-  // parcours les plus rapides seulement : un parcours qui part plus tôt mais arrive en même temps ou plus tard qu'un autre est retiré → les arrivées suivent l'ordre des départs
-  // correspondance devenue impossible avec les retards en direct (ex. 11 à +20 min qui arrive après le départ du 20) : parcours retiré
-  if(selDest?.type!=='TRIP') lastJourneys=lastJourneys.filter(connOk);
-  if(selDest?.type!=='TRIP') lastJourneys=fastOnly(lastJourneys);
-  // départs « à courir » : affichés en grisé (plus de trou dans la liste)
+  /* v404 : le temps réel ne retire plus aucun parcours affiché. Avant,
+     connOk() mutait lastJourneys à chaque rendu : une correspondance
+     devenue impossible faisait disparaître la carte sous les yeux. */
   $('#moreTop').style.display=lastJourneys.length?'':'none';
-   
-  window.bdCrumb&&bdCrumb('liste : filtres faits');
   const walkNow=planTime?+planTime:Date.now(), nextVeh=lastJourneys.filter(it=>jStart(it)>=walkNow-60000).sort((a,b)=>jStart(a)-jStart(b))[0];
   const walkWins=!!(walkIt&&selDest?.type!=='TRIP'&&nextVeh&&walkNow+walkIt.duration*1000<+new Date(nextVeh.endTime));
   const L0=lastJourneys.filter(it=>!(walkWins&&slowerThanWalk(it))), nowR=(planTime?+planTime:Date.now())-60000;
   const pastL=L0.filter(it=>+new Date(firstTransit(it)?.startTime||0)<nowR), futL=L0.filter(it=>+new Date(firstTransit(it)?.startTime||0)>=nowR);
-  // v400 : la tranche affichée va au moins jusqu'au 5e parcours atteignable
-  // (les grisés inattrapables au-dessus de la bande ne réduisent plus les 5).
-  let needFut=5+Math.max(0,shown-5-Math.min(10,pastL.length)), seenReach=0;
+  // Toujours 5 parcours atteignables sous la bande bleue, si le calcul en a
+  // trouvé 5 : la tranche va au moins jusqu'au 5e atteignable, pagination
+  // (shown) comprise, sans plafond qui couperait avant le 5e.
+  let needFut=Math.max(5,shown), seenReach=0;
   for(let i=0;i<futL.length&&seenReach<5;i++){ if(reachOk(futL[i])) seenReach++; if(seenReach>=5) needFut=Math.max(needFut,i+1) }
-  if(seenReach<5) needFut=Math.max(needFut,Math.min(futL.length,15)); /* v401 : moins de 5 atteignables chargés : tout montrer, la complétion ajoute la suite */
-  const list=pastL.slice(-10).concat(futL.slice(0,Math.max(needFut,Math.min(30,needFut))));    
-  let walkNode=null; $('#walkTile')?.remove();    
-  { let wt=null; const want=walkWins;
-    if(want){ const tpl0=document.createElement('template'); tpl0.innerHTML=walkTileHTML(walkTimed(walkIt)).trim(); const nw=tpl0.content.firstElementChild;
-      wt=nw; walkNode=nw; wt.onclick=e=>{e.stopPropagation();openJourneyPage(walkTimed(walkIt))} }
-  }
-  box.querySelectorAll(':scope > :not(.jr):not(.day-sep):not(.now-sep):not(.walk-sep):not(#more)').forEach(n=>n.remove());  
-  const existing=new Map([...box.querySelectorAll(':scope > .jr:not(.walk-tile)')].map(el=>[el.dataset.k,el]));
-  const tpl=document.createElement('template'); let prev=null;
-  window.bdCrumb&&bdCrumb('liste : voies');
+  if(seenReach<5) needFut=futL.length; /* tout montrer, la complétion ajoute la suite */
+  const list=pastL.slice(-10).concat(futL.slice(0,needFut));
   lastJourneys.forEach(learnItineraryTracks);
-  window.bdCrumb&&bdCrumb('liste : quais'); /* recherche des quais en arrière-plan désactivée dans la liste (plantages Safari) : quais déjà connus (GTFS, mémoire) affichés */ /* chemins à pied : calculés seulement à l'ouverture d'un parcours ou de la carte (avant : jusqu'à 12 calculs à chaque affichage de la liste → plantages) */
-  window.bdCrumb&&bdCrumb('liste : cartes');
+  const ref=planTime?+planTime:Date.now();
+  const firstFut=list.findIndex(it=>jStart(it)>=ref-60000);
+  const firstReach=list.findIndex(it=>reachOk(it));
+  let html='', lastDay=new Date().toDateString(), walkPlaced=false;
+  const walkHTML=walkWins?walkTileHTML(walkTimed(walkIt)):'';
   list.forEach((it,i)=>{
-    if(hideStartWalkForDraggedPair) it._hideStartWalk=true;
-    else if(it._hideStartWalk) delete it._hideStartWalk;
-    if(i<12) window.bdCrumb&&bdCrumb('liste : carte '+(i+1)+'/'+list.length+' ('+(firstTransit(it)?.routeShortName||'à pied')+', '+(it.legs||[]).length+' étapes)');
-    const k=jkey(it); tpl.innerHTML=journeyHTML(it,i,false,hideStartWalkForDraggedPair||!!it._hideStartWalk).trim(); const fresh=tpl.content.firstElementChild; fresh.dataset.k=k;
-    { const f=firstTransit(it); if(f&&!planTime){ const nw=Date.now(), dep=+new Date(f.startTime), leave=+new Date((it.legs[0]||f).startTime);
-      if(dep>=nw-60000&&leave<nw){ /* départ inattrapable à pied : grisé, sans trou */ fresh.style.opacity='.45'; fresh.style.filter='grayscale(.7)' } } }
-    let el=existing.get(k);
-    if(el){
-      existing.delete(k); el.dataset.i=i;
-      { const a=el.querySelector('.alert'), b=fresh.querySelector('.alert'); if(a&&!b)a.remove(); else if(!a&&b)el.querySelector('.chain').before(b.cloneNode(true)); else if(a&&b&&a.innerHTML!==b.innerHTML){a.className=b.className;a.innerHTML=b.innerHTML} }
-      ['.jr-top','.jr-times','.chain','.legs'].forEach(sel=>{const a=el.querySelector(sel),b=fresh.querySelector(sel);
-        if(a&&b&&a.innerHTML!==b.innerHTML){const sig=x=>[...x.querySelectorAll('b,.late')].map(n=>n.textContent).join('|');const chg=sel==='.jr-times'&&sig(a)!==sig(b);a.innerHTML=b.innerHTML;  }});
-    }else{el=fresh;el.classList.add('jr-enter');el.style.setProperty('--enter-i',String(Math.min(i,5)));const clean=()=>{el.classList.remove('jr-enter');el.style.removeProperty('--enter-i')};el.addEventListener('animationend',clean,{once:true});setTimeout(clean,750)}
-    let ref=prev?prev.nextSibling:box.firstChild; while(ref&&ref!==el&&ref.nodeType===1&&(ref.classList.contains('now-sep')||ref.classList.contains('walk-sep')||ref.classList.contains('day-sep'))) ref=ref.nextSibling; if(el!==ref) box.insertBefore(el,ref);
-    prev=el;
+    if(hideStartWalkForDraggedPair) it._hideStartWalk=true; else if(it._hideStartWalk) delete it._hideStartWalk;
+    const d=new Date((firstTransit(it)||it.legs?.[0]||it).startTime);
+    if(d.toDateString()!==lastDay){ lastDay=d.toDateString();
+      html+='<div class="day-sep" data-for="'+esc(jkey(it))+'">'+esc(d.toLocaleDateString('fr-CH',{weekday:'long',day:'2-digit',month:'2-digit',year:'numeric'}))+'</div>' }
+    if(i===firstFut) html+='<div class="now-sep">'+(planTime?'Heure choisie':'Maintenant')+'</div>';
+    if(walkHTML&&!walkPlaced&&i===firstFut){ html+=walkHTML; walkPlaced=true }
+    if(i===firstReach) html+='<div class="walk-sep">Arrêts atteignables à pied</div>';
+    let card=journeyHTML(it,i,false,hideStartWalkForDraggedPair||!!it._hideStartWalk).trim();
+    const f=firstTransit(it);
+    if(f&&!planTime){ const nw=Date.now(), dep=+new Date(f.startTime), leave=+new Date((it.legs[0]||f).startTime);
+      if(dep>=nw-60000&&leave<nw) card=card.replace('<div class="jr','<div style="opacity:.45;filter:grayscale(.7)" class="jr') }
+    html+=card.replace('class="jr','data-k="'+esc(jkey(it))+'" data-shown="1" class="jr');
   });
-  existing.forEach(el=>{el.classList.add('leave');setTimeout(()=>el.remove(),250)});
-   
-  let sen=$('#more'); if(!sen){ sen=document.createElement('div'); sen.id='more'; sen.className='load-more'; sen.innerHTML='<i></i><i></i><i></i><i></i><span>Continue de faire défiler</span>' }
-  if(box.lastElementChild!==sen) box.appendChild(sen);
-  sen.style.display=(walkIt&&!list.length)?'none':'';    
-   
-  const want=new Set(); let lastDay=new Date().toDateString();
-  box.querySelectorAll(':scope > .jr').forEach(el=>{const it=list[+el.dataset.i]; if(!it) return; const d=new Date((firstTransit(it)||it.legs?.[0]||it).startTime);
-    if(d.toDateString()!==lastDay){ lastDay=d.toDateString(); want.add(el.dataset.k);
-      const prevEl=el.previousElementSibling; if(!(prevEl&&prevEl.classList.contains('day-sep')&&prevEl.dataset.for===el.dataset.k)){
-        const sep=document.createElement('div'); sep.className='day-sep mk-new'; sep.addEventListener('animationend',()=>sep.classList.remove('mk-new'),{once:true}); sep.dataset.for=el.dataset.k;
-        sep.textContent=d.toLocaleDateString('fr-CH',{weekday:'long',day:'2-digit',month:'2-digit',year:'numeric'}); el.before(sep) } }});
-  box.querySelectorAll('.day-sep').forEach(sp=>{ const nx=sp.nextElementSibling; if(!want.has(sp.dataset.for)||!nx||nx.dataset.k!==sp.dataset.for) sp.remove() });
-  box.querySelectorAll(':scope > .jr').forEach(el=>{ if(!appending) el.dataset.shown=el.dataset.shown||1 });
-   
-  { let ns=box.querySelector(':scope > .now-sep'); const ref=planTime?+planTime:Date.now();
-    const target=(selDest?.type!=='TRIP')?[...box.querySelectorAll(':scope > .jr:not(.leave)')].find(el=>{const it=list[+el.dataset.i];return it&&jStart(it)>=ref-60000}):null; // « Maintenant » : avant le 1er parcours à venir
-    if(!target){ ns?.remove() }
-    else{ if(!ns){ns=document.createElement('div');ns.className='now-sep mk-new';ns.addEventListener('animationend',()=>ns.classList.remove('mk-new'),{once:true});ns.textContent=planTime?'Heure choisie':'Maintenant'}
-      ns.textContent=planTime?'Heure choisie':'Maintenant';
-      const before=target.previousElementSibling?.classList.contains('day-sep')?target.previousElementSibling:target;
-      const pv=before.previousElementSibling, pv2=pv?.classList.contains('walk-sep')?pv.previousElementSibling:pv;
-      if(pv2!==ns) (pv?.classList.contains('walk-sep')?pv:before).before(ns) } }
-   
-  { let ws=box.querySelector(':scope > .walk-sep'); const ns=box.querySelector(':scope > .now-sep'); const now=planTime?+planTime:Date.now();
-    const jrs=[...box.querySelectorAll(':scope > .jr:not(.leave)')];
-    const reach=it=>{const ft=firstTransit(it);if(!ft)return false;const walk=it.legs.slice(0,it.legs.indexOf(ft)).reduce((t,l)=>t+((+new Date(l.endTime)-+new Date(l.startTime))||0),0);return +new Date(ft.startTime)-walk>=now};
-    const first=jrs.find(el=>{const it=list[+el.dataset.i];return it&&reach(it)});
-    const show=!!first; // bande bleue : avant le 1er parcours qu'on a le temps d'attraper à pied (se déplace avec le temps)
-    if(!show){ ws?.remove() }
-    else{ if(!ws){ws=document.createElement('div');ws.className='walk-sep mk-new';ws.addEventListener('animationend',()=>ws.classList.remove('mk-new'),{once:true});ws.textContent='Arrêts atteignables à pied'}
-      let before=first.previousElementSibling?.classList.contains('day-sep')?first.previousElementSibling:first;
-      if(before.previousElementSibling!==ws) before.before(ws) } }
-   
-  if(walkNode){ const ns=box.querySelector(':scope > .now-sep');
-    if(ns) ns.after(walkNode);
-    else{ const now=planTime?+planTime:Date.now(), jrs=[...box.querySelectorAll(':scope > .jr:not(.leave)')];
-      const first=jrs.find(el=>{const it=list[+el.dataset.i];return it&&jStart(it)>=now-60000});
-      if(first){ const b=first.previousElementSibling?.classList.contains('walk-sep')?first.previousElementSibling:first.previousElementSibling?.classList.contains('day-sep')?first.previousElementSibling:first; (jrs.indexOf(first)===0?box.firstChild:b).before(walkNode) }
-      else box.insertBefore(walkNode,sen.parentNode===box?sen:null) } }
-  // à l'ouverture : « Maintenant » placé juste sous le bandeau de la date, les parcours à venir ensuite (les passés restent au-dessus, en remontant)
-  window.bdCrumb&&bdCrumb('liste : bandes');
-  if(alignNow&&box.querySelector(':scope > .now-sep')){ anc=null; alignToNow() } // reste actif pendant le chargement ; arrêté dès que tu fais défiler
-  if(anc){ const el=box.querySelector(`:scope > .jr[data-k="${CSS.escape(anc)}"]`); if(el){ const dy=el.getBoundingClientRect().top-ancTop; if(Math.abs(dy)>0.5) document.querySelector('main')?.scrollBy(0,dy) } }
-  window.bdCrumb&&bdCrumb('liste : placement fait');
-  curList=list; if(box.style.paddingBottom) box.style.paddingBottom=''; // v403 : aucun espace vide sous la liste
-  requestAnimationFrame(()=>{
-    // Les cartes déjà présentes glissent vers leur nouvelle place sans saut visuel.
-    box.querySelectorAll(':scope > .jr[data-k]:not(.jr-enter):not(.leave)').forEach(el=>{
-      const before=beforeRects.get(el.dataset.k); if(!before||!el.animate)return;
-      const after=el.getBoundingClientRect(),dx=before.left-after.left,dy=before.top-after.top;
-      if(Math.abs(dx)+Math.abs(dy)>1){
-        const motion=el.animate([{transform:`translate3d(${dx}px,${dy}px,0)`},{transform:'translate3d(0,0,0)'}],
-          {duration:420,easing:'cubic-bezier(.22,.75,.25,1)',fill:'both'});
-        motion.onfinish=()=>motion.cancel();
-      }
-    });
-    followTimeBar(); window.bdLog&&bdLog('liste : animation faite');
-  });
-  window.bdCrumb&&bdCrumb('liste : boutons');
+  if(walkHTML&&!walkPlaced) html+=walkHTML;
+  const moreBusyCls=$('#more')?.classList.contains('busy')?' busy':'';
+  if(list.length||walkHTML) html+='<div id="more" class="load-more'+moreBusyCls+'"'+((walkIt&&!list.length)?' style="display:none"':'')+'><i></i><i></i><i></i><i></i><span>Continue de faire défiler</span></div>';
+  curList=list;
+  box.style.paddingBottom='';
+  box.innerHTML=html; /* l'unique écriture DOM du rendu */
+  const wt=$('#walkTile'); if(wt) wt.onclick=e=>{e.stopPropagation();openJourneyPage(walkTimed(walkIt))};
   bindJourneys(box,null,false);
+  if(alignNow&&box.querySelector(':scope > .now-sep')){ alignNow=false; alignToNow() }
+  else if(anc&&main){ const el=box.querySelector(':scope > .jr[data-k="'+CSS.escape(anc)+'"]');
+    if(el){ const dy=el.getBoundingClientRect().top-ancTop; if(Math.abs(dy)>0.5) main.scrollBy(0,dy) } }
   window.bdCrumb&&bdCrumb('liste affichée');
-  // v400 : s'il manque encore des parcours atteignables (temps qui passe,
-  // temps réel qui rend un départ inattrapable), compléter automatiquement
-  // par la pagination, borné à 4 essais par destination/heure.
+  // Complétion automatique bornée si moins de 5 atteignables chargés.
   try{ if(selDest?.type!=='TRIP'&&listOpen()&&!loading&&!moreBusy&&futL.filter(reachOk).length<5&&lastJourneys.length){
-    /* v401 : essais remis à zéro chaque minute et quand le nombre
-       d'atteignables change (avant : 4 essais pour toute la visite, épuisés
-       par les réaffichages, puis plus aucune complétion). Pagination forcée :
-       révéler les parcours déjà chargés ne crée pas d'atteignables. */
     const k=(selFrom?.uid||'me')+'>'+selDest.uid+'@'+(planTime?+planTime:Math.floor(Date.now()/60000))+':'+futL.filter(reachOk).length;
     if(topUp.k!==k) topUp={k,n:0};
     if(topUp.n<6){ topUp.n++; setTimeout(()=>{ if(!loading&&!moreBusy&&listOpen()) loadMoreJourneys(true) },50) }
@@ -1705,28 +1658,22 @@ let alignNow=false;
 const JPAD_K='bd_jpad_'+((navigator.standalone||matchMedia('(display-mode: standalone)').matches)?'app':'web');
 const jpadSaved=()=>{ try{ return localStorage.getItem(JPAD_K)||'' }catch{ return '' } };
 // place la bande « Maintenant » juste sous le bandeau de la date (réessaie pendant que la page bouge : animation, bandeau qui se fixe)
-function alignToNow(){ const place=()=>{ if(!alignNow) return; let ns=document.querySelector('#journeys > .now-sep'); if(!ns) return;
-    // liste affichée à partir de « Arrêts atteignables à pied » ; s'il n'y a aucun parcours entre les deux bandes, les deux bandes restent visibles
-    { const ws=document.querySelector('#journeys > .walk-sep'); if(ws&&ns.compareDocumentPosition(ws)&Node.DOCUMENT_POSITION_FOLLOWING){ let x=ns.nextElementSibling, between=false; while(x&&x!==ws){ if(x.classList.contains('jr')) { between=true; break } x=x.nextElementSibling } if(between) ns=ws } }
-    const hb=Math.max(...['#jrHead','#timeBar'].map(q=>{const e=document.querySelector(q);return e&&getComputedStyle(e).display!=='none'?e.getBoundingClientRect().bottom:0}));
-    const dy=ns.getBoundingClientRect().top-(hb+10); if(Math.abs(dy)<=1) return;
-    let sc=ns.parentElement; while(sc&&sc!==document.body&&!(sc.scrollHeight>sc.clientHeight+2&&/(auto|scroll)/.test(getComputedStyle(sc).overflowY))) sc=sc.parentElement;
-    const top0=sc&&sc!==document.body?sc.scrollTop:window.scrollY;
-    if(top0<=0&&dy<0) return; // tout en haut : la liste commence déjà sous la date (espace prévu en CSS)
-    { const el=sc&&sc!==document.body?sc:document.scrollingElement, room=el.scrollHeight-el.clientHeight-el.scrollTop;
-      const bx=document.querySelector('#journeys'); if(bx&&bx.style.paddingBottom) bx.style.paddingBottom=''; // v403 : plus d'espace vide sous la liste (avant : padding bas jusqu'à 1,5 écran, jamais retiré, capture Chris)
-      if(dy>room){ // pas assez de liste en dessous : remplir avec de vrais parcours (pagination), borné, au lieu de vide
-        alignToNow.fillN=(alignToNow.fillN||0);
-        if(alignToNow.fillN<8&&typeof loadMoreJourneys==='function'&&!moreBusy&&!loading){ alignToNow.fillN++; setTimeout(()=>{ if(listOpen()&&!moreBusy&&!loading) loadMoreJourneys(true).then(()=>setTimeout(place,80)) },60) }
-      } else alignToNow.fillN=0 }
-    if(sc&&sc!==document.body) sc.scrollBy(0,dy); else window.scrollBy(0,dy) };
-  // la liste reste invisible le temps du placement (animation de la page) : plus de bandes qui passent sous la date puis glissent
-  const bx=document.querySelector('#journeys'), vl=document.querySelector('#v-list'), anim=vl&&vl.classList.contains('pg-in');
-  if(!alignToNow.done){ bx.style.transition='none'; bx.style.opacity='0' }
-  const reveal=()=>{ place(); requestAnimationFrame(()=>{ place(); alignToNow.done=true; bx.style.transition='opacity .18s'; bx.style.opacity=''}) };
-  place(); requestAnimationFrame(place);
-  if(anim) vl.addEventListener('animationend',reveal,{once:true}); setTimeout(reveal,anim?480:60);
-  [700,1100].forEach(t=>setTimeout(place,t)) } ['touchstart','wheel'].forEach(ev=>document.addEventListener(ev,e=>{ if(e.target.closest&&e.target.closest('main')) alignNow=false },{passive:true}));
+function alignToNow(){ /* v404 : un seul placement synchrone, juste après le rendu atomique.
+   Avant : opacité 0, reveal différé, place() rejoué à 700 et 1100 ms et
+   pagination de remplissage — la liste sautait sous les yeux. */
+  let ns=document.querySelector('#journeys > .now-sep'); if(!ns) return;
+  { const ws=document.querySelector('#journeys > .walk-sep');
+    if(ws&&(ns.compareDocumentPosition(ws)&Node.DOCUMENT_POSITION_FOLLOWING)){
+      let x=ns.nextElementSibling, between=false;
+      while(x&&x!==ws){ if(x.classList.contains('jr')){between=true;break} x=x.nextElementSibling }
+      if(between) ns=ws } }
+  const hb=Math.max(...['#listTop','#timeBar'].map(q=>{const e=document.querySelector(q);return e&&getComputedStyle(e).display!=='none'?e.getBoundingClientRect().bottom:0}));
+  const dy=ns.getBoundingClientRect().top-(hb+10); if(Math.abs(dy)<=1) return;
+  const main=document.querySelector('main'); if(!main) return;
+  if(main.scrollTop<=0&&dy<0) return;
+  main.scrollBy(0,dy);
+}
+['touchstart','wheel'].forEach(ev=>document.addEventListener(ev,e=>{ if(e.target.closest&&e.target.closest('main')) alignNow=false },{passive:true}));
 let curList=[], moreObs=null, moreBusy=false, appending=false, pastFloor=null, pastBusy=false, pastReserve=[], pastCur=null, nextCur=null, listCur=null;
  
 let insist=0, insStart=null, insT=null;
@@ -4388,10 +4335,10 @@ function fitListGap(){ try{
     if(st>2) main.scrollTop=st+(pad-cur);    
   }
 }catch(e){} }
-{ const _r=renderJourneyList; renderJourneyList=function(){ const r=_r.apply(this,arguments); requestAnimationFrame(fitListGap); setTimeout(fitListGap,300); setTimeout(fitListGap,1000); return r } }
+{ const _r=renderJourneyList; renderJourneyList=function(){ const r=_r.apply(this,arguments); fitListGap(); return r } } /* v404 : recalage synchrone dans la même image, plus de timers 300/1000 ms qui faisaient sauter la liste */
 try{ const ro=new ResizeObserver(()=>requestAnimationFrame(fitListGap)); ['#timeBar','#listTop'].forEach(id=>{const n=$(id); if(n) ro.observe(n)}); new MutationObserver(()=>requestAnimationFrame(fitListGap)).observe($('#timeBar'),{attributes:true,attributeFilter:['style','class']}) }catch(e){}
 addEventListener('resize',()=>requestAnimationFrame(fitListGap));
-try{ new MutationObserver(()=>requestAnimationFrame(fitListGap)).observe($('#journeys'),{childList:true}) }catch(e){}
+/* v404 : plus d'observateur sur #journeys (recalages en cascade à chaque mutation) */
 </script>
 
 <script>
