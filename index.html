@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00417'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00418'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -373,9 +373,23 @@ async function bdRegionLoad(){
     for(const [cc,rks] of Object.entries(byCc)){
       const keys=rks.length===1?['pub/region/'+cc+'_'+rks[0]+'.bin','pub/country/'+cc+'.bin']:['pub/country/'+cc+'.bin']; /* v409 : fichier régional d'abord (tracés OSM + pfaedle + marche + voisines en 1 appel, ~1,75 Mo Genève) ; le fichier pays entier (13,3 Mo CH mesurés) seulement si extrémités dans plusieurs régions ou régional absent */
       let done=false;
-      for(const k of keys){ if(isAbsent(k)&&Date.now()-absent[k]<3600e3) continue; /* v416 : absence du fichier pays/région principal réessayée après 1 h, pas 7 jours — capture 20 h 28 : pays marqué absent, repli 2 régions */ const r=await r2fetchDirect(k).catch(()=>null);
+      for(const k of keys){ if(isAbsent(k)&&Date.now()-absent[k]<3600e3) continue; /* v416 : absence du fichier pays/région principal réessayée après 1 h, pas 7 jours — capture 20 h 28 : pays marqué absent, repli 2 régions */
+        for(let essai=0;essai<2;essai++){ const r=await r2fetchDirect(k).catch(()=>null);
         if(r&&r.status===404) markAbsent(k);
-        if(r&&r.ok&&await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false)){ done=true; break } }
+        if(r&&r.ok){ const avant=new Set(sections.keys()); if(await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false)){
+          /* v418 : groupé ancien gardé selon la durée Sources (avant v411/v414, sans
+             couleurs Europe ni horaires/calendrier embarqués) : il provoquait les replis
+             séparés malgré la publication (8 appels après publication, 23.12 20 h 57).
+             Oublié et relu une fois, sans vider le cache à la main ; au plus une fois
+             par jour et par fichier si la publication n'a pas encore le nouveau format. */
+          const neuf=[...sections.keys()].filter(x=>!avant.has(x));
+          const complet=neuf.some(x=>/^geo\/EU\/colors-[A-Z]{2}\.json\.(br|gz)$/.test(x))||neuf.some(x=>/^idx\/[^/]+\/o\/[0-9a-f]+\.json#\d+-\d+$/.test(x));
+          const marque='bd_grouped_old_'+k, jour=new Date().toISOString().slice(0,10);
+          if(!complet&&essai===0&&localStorage.getItem(marque)!==jour){ try{ localStorage.setItem(marque,jour) }catch{}
+            for(const x of neuf) sections.delete(x); bdPubMemo.delete(k);
+            await window.bdForgetR2(R2_PUBLIC+'/'+k).catch(()=>{}); continue }
+          done=true; break } } }
+        if(done) break }
       if(!done) for(const rk of rks){ /* ancienne publication sans fichier pays : repli région par région */
         const k='pub/region/'+cc+'_'+rk+'.bin'; if(isAbsent(k)) continue;
         const r=await r2fetchDirect(k).catch(()=>null);
@@ -396,8 +410,9 @@ async function bdRegionLoad(){
    jamais un appel par tracé/pack/section. Dédupliqué, gardé selon la durée Sources
    par l'intercepteur fetch. Carte désactivée : aucun appel. */
 const bdMapGroupedP=new Map();
-window.bdMapGrouped=(cc,rk)=>{ if(!cc||!rk) return Promise.resolve(false);
-  if(window.bdGroupedCover&&window.bdGroupedCover.has(cc+'_'+rk)) return Promise.resolve(true); /* v416 : région déjà embarquée (voisines du groupé chargé), aucun second appel région */ /* v410 : groupé Adresses & lieux aussi carte désactivée (recherche, position) */
+window.bdMapGrouped=async(cc,rk)=>{ if(!cc||!rk) return false;
+  await bdStartLoad().catch(()=>null); /* v418 : couverture voisines pas encore connue si la carte part avant le groupé : second appel région évité */
+  if(window.bdGroupedCover&&window.bdGroupedCover.has(cc+'_'+rk)) return true; /* v416 : région déjà embarquée (voisines du groupé chargé), aucun second appel région */ /* v410 : groupé Adresses & lieux aussi carte désactivée (recherche, position) */
   const k=cc+'_'+rk; if(bdMapGroupedP.has(k)) return bdMapGroupedP.get(k);
   const p=(async()=>{ try{ const r=await r2fetchDirect('pub/region/'+k+'.bin'); if(!r||!r.ok) return false;
     const buf=new Uint8Array(await r.arrayBuffer()); if(buf.length<4) return false;
@@ -1110,6 +1125,8 @@ function localApi(){
       const ck='https://bd-range.local/'+k+'?'+off+'-'+len; let c=null; try{ c=await r2Cache() }catch{}
       if(c){ const hit=await c.match(ck).catch(()=>null), ttl=(window.bdPhoneTtl?window.bdPhoneTtl():2*864e5), at=hit&&+(hit.headers.get('X-BD-At')||0);
         if(hit&&at&&Date.now()-at<ttl) return new Uint8Array(await hit.arrayBuffer()); }
+      if(/^idx\/[^/]+\/o\//.test(k)&&bdHasTiles()){ await bdStartLoad().catch(()=>null); /* v418 : calcul parti avant l'arrivée du groupé : semaine/calendrier partaient en Range séparés (moteur 2 appels) alors qu'ils sont embarqués */
+        const s3=window.bdRegionSections&&window.bdRegionSections.get(k+'#'+off+'-'+len); if(s3&&s3.length===len) return s3.slice(); }
       if(!/^idx\/[^/]+\/o\//.test(k)){ /* v409 : tracé OSM d'une région hors groupé chargé : un appel groupé régional, pas un Range séparé */
         const gm=/^geo\/([A-Z]{2})\/o\/([0-9a-f]+)\.bin$/.exec(k);
         if(gm){ const man=geoMem.man&&geoMem.man[gm[1]], rk=man&&Object.entries(man.engine?.reg||{}).find(([,v])=>v.h===gm[2])?.[0];
@@ -1944,7 +1961,7 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
       if(rows.length) D.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>📦 Fichier unique : morceaux dans le téléphone</b><br>'+rows.join('<br>')+'<br><span class="muted" style="font-size:12px">Taille téléchargée (compressée). La base et les courses communes restent jusqu’à la prochaine version de l’horaire ; une nouvelle période ne télécharge que son morceau.</span></div>') } }catch{}
   }catch{ el.textContent='Cache : taille indisponible' } finally{ cacheInfoBusy=false } }
 async function listRt(){ const el=document.getElementById('rtList'); el.textContent='Lecture des fichiers temps réel…';
-  try{ const fr=await r2fetchDirect('pub/feeds.json'); const feeds=(await fr.json()).filter(f=>f.kind==='rt');
+  try{ const fr=await r2fetchNet('pub/feeds.json'); const feeds=(await fr.json()).filter(f=>f.kind==='rt');
     const cur=[];
     for(const f of feeds){ try{ const r=await fetch('https://busdirectv2.zdhmch4gnb-2ab.workers.dev/rt/'+encodeURIComponent(f.id),{method:'HEAD',cache:'no-store'});
       if(r.ok) cur.push({id:f.id,len:+(r.headers.get('content-length')||0),at:+(r.headers.get('x-busdirect-at')||0),cache:r.headers.get('x-busdirect-cache')||'',gap:+(r.headers.get('x-busdirect-gap')||0)}); }catch{} }
