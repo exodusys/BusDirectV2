@@ -188,8 +188,27 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <div class="card" style="display:block"><b>🔄 Mise à jour des adresses &amp; lieux</b>
       <div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap;align-items:center"><select id="gAuto"><option value="7">Automatique · chaque semaine</option><option value="30">Automatique · chaque mois</option><option value="90">Automatique · chaque 3 mois</option><option value="0">Manuel</option></select><span class="meta" id="gAutoTxt"></span></div></div>
     <div class="card" style="display:block"><b>🗺️ Bouton Carte dans l’app</b>
-      <div class="row" style="margin-top:6px"><label><input type="checkbox" id="gShowMapBtn"> Afficher le bouton « Carte » et ouvrir la carte depuis les marches à pied</label></div>
-      <div class="meta" style="margin-top:4px">Coché : le bouton Carte apparaît et toucher une marche à pied ouvre la carte. Décoché : le bouton disparaît et les marches à pied n’ouvrent plus la carte. Réglage global : il modifie la page index de chaque utilisateur, à leur prochaine ouverture de l’app.</div></div>
+      <style>
+      .bdSwitch{display:flex;align-items:center;gap:12px;cursor:pointer;-webkit-tap-highlight-color:transparent}
+      .bdSwitch input{position:absolute;opacity:0;width:0;height:0}
+      .bdTrack{flex:none;width:64px;height:36px;border-radius:999px;background:#3a3f4a;position:relative;transition:background .3s ease;box-shadow:inset 0 1px 3px rgba(0,0,0,.45)}
+      .bdKnob{position:absolute;top:3px;left:3px;width:30px;height:30px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;font-size:15px;transition:transform .3s cubic-bezier(.34,1.56,.64,1);box-shadow:0 2px 6px rgba(0,0,0,.4)}
+      .bdSwitch input:checked + .bdTrack{background:#22c55e}
+      .bdSwitch input:checked + .bdTrack .bdKnob{transform:translateX(28px)}
+      .bdSwitch.busy .bdTrack{opacity:.65}
+      .bdSwitch.busy .bdKnob{animation:bdPulse .7s ease-in-out infinite alternate}
+      @keyframes bdPulse{from{scale:.88}to{scale:1.05}}
+      .bdMapState{font-weight:700;font-size:16px;transition:color .3s}
+      .bdMapState.on{color:#22c55e}.bdMapState.off{color:#9ca3af}
+      .bdMapMsg{margin-top:6px;min-height:18px}
+      .bdSpin{display:inline-block;width:13px;height:13px;border:2px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;vertical-align:-2px;margin-right:6px;animation:bdRot .7s linear infinite}
+      @keyframes bdRot{to{transform:rotate(360deg)}}
+      .bdCheck{display:inline-block;animation:bdPop .45s cubic-bezier(.34,1.56,.64,1)}
+      @keyframes bdPop{from{transform:scale(.3);opacity:0}to{transform:scale(1);opacity:1}}
+      </style>
+      <div class="row" style="margin-top:8px"><label class="bdSwitch" id="gShowMapWrap"><input type="checkbox" id="gShowMapBtn"><span class="bdTrack"><span class="bdKnob">🗺️</span></span><span><span class="bdMapState" id="gShowMapState">…</span><br><span class="meta">Afficher le bouton « Carte » et ouvrir la carte depuis les marches à pied</span></span></label></div>
+      <div class="meta bdMapMsg" id="gShowMapMsg"></div>
+      <div class="meta" style="margin-top:4px">Activé : le bouton Carte apparaît et toucher une marche à pied ouvre la carte. Désactivé : le bouton disparaît et les marches à pied n’ouvrent plus la carte. Réglage global : il modifie la page index de chaque utilisateur, à leur prochaine ouverture de l’app.</div></div>
     <div class="card" style="display:block" id="geoState"><b>État</b><div class="meta">Chargement…</div></div>
     <div class="card" style="display:block">
       <b>Pays à inclure</b>
@@ -1243,7 +1262,23 @@ async function cleanOld(b){ if(!confirm('Supprimer maintenant tous les anciens f
 async function geoEUsave(v){ try{ await fetch(LS('wurl')+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({europeColors:!!v})}) }catch{} }
 function geoEUpaint(){ const j=geoData||{}, x=j.index?.countries?.EU, cb=$('gEU'); if(cb) cb.checked=!!j.europeColors;
   const t=$('gEUtxt'); if(t) t.textContent=x?`✅ ${Number(x.colors||0).toLocaleString('fr-CH')} lignes · ${fmtMo2(x.sizes?.colors||0)} · ${new Date(x.at).toLocaleDateString('fr-CH')}`:(j.europeColors?'pas encore préparé':'non inclus') }
-{ const cb=$('gShowMapBtn'); if(cb){ cb.checked=true; fetch(LS('wurl')+'/settings',{cache:'no-store'}).then(r=>r.json()).then(j=>{ cb.checked=j.showMapBtn!==false; try{ localStorage.setItem('bd_show_map_btn',cb.checked?'1':'0'); localStorage.setItem('bd_show_map_at',String(Date.now())) }catch{} }).catch(()=>{}); cb.onchange=async()=>{ try{ localStorage.setItem('bd_show_map_btn',cb.checked?'1':'0'); localStorage.setItem('bd_show_map_at',String(Date.now())) }catch{} try{ await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({showMapBtn:cb.checked})}) }catch(e){ log('Bouton Carte : '+e.message) } } } }
+{ const cb=$('gShowMapBtn'),wrap=$('gShowMapWrap'),st=$('gShowMapState'),msg=$('gShowMapMsg');
+  const paint=()=>{ if(st){ st.textContent=cb.checked?'Activé':'Désactivé'; st.className='bdMapState '+(cb.checked?'on':'off') } };
+  if(cb){ cb.checked=true; paint();
+    fetch(LS('wurl')+'/settings',{cache:'no-store'}).then(r=>r.json()).then(j=>{ cb.checked=j.showMapBtn!==false; paint(); try{ localStorage.setItem('bd_show_map_btn',cb.checked?'1':'0'); localStorage.setItem('bd_show_map_at',String(Date.now())) }catch{} }).catch(()=>{ if(msg)msg.textContent='⚠️ État actuel non lu, interrupteur affiché par défaut.' });
+    cb.onchange=async()=>{ paint(); const want=cb.checked;
+      try{ localStorage.setItem('bd_show_map_btn',want?'1':'0'); localStorage.setItem('bd_show_map_at',String(Date.now())) }catch{}
+      if(wrap)wrap.classList.add('busy'); cb.disabled=true;
+      if(msg)msg.innerHTML='<span class="bdSpin"></span>Enregistrement et lancement de la publication…';
+      try{ const r=await fetch(LS('wurl')+'/settings',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({showMapBtn:want})});
+        const j=await r.json().catch(()=>({}));
+        if(!r.ok||j.ok===false) throw new Error(j.error||('HTTP '+r.status));
+        if(msg)msg.innerHTML=(j.mapKick&&j.mapKick!=='lancé')
+          ? '⚠️ Réglage enregistré, mais publication non lancée : '+j.mapKick
+          : '<span class="bdCheck">✅</span> Réglage enregistré, publication lancée. Appliqué à la prochaine ouverture de l’app.';
+      }catch(e){ cb.checked=!want; paint(); try{ localStorage.setItem('bd_show_map_btn',cb.checked?'1':'0') }catch{}
+        if(msg)msg.textContent='❌ Échec, interrupteur revenu à '+(cb.checked?'Activé':'Désactivé')+' : '+e.message; log('Bouton Carte : '+e.message) }
+      finally{ if(wrap)wrap.classList.remove('busy'); cb.disabled=false } } } }
 document.addEventListener('change',e=>{ if(e.target&&e.target.id==='gEU'){ geoEUsave(e.target.checked).then(()=>{ if(geoData) geoData.europeColors=e.target.checked; geoEUpaint() }) } });
 document.addEventListener('click',async e=>{ if(e.target&&e.target.id==='gEUrun'){ if(!$('gEU').checked){ $('gEU').checked=true; await geoEUsave(true); if(geoData) geoData.europeColors=true } geoGo(['EU']) } });
 async function geoGo(only){
