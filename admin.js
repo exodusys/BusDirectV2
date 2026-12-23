@@ -188,6 +188,40 @@
     throw new Error('GitHub ' + last + ' : vérifie le dépôt (' + ghRepo() + '), la présence de .github/workflows/' + files[0] + ' sur la branche ' + ghBranch + ' et la permission « Actions : Read and write » du jeton');
   }
   const kickIndex = async () => { try { await dispatch('busdirect-index'); return null; } catch (e) { console.warn(e.message); return e.message; } };
+  /* v417 (Chris) : bouton de publication manuelle dans Sources (remplace la
+     suppression v380) + lancement automatique une seule fois quand la signature
+     publiée (cfg/pub_sig, écrite par publish.js) ne correspond plus à la version
+     du code déployé, c'est-à-dire après une modification des fichiers qui
+     changent le format publié. À bumper avec la signature de publish.js et
+     BD_PUB_VER de sources.html à chaque changement de format publié.
+     Garde anti-boucle : cfg/pub_launch garde la version déjà lancée en
+     automatique ; tant que la signature n'a pas rattrapé, on ne relance pas.
+     Le bouton manuel, lui, peut toujours relancer. */
+  const PUB_VER = 'v417';
+  async function publicationState() {
+    const sig = (await CFG.get('pub_sig').catch(() => null)) || '';
+    const published = (sig.match(/^v\d+/) || [null])[0];
+    return { version: PUB_VER, published, needed: published !== PUB_VER };
+  }
+  async function launchPublication(auto) {
+    const st = await publicationState();
+    if (auto && !st.needed) return { ok: true, skipped: 'à jour', ...st };
+    if (auto) {
+      const prev = JSON.parse((await CFG.get('pub_launch').catch(() => null)) || 'null');
+      if (prev && prev.version === PUB_VER && prev.auto) return { ok: true, skipped: 'déjà lancée pour ' + PUB_VER, ...st, launch: prev };
+    }
+    /* Un run indexation/publication déjà actif publiera à sa fin : ne pas doubler. */
+    try {
+      const runs = await indexRuns();
+      const busy = runs.find((r) => (r.jobs || []).some((j) => /publication|index/i.test(j.name) && j.status !== 'completed'));
+      if (busy) return { ok: false, busy: true, error: 'un workflow est déjà en cours, la publication suivra à sa fin', run: busy, ...st };
+    } catch (e) { /* GitHub illisible : le dispatch ci-dessous dira l'erreur réelle */ }
+    const launch = { version: PUB_VER, at: Date.now(), auto: !!auto };
+    await CFG.put('pub_launch', JSON.stringify(launch)); /* avant le dispatch : deux onglets ne lancent pas deux fois */
+    try { await dispatch('busdirect-publication'); }
+    catch (e) { await CFG.delete('pub_launch').catch(() => {}); throw e; } /* échec : réessai possible à la prochaine ouverture */
+    return { ok: true, launched: true, ...st, launch };
+  }
   async function publish() {
     try { const m = await import('./publish.js'); await m.publishPub(env()); } catch (e) { console.warn('publication : ' + e.message); }
   }
@@ -457,6 +491,15 @@
       await CFG.put('meta:' + id, JSON.stringify({ updated: new Date().toISOString() }));
       await setStatus(id, null); await queue([id]); await afterChange(true);
       return json({ ok: true, id, size: blob.size });
+    }
+    if (p === '/publication' && method === 'GET') {
+      if (!creds()) return json({ version: PUB_VER, published: null, needed: null, error: 'clés R2 non configurées' });
+      return json(await publicationState());
+    }
+    if (p === '/publication' && method === 'POST') {
+      const b = await body();
+      try { const r = await launchPublication(!!b.auto); return json(r, r.busy ? 409 : 200); }
+      catch (e) { return err(e.message, 502); }
     }
     if (p === '/github' && method === 'GET') {
       if (!ghTok()) return json({ configured: false, runs: [] });

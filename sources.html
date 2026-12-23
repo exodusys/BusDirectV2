@@ -125,6 +125,9 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <div class="sbar"><i id="progOk" style="background:#22c55e"></i><i id="progErr" style="background:#ef4444"></i><i id="progRun" style="background:#3b82f6"></i></div>
       <div class="meta" id="progNow"></div><div id="progList"></div>
     </div>
+    <div class="card" style="display:block"><b>🚀 Publication</b>
+      <div class="meta" style="margin-top:4px">Réécrit les fichiers groupés lus par les téléphones (listes, régions, recherche d’arrêts) sans réindexer. Elle part aussi automatiquement, une seule fois, quand les fichiers déployés ont changé le format publié.</div>
+      <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center"><button class="pri" id="pubRun">🚀 Lancer la publication</button><span class="meta" id="pubState">État non vérifié.</span></div></div>
     <p class="meta" id="ghRun"></p>
     <p class="meta" id="iSum"></p>
     <div class="card" style="display:block"><b>📡 Temps réel (GTFS‑RT)</b>
@@ -1357,6 +1360,49 @@ function ghRunsHTML(runs){
   const mins=t=>t?Math.max(1,Math.round((Date.now()-new Date(t))/60000))+' min':'';
   return runs.map(r=>`<div style="margin:4px 0">${st(r.status)} · <b>${esc(r.title||'Workflow')}</b>${r.status==='in_progress'?' depuis '+mins(r.started):''} · <a target="_blank" rel="noopener" href="${esc(r.url)}">journal</a>`+
     ((r.jobs||[]).filter(j=>j.status!=='completed'||j.conclusion!=='skipped').map(j=>`<div class="meta" style="margin-left:14px">↳ ${esc(jn(j.name))} : ${st(j.status)}${j.status==='in_progress'&&j.started?' depuis '+mins(j.started):''}${j.step?' — '+esc(j.step):''}${j.status==='completed'&&j.conclusion&&j.conclusion!=='success'?' ('+esc(j.conclusion)+')':''}</div>`).join(''))+'</div>').join('') }
+/* v417 (Chris) : bouton publication manuelle + lancement automatique une fois
+   si la signature publiée diffère de BD_PUB_VER (à bumper avec publish.js et
+   admin.js). Zéro appel inutile : si cet appareil a déjà vu la publication à
+   jour pour cette version, aucun contrôle réseau à l'ouverture. */
+const BD_PUB_VER='v417';
+let pubTimer=null;
+function pubPaint(txt,busy){ const el=$('pubState'),b=$('pubRun'); if(el)el.textContent=txt; if(b)b.disabled=!!busy }
+async function pubCheck(auto){
+  if(auto&&LS('pub_ok')===BD_PUB_VER){ pubPaint('✅ Publication à jour ('+BD_PUB_VER+').'); return }
+  try{
+    const j=await (await fetch(LS('wurl')+'/publication',{cache:'no-store'})).json();
+    if(j.needed===false){ SS('pub_ok',BD_PUB_VER); pubPaint('✅ Publication à jour ('+BD_PUB_VER+').'); return }
+    if(j.needed==null){ pubPaint('⚠️ État non vérifié : '+(j.error||'réponse illisible')); return }
+    pubPaint('⏳ Publication nécessaire : publiée '+(j.published||'inconnue')+', code '+BD_PUB_VER+'.',true);
+    if(!auto)return;
+    const r=await fetch(LS('wurl')+'/publication',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({auto:true})});
+    const k=await r.json().catch(()=>({}));
+    if(k.launched){ pubPaint('🚀 Publication lancée automatiquement (fichiers modifiés), en cours sur GitHub…',true); log('🚀 Publication lancée automatiquement : signature publiée '+(j.published||'inconnue')+' ≠ '+BD_PUB_VER+'.'); pubWatch() }
+    else if(k.busy){ pubPaint('⏳ '+k.error+'.',true); pubWatch() }
+    else if(k.skipped){ pubPaint('⏳ Publication déjà lancée pour '+BD_PUB_VER+', en attente de sa fin.',true); pubWatch() }
+    else { pubPaint('⚠️ Publication automatique non lancée : '+(k.error||r.status)); log('⚠️ Publication automatique non lancée : '+(k.error||r.status)) }
+  }catch(e){ pubPaint('⚠️ État non vérifié : '+e.message) }
+}
+function pubWatch(){ /* suit le run jusqu'à signature à jour, lectures espacées, arrêt dès que c'est fait */
+  clearTimeout(pubTimer); let n=0;
+  const tick=async()=>{ n++; loadGithub();
+    try{ const j=await (await fetch(LS('wurl')+'/publication',{cache:'no-store'})).json();
+      if(j.needed===false){ SS('pub_ok',BD_PUB_VER); pubPaint('✅ Publication terminée, à jour ('+BD_PUB_VER+').'); log('✅ Publication terminée.'); loadGithub(); return }
+    }catch(e){}
+    if(n<36)pubTimer=setTimeout(tick,10000); else pubPaint('⚠️ Publication toujours pas à jour après 6 minutes : vérifie le journal GitHub, ou relance avec le bouton.');
+  };
+  pubTimer=setTimeout(tick,10000);
+}
+{ const b=$('pubRun'); if(b)b.onclick=async()=>{
+  if(!confirm('Lancer la publication maintenant ?\n\nElle réécrit les fichiers groupés lus par les téléphones, sans réindexer les horaires ni les adresses.'))return;
+  pubPaint('🚀 Lancement de la publication…',true);
+  try{ const r=await fetch(LS('wurl')+'/publication',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({auto:false})});
+    const k=await r.json().catch(()=>({}));
+    if(k.launched){ pubPaint('🚀 Publication lancée, en cours sur GitHub…',true); log('🚀 Publication lancée manuellement.'); pubWatch() }
+    else if(k.busy){ pubPaint('⏳ '+k.error+'.',true); pubWatch() }
+    else { pubPaint('⚠️ Publication non lancée : '+(k.error||r.status)); log('⚠️ Publication non lancée : '+(k.error||r.status)) }
+  }catch(e){ pubPaint('⚠️ Publication non lancée : '+e.message) }
+} }
 async function loadGithub(){
   const el=$('ghRun'), w=LS('wurl'); if(!w)return;
   try{
@@ -1703,6 +1749,7 @@ $('showOld').onchange=()=>{SS('showOld',$('showOld').checked?'1':'0');render()};
 $('showInst').onchange=()=>{SS('showInst',$('showInst').checked?'1':'0');render()};
 render();
 loadInstalledSet();
+pubCheck(true); /* v417 : publication automatique si les fichiers déployés l'exigent, une seule fois */
 if(LS('tab')==='inst')showTab(true); else if(LS('tab')==='geo')showTab('geo'); else if(LS('tab')==='use')showTab('use'); else if(LS('tab')==='dep')showTab('dep');
 </script>
 <script>
