@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00404'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00405'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -255,6 +255,16 @@ async function r2fetch(k){
    est lu directement sur R2 comme avant. Aucune demande ne passe par le Worker dans les deux cas. */
 const BD_START_KEYS=/^(pub\/(feeds|search)\.json|idx\/[^/]+\/(meta|search)\.json|geo\/(index\.json|EU\/colors\.json|[^/]+\/manifest\.json))$/;
 let bdStart=null, bdStartP=null;
+/* v405 : le réglage Carte coché dans Sources sur ce téléphone ne doit pas être écrasé
+   par l'ancien fichier pays encore en cache. Le plus récent gagne : date du clic
+   Sources contre date de publication du fichier groupé. Sans date locale (réglage
+   coché avant v405), la valeur locale est gardée une fois et datée maintenant. */
+function bdMapApply(files,at){ try{ const g=files?.['pub/settings.json']||Object.values(files||{}).find(v=>v&&v.showMapBtn!=null); if(!g||g.showMapBtn==null) return;
+  const local=localStorage.getItem('bd_show_map_btn'), localAt=+localStorage.getItem('bd_show_map_at')||0, pubAt=+at||0;
+  if(local!=null&&(!localAt||localAt>pubAt)){ if(!localAt) localStorage.setItem('bd_show_map_at',String(Date.now())); return }
+  localStorage.setItem('bd_show_map_btn',g.showMapBtn?'1':'0'); if(pubAt) localStorage.setItem('bd_show_map_at',String(pubAt));
+ }catch{} }
+function bdMapOn(){ try{ return localStorage.getItem('bd_show_map_btn')!=='0' }catch{ return true } }
 const bdHasTiles=()=>{ try{ const d=JSON.parse(localStorage.getItem('bd_dests')||'[]'); return Array.isArray(d)&&d.length>0 }catch{ return false } };
 async function bdCountryLoad(){
   /* v314 : un seul fichier groupé par pays des parcours enregistrés, lu en une demande.
@@ -277,12 +287,12 @@ async function bdCountryLoad(){
     if(!ccs.size) return null;
     const files={};
     for(const cc of ccs){ const cr=await r2fetchDirect('pub/country/'+cc+'.json'); if(!cr||!cr.ok) continue;
-      const j=await cr.json(); for(const [k,v] of Object.entries(j.files||{})){
+      const j=await cr.json(); if(j.at) files.__at=Math.max(files.__at||0,+j.at||0); for(const [k,v] of Object.entries(j.files||{})){
         if(k==='pub/feeds.json'||k==='pub/search.json') files[k]=(files[k]||[]).concat(v);
         else if(k==='geo/index.json') files[k]={countries:{...(files[k]?.countries||{}),...(v.countries||{})}};
         else files[k]=v; } }
     if(!Object.keys(files).length) return null;
-    bdStart={v:1,files}; return bdStart;
+    bdStart={v:1,at:files.__at||0,files}; bdMapApply(files,bdStart.at); return bdStart;
   }catch{ return null }
 }
 let bdRegion=null, bdRegionP=null;
@@ -323,7 +333,7 @@ async function bdRegionLoad(){
       for(const [k,[off,len]] of Object.entries(head.sections||{})){
         const sec=buf.subarray(base+off,base+off+len); sections.set(k,sec); any=true;
         if(k.startsWith('pub/country/')&&k.endsWith('.json')){ try{ const j=JSON.parse(new TextDecoder().decode(await gunzipBytes(sec)));
-          for(const [kk,v] of Object.entries(j.files||{})){
+          if(j.at) files.__at=Math.max(files.__at||0,+j.at||0); for(const [kk,v] of Object.entries(j.files||{})){
             if(kk==='pub/feeds.json'||kk==='pub/search.json') files[kk]=(files[kk]||[]).concat(v);
             else if(kk==='geo/index.json') files[kk]={countries:{...(files[kk]?.countries||{}),...(v.countries||{})}};
             else files[kk]=v; } }catch{} }
@@ -366,7 +376,7 @@ async function bdRegionLoad(){
     }
     if(!sections.size) return null;
     bdRegion={sections}; window.bdRegionSections=sections;
-    if(Object.keys(files).length){ bdStart={v:1,files}; try{ const g=files['pub/settings.json']||Object.values(files).find(v=>v&&v.showMapBtn!=null); if(g&&g.showMapBtn!=null) localStorage.setItem('bd_show_map_btn',g.showMapBtn?'1':'0') }catch{} } /* v388 : réglage Carte connu avant le premier calcul, sinon tracés téléchargés malgré carte désactivée */
+    if(Object.keys(files).length){ bdStart={v:1,at:files.__at||0,files}; bdMapApply(files,bdStart.at) } /* v388 : réglage Carte connu avant le premier calcul, sinon tracés téléchargés malgré carte désactivée */
     return bdStart;
   }catch{ return null }
 }
@@ -379,7 +389,7 @@ function bdStartLoad(){
       if(!r||!r.ok) return null;
       const j=await r.json();
       if(!j||typeof j.files!=='object') return null;
-      bdStart=j; try{ const g=j.files['pub/settings.json']||Object.values(j.files).find(v=>v&&v.showMapBtn!=null); if(g&&g.showMapBtn!=null) localStorage.setItem('bd_show_map_btn',g.showMapBtn?'1':'0') }catch{} /* v388 */
+      bdStart=j; bdMapApply(j.files,j.at); /* v388/v405 */
       for(const [k,v] of Object.entries(j.files)) if(/meta\.json$/.test(k)&&v&&+v.rtb>0){ try{ localStorage.setItem('bd_ttl',String(+v.rtb*864e5)) }catch{} break }
       return j;
     }catch{ return null }
@@ -2181,7 +2191,7 @@ function journeyHTML(it,i,tracked,suppressStartWalk=false){
     <div class="jr-top">
       ${ft?badge(ft,'main'):''}
       <div class="jr-mid"><div class="jr-dir">${esc(ft?.headsign||selDest?.name||'')}</div><div class="jr-stop">${esc(ft?.from?.name||'')}${(()=>{const h=trackHTML(ft?.from,ft);return h?' '+h:''})()}</div></div><div class="cd">${isPast?`<span class="cd-date past">${dmy(depAt)}</span>`:otherDay?`<span class="cd-date">${dmy(depAt)}</span>`:`<span class="cd-t" data-at="${+new Date(depAt)}">${fmtCd(+new Date(depAt))}</span>`}${isPast?'':dl>0?`<span class="late">+${dl} min</span>`:dl<0&&rt?`<span class="early">en avance ${Math.abs(dl)} min</span>`:rt?'<span class="ontime">à l\'heure</span>':'<span class="sched">horaire prévu</span>'}</div></div><div class="jr-times"><div class="tt"><b>${hm(depAt)}</b><small>${otherDay&&inMin>0?'<span class="dep-lbl">départ</span>':inMin<=0?(pastPick?'<span class="dep-lbl">départ</span>':'<span class="ontime">maintenant</span>'):inMin<60?'dans '+inMin+' min':''}${dl>0?` <span class="late">+${dl}′</span>`:''}</small></div><div class="tmid"><span class="tdur">${fmtDur(it.duration)}</span><i class="tline"></i><span class="tsub">${walk?`<svg class="walker" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true" style="vertical-align:-3px;margin-right:1px"><circle cx="13.5" cy="4" r="2"/><path d="M13 7.5c-1.2 0-2 .5-2.6 1.4L8 13l1.7 1 2-3.2.8 3.4L10 21h2.2l2-5 1.6 2.2V21H18v-3.8l-2.3-3.1-.6-2.8 1 1.5 3 1v-2l-2.2-.8-1.6-2.5c-.5-.7-1.3-1-2.3-1z"/></svg>${walk}′ · `:''}${it.transfers?it.transfers+' chgt'+(it.transfers>1?'s':'')+(()=>{const T=(it.legs||[]).filter(l=>l.mode!=='WALK');let w=0;for(let i=1;i<T.length;i++)w+=Math.max(0,(+new Date(T[i].startTime)-+new Date(T[i-1].endTime))/60000);const wk=(it.legs||[]).filter((l,i,a)=>l.mode==='WALK'&&i>0&&i<a.length-1).reduce((t,l)=>t+((+new Date(l.endTime)-+new Date(l.startTime))/60000||0),0);w=Math.round(Math.max(0,w-wk));return w?' · <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="vertical-align:-2px"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg> '+(w>=60?Math.floor(w/60)+' h '+String(w%60).padStart(2,'0'):w+' min'):''})():'Direct'}</span></div><div class="tt r"><b>${hm(it.endTime)}</b><small>arrivée${rt?' <span class="live"></span>':''}</small></div></div><div class="chain">${chain}${al.length?(()=>{const a=al.find(x=>x.cancel)||al.find(x=>x.repl)||al.find(x=>x.detour)||al.find(x=>x.works)||al[0];return `<button type="button" class="leg-al chain-al${a.cancel?' bad':''}" data-act="alerts" aria-label="Infos trafic"${al.length>1?` data-n="${al.length}"`:''}>${a.cancel?'⛔':a.detour?'↪︎':a.repl?'⚠️':a.works?'🚧':'⚠️'}</button>`})():''}</div><div class="legs">${alertDetails(al)}${legs}<div class="row jp-action-bar glass" style="margin-top:8px">
-      ${tracked?`<button class="btn ghost sm" data-act="untrack">Retirer du suivi</button>`:`<button class="btn sm" data-act="track">＋ Suivre ce parcours</button>`}${(()=>{const g=bdStart?.files?.['pub/settings.json']||Object.values(bdStart?.files||{}).find(v=>v&&v.showMapBtn!=null); if(g&&g.showMapBtn!=null){try{localStorage.setItem('bd_show_map_btn',g.showMapBtn?'1':'0')}catch{} return !!g.showMapBtn} try{return localStorage.getItem('bd_show_map_btn')!=='0'}catch{return true}})()?`<button class="btn ghost sm" data-act="map"><svg class="map-ic" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M20.5 3l-.16.03L15 5.1 9 3 3.36 4.9c-.21.07-.36.25-.36.48V20.5c0 .28.22.5.5.5l.16-.03L9 18.9l6 2.1 5.64-1.9c.21-.07.36-.25.36-.48V3.5c0-.28-.22-.5-.5-.5zM15 19l-6-2.11V5l6 2.11V19z"/></svg> Carte</button>`:``}</div></div></div>`;
+      ${tracked?`<button class="btn ghost sm" data-act="untrack">Retirer du suivi</button>`:`<button class="btn sm" data-act="track">＋ Suivre ce parcours</button>`}${bdMapOn()?`<button class="btn ghost sm" data-act="map"><svg class="map-ic" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M20.5 3l-.16.03L15 5.1 9 3 3.36 4.9c-.21.07-.36.25-.36.48V20.5c0 .28.22.5.5.5l.16-.03L9 18.9l6 2.1 5.64-1.9c.21-.07.36-.25.36-.48V3.5c0-.28-.22-.5-.5-.5zM15 19l-6-2.11V5l6 2.11V19z"/></svg> Carte</button>`:``}</div></div></div>`;
 }
 function bindJourneys(box,list,tracked){
   box.querySelectorAll('.jr:not(.walk-tile)').forEach(el=>el.onclick=e=>{
@@ -2992,7 +3002,7 @@ function renderWalkCardInstant(it,preciseKm){
   $('#walkInfo').innerHTML=distance+`<div class="walk-dep">${timing}</div>`;
 }
 
-async function openMap(it,walkLeg){ try{ bdCancelRelease() }catch{} /* v399 */ try{ const g=bdStart?.files?.['pub/settings.json']||Object.values(bdStart?.files||{}).find(v=>v&&v.showMapBtn!=null); if(g&&g.showMapBtn===false) return; if((!g||g.showMapBtn==null)&&localStorage.getItem('bd_show_map_btn')==='0') return }catch{} /* v334 : case Sources décochée = bouton Carte masqué et marches à pied n'ouvrent plus la carte (Chris) */ try{ bdCancelRelease() }catch{} window.bdCrumb&&bdCrumb('ouverture de la carte');
+async function openMap(it,walkLeg){ try{ bdCancelRelease() }catch{} /* v399 */ if(!bdMapOn()) return; /* v334 : case Sources décochée = bouton Carte masqué et marches à pied n'ouvrent plus la carte (Chris) */ try{ bdCancelRelease() }catch{} window.bdCrumb&&bdCrumb('ouverture de la carte');
  stopNav();mapStepSel=null;
   delayTarget=0; delayShown=null; vehShown=null; vehLegKey=''; if(nextStopMk){nextStopMk.remove();nextStopMk=null} apprMks.forEach(m=>m.remove()); apprMks.clear(); followVeh=false; $('#btnFollow')?.classList.remove('on');
   mapWalk=Number.isInteger(walkLeg)?walkLeg:null;
@@ -4115,7 +4125,7 @@ function walkRouteOSM(me,stop,free){ const k=walkKey(me,stop)+(free?'|x':''); if
   if(walkInFlight.size>=2) return Promise.race([...walkInFlight.values()]).catch(()=>{}).then(()=>walkRouteOSM(me,stop,free)); // déjà 2 calculs : on attend son tour (avant : ligne droite définitive)
   const p=walkRouteOSM0(me,stop,free).catch(()=>null).finally(()=>walkInFlight.delete(k)); walkInFlight.set(k,p); walkLast=p; return p }
 async function walkRouteOSM0(me,stop,free){ window.bdCrumb&&bdCrumb('calcul du chemin à pied');
-  try{ const g=bdStart?.files?.['pub/settings.json']||Object.values(bdStart?.files||{}).find(v=>v&&v.showMapBtn!=null); if(g&&g.showMapBtn===false) return null; if((!g||g.showMapBtn==null)&&localStorage.getItem('bd_show_map_btn')==='0') return null }catch{} /* v347 : carte désactivée = aucun téléchargement des chemins à pied (Chris) */
+  if(!bdMapOn()) return null; /* v347 : carte désactivée = aucun téléchargement des chemins à pied (Chris) */
   const crow=kmDist(me,[stop.lon,stop.lat]); if(crow>2.5||(!free&&crow<0.05)||crow<0.003) return null; /* free = correspondance en gare : aucune limite de distance ni de détour */ // moins de 50 m : ligne directe (évite les crochets inutiles)
   const k=walkKey(me,stop)+(free?'|x':''); if(osmWalkCache.has(k)) return osmWalkCache.get(k);
     // 1) données légères (trottoirs / chemins piétons uniquement) ; 2) tout le réseau, seulement si le niveau 1 ne suffit pas
