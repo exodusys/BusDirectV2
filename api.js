@@ -419,6 +419,7 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
   return [proj(A, p0), ...c.slice(p0 + 1, p1), proj(Z, p1)]; /* coupé à hauteur des arrêts de montée et de descente */
 }
 async function legShape(env, I, tr, r, B, i0, i1) {
+  try { if (typeof localStorage !== 'undefined' && localStorage.getItem('bd_show_map_btn') === '0') return null; } catch {} /* v388 : carte désactivée = aucun tracé téléchargé, OSM compris (avant : geoShape sans garde-fou, 8-12 régions geo par calcul, capture 01 h 26) */
   const st = tr[4], S = (j) => B.s[st[j][0]];
   // tracé de la source s'il est détaillé (il suit le vrai parcours du bus, ex. TPG) ; sinon celui posé sur la route / les voies
   const pf = await pfaedleShape(env, I, tr, B, i0, i1).catch(() => null);
