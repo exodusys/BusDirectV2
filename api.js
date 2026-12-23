@@ -51,6 +51,12 @@ async function info(env, id) {
    dests:0, « arrivée:aucune source », aucun départ (capture Chris 2026-12-23). */
 const EXTRA_FEEDS = new Set();
 async function ensureFeed(env, id) { if (!id) return null; const I = await info(env, id).catch(() => null); if (I) EXTRA_FEEDS.add(id); return I; }
+/* v392 : liste publique des sources installées (id, zone, nombre d'arrêts), lue
+   directement sur R2 public une seule fois par visite, et seulement quand un trajet
+   entre réseaux est tenté (planChain). Elle sert à découvrir la source intermédiaire
+   que le fichier pays des parcours sauvegardés ne contient pas. */
+let searchListP = null;
+const searchList = () => searchListP ||= fetch('https://pub-a30426a765f644d5abe4071160287a10.r2.dev/pub/search.json?cors=1').then((r) => r.ok ? r.json() : []).catch(() => []);
 async function infos(env) { const ids = [...new Set([...(await config(env)).filter((f) => f.kind === 'static').map((f) => f.id), ...EXTRA_FEEDS])];
   return (await Promise.all(ids.map((id) => info(env, id)))).filter(Boolean); }
 // Emplacement d'un fichier d'index : par empreinte de contenu (format 5) ou par dossier de version (formats 3-4)
@@ -730,13 +736,45 @@ async function planChain(env, q, first, t00) {
   if (!A || !B) { why.push('position inconnue ' + (A ? '' : 'départ ') + (B ? '' : 'arrivée')); return null; }
   const idOf0 = (v) => { const m = /^([^|@,]+)\|/.exec(String(v || '')); return m ? m[1] : null; };
   await Promise.all([ensureFeed(env, idOf0(q.get('fromPlace'))), ensureFeed(env, idOf0(q.get('toPlace')))]); /* v391 : moteurs départ et arrivée, même hors pays des parcours sauvegardés */
+  /* v392 : le départ arrive toujours en coordonnées (position ou dalle) et la source
+     intermédiaire n'est l'arrêt choisi ni au départ ni à l'arrivée : Munich → Genève
+     donnait origins:0, « départ: » vide, chaînes:0, alors que la SNCF (fr-83582, déjà
+     installée) couvre Munich et Genève ; Berlin Hbf (arrêt suédois) et Amsterdam-Centraal
+     (Eurostar) échouaient de même faute de passage SNCF. On découvre donc, dans la liste
+     publique des sources, la plus locale (plus petite zone, au moins 100 arrêts : écarte
+     les micro-sources type Eurostar 23 arrêts dont la zone couvre tout) couvrant le départ
+     et celle couvrant l'arrivée, si elles ne sont pas déjà connues : au plus 2 meta lus,
+     seulement dans ce calcul entre réseaux, aucun moteur téléchargé pour les découvrir. */
+  const altIds = new Set();
+  try {
+    const knownInfos = await infos(env), known = new Set(knownInfos.map((x) => x.id)), list = await searchList();
+    const ar = (x) => (x.bbox[2] - x.bbox[0]) * (x.bbox[3] - x.bbox[1]);
+    const covers = (x, P) => x.bbox && P.lat > x.bbox[0] && P.lat < x.bbox[2] && P.lon > x.bbox[1] && P.lon < x.bbox[3];
+    const candOf = (P) => (Array.isArray(list) ? list : []).filter((x) => x && x.id && Array.isArray(x.bbox) && (x.n || 0) >= 100 && !known.has(x.id) && covers(x, P)).sort((a, b) => ar(a) - ar(b))[0] || null;
+    /* rien à découvrir si deux sources connues couvrent déjà le départ (Genève → Munich
+       v391 : suisse + SNCF choisie, aucun appel en plus) ; sinon la source du départ
+       d'abord, celle de l'arrivée seulement si elle apporte autre chose (si celle du
+       départ couvre déjà l'arrivée, ex. SNCF Munich → Genève, une deuxième source
+       couvrant Genève n'ajouterait qu'un meta et un moteur à essayer) */
+    const candBAll = (Array.isArray(list) ? list : []).filter((x) => x && x.id && Array.isArray(x.bbox) && (x.n || 0) >= 100 && covers(x, B)).sort((a, b) => ar(a) - ar(b))[0] || null;
+    const need = knownInfos.filter((x) => covers(x, A)).length < 2 || (candBAll && candBAll.id !== idOf0(q.get('toPlace')) && !known.has(candBAll.id)); /* Berlin Hbf suédois / Amsterdam Eurostar : leur zone couvre Genève sur le papier, mais la source la plus locale couvrant l'arrivée est la SNCF, pas la choisie */
+    const candA = need ? candOf(A) : null, candB = need ? candOf(B) : null;
+    for (const cand of [candA, candB && candB !== candA && !(candA && covers(candA, B)) ? candB : null]) {
+      if (cand && await ensureFeed(env, cand.id)) { altIds.add(cand.id); known.add(cand.id); }
+    }
+    if (altIds.size) why.push('source intermédiaire:' + [...altIds].join('+'));
+  } catch {}
   const all = await infos(env), y = (x) => localYmd(x.tz, t00), live = all.filter((x) => !all.some((o) => o !== x && feedFam(o) === feedFam(x) && o.rt && x.rt && Math.min(...Object.keys(o.rt).map(Number)) <= y(x) && Math.min(...Object.keys(o.rt).map(Number)) > Math.min(...Object.keys(x.rt).map(Number))));
   const idOf = (v) => { const m = /^([^|@,]+)\|/.exec(String(v || '')); return m ? m[1] : null; }, oId = idOf(q.get('fromPlace')), dId = idOf(q.get('toPlace'));
   // source de l'arrêt choisi d'abord (ex. arrêt Eurostar), puis les sources dont la zone contient le point
   // la plus petite zone d'abord (réseau local avant les réseaux européens) ; la source de l'arrêt d'arrivée n'est jamais prise pour le départ
   const area = (x) => (x.bbox ? (x.bbox[2] - x.bbox[0]) * (x.bbox[3] - x.bbox[1]) : 1e9), byArea = (a, b) => area(a) - area(b);
-  const FD = [...live.filter((x) => x.id === dId), ...live.filter((x) => x.id !== dId && inBox(x, B, 0.05) && !inBox(x, A, 0.05)).sort(byArea)];
-  const FO = live.filter((x) => (oId ? x.id === oId : inBox(x, A, 0.05)) && !FD.includes(x)).sort(byArea);
+  /* v392 : la source intermédiaire découverte peut aussi porter le dernier tronçon
+     (Berlin Hbf suédois sans trajet final, mais SNCF jusqu'à Berlin Hbf-Lehrter) et
+     le premier (elle couvre le départ) : elle est donc but possible sans être exclue
+     du départ, contrairement à la source de l'arrêt choisi. */
+  const FD = [...live.filter((x) => x.id === dId || altIds.has(x.id)), ...live.filter((x) => x.id !== dId && !altIds.has(x.id) && inBox(x, B, 0.05) && !inBox(x, A, 0.05)).sort(byArea)];
+  const FO = live.filter((x) => (oId ? x.id === oId : inBox(x, A, 0.05)) && (!FD.includes(x) || altIds.has(x.id))).sort(byArea);
   { const cf = (await config(env)).filter((f) => f.kind === 'static'), inCfg = dId && cf.some((f) => f.id === dId), mi = dId && (await info(env, dId));
     why.push('sources:' + all.length + '/' + cf.length + ' · arrêt:' + (dId || 'point') + (dId ? (inCfg ? '' : ' (absente de la liste)') + (mi ? '' : ' (index absent)') + (mi && !mi.rt ? ' (sans moteur)' : '') : '')); }
   why.push('départ:' + FO.map((x) => x.id).join('+'), 'arrivée:' + (FD.map((x) => x.id + (x.rt && (x.rt[y(x)] || x.rt[addDays(y(x), 1)]) ? '' : '(pas de moteur ce jour)')).join('+') || 'aucune source'));
@@ -750,7 +788,8 @@ async function planChain(env, q, first, t00) {
       gws = E.X.s.map((s) => ({ name: s[1], lat: +s[2], lon: +s[3] })).filter((p) => isFinite(p.lat) && p.lat && inBox(fP, p, 0.05)).sort((x, y) => km(cur, x) + km(x, B) - km(cur, y) - km(y, B)).slice(0, 3); // gares sur le chemin de l'arrivée (moins de détour)
       gwCache.set(fP.id + '>' + fN.id + '@' + cur.lat.toFixed(2) + ',' + cur.lon.toFixed(2), gws); }
     for (const gw of gws) { if (Date.now() - T0 > 45e3) return null;
-      ONLY = fP.id; await engineLoad(env, t, [cur, gw]); const near = (await nearStops(env, gw, 5000, 1))[0]; if (!near) continue;
+      ONLY = fP.id; ACTIVE = new Set([fP.id]); /* v392 : nearStops filtre sur ACTIVE, resté sur la source du calcul initial : sans ça, aucun arrêt de la source de passage n'est trouvé dès qu'elle diffère (Munich → Genève via SNCF : « pas de passage » alors que Genève Cornavin est dans les deux sources) */
+      await engineLoad(env, t, [cur, gw]); const near = (await nearStops(env, gw, 5000, 1))[0]; if (!near) continue;
       const via = { name: near.s[1], lat: +near.s[2], lon: +near.s[3] }, a = km(cur, via) < 0.05 ? null : await sub(`${cur.lat},${cur.lon}`, `${via.lat},${via.lon}`, t, fP.id);
       if (km(cur, via) >= 0.05 && !a) continue;
       const tA = a ? +new Date(a.endTime) : t, w = km(via, gw) > 0.05 ? walkLeg(via, gw, tA) : null;
@@ -770,6 +809,7 @@ async function planChain(env, q, first, t00) {
   for (let it = 0, qi = 0; qi < Q.length && seqs.length < 25 && it < 20000; it++) { const path = Q[qi++], last = path.at(-1); /* v384 : curseur au lieu de shift() O(n) */
     if (path.length > 1 && goal.has(last.id)) { seqs.push(path); continue; } if (path.length >= 6) continue;
     for (const n of live) if (!path.includes(n) && touch(last, n) && !(FO.includes(n) && path.length > 0 && !goal.has(n))) Q.push([...path, n]); }
+  seqs.sort((a, b) => a.length - b.length || area(a.at(-1)) - area(b.at(-1))); /* v392 : à longueur égale, la source d'arrivée la plus locale d'abord (SNCF avant suédoise pour Berlin), le budget de 45 s ne part pas sur la chaîne la moins prometteuse */
   why.push('chaînes:' + seqs.length);
   for (const seq of seqs) { if (Date.now() - T0 > 45e3) { why.push('temps dépassé'); break; }
     const it = await tryChain(seq); if (!it) continue;
