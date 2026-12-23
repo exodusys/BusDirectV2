@@ -208,7 +208,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00400'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00402'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -1184,12 +1184,16 @@ async function nextDepartures(dest,from,onMore){
   const curs={prev:d.previousPageCursor||null,next:d.nextPageCursor||null};
   // affichage immédiat du premier calcul, le calcul +45 min complète ensuite
   if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all))));
-  if(onMore&&!window.__nearOff&&visCount(all)<5){ const t0=+(planTime||new Date());
-    const n=await plan(dest,new Date(t0+45*60e3),null,from,true,true).catch(()=>null);
-    if(n) all=nearestBoard(all.concat(onlyStop(n.itineraries))); } /* v394 : complétion +45 min gardée quand la liste est incomplète */
-  { let cur=d.nextPageCursor; const tEnd=Date.now()+15e3;
-    if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all)))); // premiers parcours affichés tout de suite, le reste complète la liste
-    for(let p=0;p<8&&cur&&visCount(all)<5&&Date.now()<tEnd;p++) /* v400 : compléter jusqu'à 5 atteignables, longue distance comprise (borné : 8 pages / 15 s) */{ try{ const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null }catch{break} } }    
+  /* v401 : compléter jusqu'à 5 atteignables AFFICHÉS, d'abord par pagination
+     (départs suivants, sans trou), le +45 min seulement si le curseur ne suffit
+     pas. Avant : +45 d'abord, trou entre le calcul initial et +45, et compteur
+     avant nearestBoard donc complétion parfois jamais déclenchée. */
+  { let cur=d.nextPageCursor; const tEnd=Date.now()+20e3;
+    for(let p=0;p<8&&cur&&visCount(all)<5&&Date.now()<tEnd;p++){ try{ const n=await plan(dest,planTime,cur,from); const before=visCount(all); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null; if(visCount(all)<=before&&!cur) break }catch{break} }
+    if(onMore&&visCount(all)<5&&!window.__nearOff){ const t0=+(planTime||new Date());
+      const n=await plan(dest,new Date(t0+45*60e3),null,from,true,true).catch(()=>null);
+      if(n) all=nearestBoard(all.concat(onlyStop(n.itineraries))); }
+    if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all)))); }    
   // Arrêt le plus proche activé : uniquement les parcours finissant à cet arrêt, aucun repli sur les autres arrêts
   all=nearestBoard(all);
   const out=await fin(cleanList(all)); out._cur=curs;
@@ -1486,7 +1490,7 @@ async function refreshMyTrip(){ // actualisation en direct de la course suivie
   const its=(await Promise.all(ids.map(id=>fetchTripItinerary(id).catch(()=>null)))).filter(Boolean); if(!its.length||selDest?.type!=='TRIP') return;
   lastJourneys=its; renderJourneyList();
 }
-let loadedFor=null, loading=false;
+let loadedFor=null, loading=false, rtPending=false; /* v402 */
 let jGen=0;
 async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdCrumb('recherche des parcours');
   if(!selDest||(loading&&!force)) return;    
@@ -1510,7 +1514,7 @@ async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdC
     /* pas de liste gardée en mémoire : chaque ouverture d'un parcours repart d'une recherche neuve (5 parcours) */
     const reqDest=selDest, reqFrom=selFrom;
     const data=await nextDepartures(selDest,selFrom,more=>{ if(gen!==jGen||selDest!==reqDest||selFrom!==reqFrom) return;
-      lastJourneys=nearestBoard(more._replace?more:mergeRefresh(lastJourneys,more)); renderJourneyList(); /* v394 : liste partielle remplacée par la meilleure chaîne, pas fusionnée */ try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
+      lastJourneys=nearestBoard((more._replace&&first)?more:mergeRefresh(lastJourneys,more)); renderJourneyList(); /* v402 : partiel fusionné dès qu'une liste existe (temps réel : avant, il remplaçait la liste complétée, 7 parcours → 2, vidéo Genève Aubert 23.12 16 h 47) ; remplacement seulement au premier calcul */ try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
     try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:data}))}catch{}
     if(gen!==jGen) return;    
     if(selDest!==reqDest||selFrom!==reqFrom){ if(first&&!lastJourneys.length) box.innerHTML=''; return }    
@@ -1524,7 +1528,7 @@ async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdC
   }catch(e){
     if(/connexion impossible/.test(window.planErr||'')) window.planErr+=' — vérifie la connexion et que les fichiers sont bien dans le compartiment R2 public';
     if(gen===jGen&&(first||!lastJourneys.length)) box.innerHTML='<div class="card glass empty">Les horaires BusDirect n’ont pas pu être lus dans le téléphone. Vérifie que des sources sont installées et indexées, puis appuie sur Maintenant pour réessayer.'+(window.planErr?'<div style="font-size:12px;opacity:.7;margin-top:8px">Détail : '+esc(window.planErr)+' · version '+BD_BUILD+'</div>':'')+'</div>'; }
-  finally{ if(gen===jGen){ loading=false; $('#jrHead').classList.remove('busy'); try{ if(lastJourneys.length&&lastJourneys.filter(reachOk).length<5) renderJourneyList() }catch{} if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>'; try{ bdScheduleRelease() }catch{} /* v398 : cache mémoire vidé après calcul, liste déjà affichée */ } }
+  finally{ if(gen===jGen){ loading=false; if(rtPending){ rtPending=false; topUp={k:'',n:0}; setTimeout(()=>{ if(!loading&&listOpen()) loadJourneys(true) },0); } $('#jrHead').classList.remove('busy'); try{ if(lastJourneys.length&&lastJourneys.filter(reachOk).length<5) renderJourneyList() }catch{} if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>'; try{ bdScheduleRelease() }catch{} /* v398 : cache mémoire vidé après calcul, liste déjà affichée */ } }
 }
 let shown=5;
 const jStart=it=>+new Date((firstTransit(it)||it.legs?.[0]||it).startTime);
@@ -1555,10 +1559,14 @@ function reachOk(it){ const ft=firstTransit(it); if(!ft) return false;
   const now=planTime?+planTime:Date.now();
   const walk=it.legs.slice(0,it.legs.indexOf(ft)).reduce((t,l)=>t+((+new Date(l.endTime)-+new Date(l.startTime))||0),0);
   return +new Date(ft.startTime)-walk>=now }
-const visCount=L=>fastOnly(cleanList(L).filter(connOk)).filter(reachOk).length;
+// v401 : compter les atteignables APRÈS nearestBoard (même ligne/direction :
+// seul l'arrêt de départ le plus proche reste). Avant, visCount comptait avant
+// ce filtre : 6 atteignables comptés, 4 affichés, aucune complétion déclenchée
+// (reproduit Genève→Thônex 23.12 16 h 33 : visCount 6, affichés 4).
+const visCount=L=>fastOnly(cleanList(nearestBoard(L)).filter(connOk)).filter(reachOk).length;
 let topUp={k:'',n:0};
 // une erreur sur un parcours ne doit plus figer toute la liste : on l'écarte et on réaffiche
-addEventListener('bd-rt-ready',()=>{ try{ if(selDest&&selDest.type!=='TRIP'&&lastJourneys?.length) loadJourneys(true); else if(lastJourneys?.length) renderJourneyList(); }catch{} try{ renderJourneyPage(); }catch{} }); // temps réel décodé après le premier affichage : recalcul pour l'appliquer tout de suite
+addEventListener('bd-rt-ready',()=>{ try{ if(loading){ rtPending=true; } else if(selDest&&selDest.type!=='TRIP'&&lastJourneys?.length){ topUp={k:'',n:0}; loadJourneys(true); } else if(lastJourneys?.length) renderJourneyList(); }catch{} try{ renderJourneyPage(); }catch{} }); // temps réel décodé après le premier affichage : recalcul pour l'appliquer tout de suite
 function renderJourneyList(){ try{ return renderJourneyList0() }catch(e){ console.error('liste',e);
   try{ lastJourneys=lastJourneys.filter(it=>it&&Array.isArray(it.legs)&&it.legs.length&&firstTransit(it)); return renderJourneyList0() }catch(e2){ const b=$('#journeys'); if(b) b.insertAdjacentHTML('afterbegin','<div class="card glass empty" style="font-size:12.5px">Erreur d’affichage : '+String(e2.message||e2).replace(/</g,'&lt;')+'</div>') } } }
 function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
@@ -1586,6 +1594,7 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   // (les grisés inattrapables au-dessus de la bande ne réduisent plus les 5).
   let needFut=5+Math.max(0,shown-5-Math.min(10,pastL.length)), seenReach=0;
   for(let i=0;i<futL.length&&seenReach<5;i++){ if(reachOk(futL[i])) seenReach++; if(seenReach>=5) needFut=Math.max(needFut,i+1) }
+  if(seenReach<5) needFut=Math.max(needFut,Math.min(futL.length,15)); /* v401 : moins de 5 atteignables chargés : tout montrer, la complétion ajoute la suite */
   const list=pastL.slice(-10).concat(futL.slice(0,Math.max(needFut,Math.min(30,needFut))));    
   let walkNode=null; $('#walkTile')?.remove();    
   { let wt=null; const want=walkWins;
@@ -1682,9 +1691,13 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   // temps réel qui rend un départ inattrapable), compléter automatiquement
   // par la pagination, borné à 4 essais par destination/heure.
   try{ if(selDest?.type!=='TRIP'&&listOpen()&&!loading&&!moreBusy&&futL.filter(reachOk).length<5&&lastJourneys.length){
-    const k=(selFrom?.uid||'me')+'>'+selDest.uid+'@'+(planTime?+planTime:'now');
+    /* v401 : essais remis à zéro chaque minute et quand le nombre
+       d'atteignables change (avant : 4 essais pour toute la visite, épuisés
+       par les réaffichages, puis plus aucune complétion). Pagination forcée :
+       révéler les parcours déjà chargés ne crée pas d'atteignables. */
+    const k=(selFrom?.uid||'me')+'>'+selDest.uid+'@'+(planTime?+planTime:Math.floor(Date.now()/60000))+':'+futL.filter(reachOk).length;
     if(topUp.k!==k) topUp={k,n:0};
-    if(topUp.n<4){ topUp.n++; setTimeout(()=>{ if(!loading&&!moreBusy&&listOpen()) loadMoreJourneys() },50) }
+    if(topUp.n<6){ topUp.n++; setTimeout(()=>{ if(!loading&&!moreBusy&&listOpen()) loadMoreJourneys(true) },50) }
   } }catch{}
 }
 let alignNow=false;
@@ -1779,6 +1792,7 @@ async function loadPastJourneys(){
  
 function followTimeBar(){
   if(!listOpen()||document.activeElement===$('#planTime')) return;
+  if(!planTime&&(loading||alignNow)){ const inp=$('#planTime'), v=toLocalInput(new Date()); if(inp&&inp.value!==v) inp.value=v; inp?.classList.remove('past','future','custom'); return } /* v402 : pas de saut d'heure pendant calcul/alignement (bandeau 17 h 00 puis 16 h 48, vidéo 23.12) */
   const tb=$('#timeBar'); if(!tb||tb.style.display==='none') return;
   const limit=tb.getBoundingClientRect().bottom+4;
   // bande « Maintenant » visible (pas d'heure choisie) : le bandeau affiche l'heure actuelle, pas celle du premier parcours
@@ -1806,9 +1820,9 @@ function animNew(){ // nouveaux trajets : glissent depuis le bas, en cascade
   const cards=[...document.querySelectorAll('#journeys > .jr')].slice(-5);
   cards.filter(c=>!c.dataset.shown).forEach((c,i)=>{c.dataset.shown=1;c.classList.add('pop')});  
 }
-async function loadMoreJourneys(){
+async function loadMoreJourneys(force){
   if(moreBusy||!selDest) return;
-  if(lastJourneys.length>(curList.length||shown)){ moreBusy=true; /* v400 : ne révéler que s'il reste des parcours non affichés, sinon aller chercher la suite */ $('#more')?.classList.add('busy');
+  if(!force&&lastJourneys.length>(curList.length||shown)){ moreBusy=true; /* v400 : ne révéler que s'il reste des parcours non affichés, sinon aller chercher la suite */ $('#more')?.classList.add('busy');
     await new Promise(r=>setTimeout(r,120));
     shown+=5; appending=true; renderJourneyList(); appending=false; animNew();
     moreBusy=false; $('#more')?.classList.remove('busy'); return }
