@@ -51,12 +51,6 @@ async function info(env, id) {
    dests:0, « arrivée:aucune source », aucun départ (capture Chris 2026-12-23). */
 const EXTRA_FEEDS = new Set();
 async function ensureFeed(env, id) { if (!id) return null; const I = await info(env, id).catch(() => null); if (I) EXTRA_FEEDS.add(id); return I; }
-/* v392 : liste publique des sources installées (id, zone, nombre d'arrêts), lue
-   directement sur R2 public une seule fois par visite, et seulement quand un trajet
-   entre réseaux est tenté (planChain). Elle sert à découvrir la source intermédiaire
-   que le fichier pays des parcours sauvegardés ne contient pas. */
-let searchListP = null;
-const searchList = () => searchListP ||= fetch('https://pub-a30426a765f644d5abe4071160287a10.r2.dev/pub/search.json?cors=1').then((r) => r.ok ? r.json() : []).catch(() => []);
 async function infos(env) { const ids = [...new Set([...(await config(env)).filter((f) => f.kind === 'static').map((f) => f.id), ...EXTRA_FEEDS])];
   return (await Promise.all(ids.map((id) => info(env, id)))).filter(Boolean); }
 // Emplacement d'un fichier d'index : par empreinte de contenu (format 5) ou par dossier de version (formats 3-4)
@@ -696,9 +690,9 @@ async function plan(env, q) {
   let t = t00, first = null, its = [], dbg = [];
   for (let k = 0, kk = 0; k < 16 && kk < 60 && its.length < WANT && t < t00 + 36 * 3600e3 && Date.now() - T0 < 35e3; kk++) { // créneaux vides (nuit) : non comptés dans la limite
     // 3 créneaux calculés en même temps (t, t+40 min, t+80 min) : plusieurs trajets par appel au lieu d'un seul
-    const run1 = async (tt) => { const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('time', new Date(tt).toISOString()); q2.set('searchWindow', '3600'); // créneaux d'1 h (3 en parallèle) : 2× moins de départs à examiner par créneau
+    const run1 = async (tt) => { const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('time', new Date(tt).toISOString()); q2.set('searchWindow', q.get('_sub') ? '43200' : '3600'); /* v392 : ne pas écraser l'horizon longue distance du sous-calcul */ // créneaux d'1 h (3 en parallèle) : 2× moins de départs à examiner par créneau
       return (await planAt(env, q2)).json().catch(() => null); };
-    const ST = 40 * 60e3, js = await Promise.all([t, t + ST, t + 2 * ST].map(run1)), j = js[0];
+    const ST = 40 * 60e3, js = await Promise.all((q.get('_sub') ? [t] : [t, t + ST, t + 2 * ST]).map(run1)), j = js[0]; /* v392 : un seul créneau en sous-calcul (3 créneaux longue distance saturaient le délai) */
     if (!j || j.error) return json(j || { error: 'erreur' });
     first ||= j; if (j.debug) dbg.push(j.debug);
     // un créneau suivant n'est gardé que s'il touche le précédent (aucun départ sauté entre les deux)
@@ -736,86 +730,80 @@ async function planChain(env, q, first, t00) {
   if (!A || !B) { why.push('position inconnue ' + (A ? '' : 'départ ') + (B ? '' : 'arrivée')); return null; }
   const idOf0 = (v) => { const m = /^([^|@,]+)\|/.exec(String(v || '')); return m ? m[1] : null; };
   await Promise.all([ensureFeed(env, idOf0(q.get('fromPlace'))), ensureFeed(env, idOf0(q.get('toPlace')))]); /* v391 : moteurs départ et arrivée, même hors pays des parcours sauvegardés */
-  /* v392 : le départ arrive toujours en coordonnées (position ou dalle) et la source
-     intermédiaire n'est l'arrêt choisi ni au départ ni à l'arrivée : Munich → Genève
-     donnait origins:0, « départ: » vide, chaînes:0, alors que la SNCF (fr-83582, déjà
-     installée) couvre Munich et Genève ; Berlin Hbf (arrêt suédois) et Amsterdam-Centraal
-     (Eurostar) échouaient de même faute de passage SNCF. On découvre donc, dans la liste
-     publique des sources, la plus locale (plus petite zone, au moins 100 arrêts : écarte
-     les micro-sources type Eurostar 23 arrêts dont la zone couvre tout) couvrant le départ
-     et celle couvrant l'arrivée, si elles ne sont pas déjà connues : au plus 2 meta lus,
-     seulement dans ce calcul entre réseaux, aucun moteur téléchargé pour les découvrir. */
-  const altIds = new Set();
-  try {
-    const knownInfos = await infos(env), known = new Set(knownInfos.map((x) => x.id)), list = await searchList();
-    const ar = (x) => (x.bbox[2] - x.bbox[0]) * (x.bbox[3] - x.bbox[1]);
-    const covers = (x, P) => x.bbox && P.lat > x.bbox[0] && P.lat < x.bbox[2] && P.lon > x.bbox[1] && P.lon < x.bbox[3];
-    const candOf = (P) => (Array.isArray(list) ? list : []).filter((x) => x && x.id && Array.isArray(x.bbox) && (x.n || 0) >= 100 && !known.has(x.id) && covers(x, P)).sort((a, b) => ar(a) - ar(b))[0] || null;
-    /* rien à découvrir si deux sources connues couvrent déjà le départ (Genève → Munich
-       v391 : suisse + SNCF choisie, aucun appel en plus) ; sinon la source du départ
-       d'abord, celle de l'arrivée seulement si elle apporte autre chose (si celle du
-       départ couvre déjà l'arrivée, ex. SNCF Munich → Genève, une deuxième source
-       couvrant Genève n'ajouterait qu'un meta et un moteur à essayer) */
-    const candBAll = (Array.isArray(list) ? list : []).filter((x) => x && x.id && Array.isArray(x.bbox) && (x.n || 0) >= 100 && covers(x, B)).sort((a, b) => ar(a) - ar(b))[0] || null;
-    const need = knownInfos.filter((x) => covers(x, A)).length < 2 || (candBAll && candBAll.id !== idOf0(q.get('toPlace')) && !known.has(candBAll.id)); /* Berlin Hbf suédois / Amsterdam Eurostar : leur zone couvre Genève sur le papier, mais la source la plus locale couvrant l'arrivée est la SNCF, pas la choisie */
-    const candA = need ? candOf(A) : null, candB = need ? candOf(B) : null;
-    for (const cand of [candA, candB && candB !== candA && !(candA && covers(candA, B)) ? candB : null]) {
-      if (cand && await ensureFeed(env, cand.id)) { altIds.add(cand.id); known.add(cand.id); }
-    }
-    if (altIds.size) why.push('source intermédiaire:' + [...altIds].join('+'));
-  } catch {}
+  /* v392 : réseaux intermédiaires du couloir. Sur l'iPhone, seule la source des
+     parcours sauvegardés (CH) + celle de l'arrêt choisi sont dans la liste :
+     chaînes:1, CH→LU direct impossible (pas de passage), CH→FR seul pour Berlin
+     (pas de trajet final depuis Saint-Louis). La simulation v391 chargeait toutes
+     les sources, d'où l'écart. On charge les meta des sources dont la zone touche
+     le couloir départ→arrivée (pub/search.json, déjà lu par la recherche). */
+  try { const so = await env.BUCKET.get('pub/search.json'), list = so ? await so.json().catch(() => []) : [];
+    const la0 = Math.min(A.lat, B.lat) - 2, la1 = Math.max(A.lat, B.lat) + 2, lo0 = Math.min(A.lon, B.lon) - 3, lo1 = Math.max(A.lon, B.lon) + 3;
+    const corridor = (Array.isArray(list) ? list : []).filter((x) => x && x.id && Array.isArray(x.bbox) && x.bbox[2] >= la0 && x.bbox[0] <= la1 && x.bbox[3] >= lo0 && x.bbox[1] <= lo1).map((x) => x.id);
+    await Promise.all([...new Set(corridor)].map((id) => ensureFeed(env, id))); } catch {}
   const all = await infos(env), y = (x) => localYmd(x.tz, t00), live = all.filter((x) => !all.some((o) => o !== x && feedFam(o) === feedFam(x) && o.rt && x.rt && Math.min(...Object.keys(o.rt).map(Number)) <= y(x) && Math.min(...Object.keys(o.rt).map(Number)) > Math.min(...Object.keys(x.rt).map(Number))));
   const idOf = (v) => { const m = /^([^|@,]+)\|/.exec(String(v || '')); return m ? m[1] : null; }, oId = idOf(q.get('fromPlace')), dId = idOf(q.get('toPlace'));
   // source de l'arrêt choisi d'abord (ex. arrêt Eurostar), puis les sources dont la zone contient le point
   // la plus petite zone d'abord (réseau local avant les réseaux européens) ; la source de l'arrêt d'arrivée n'est jamais prise pour le départ
   const area = (x) => (x.bbox ? (x.bbox[2] - x.bbox[0]) * (x.bbox[3] - x.bbox[1]) : 1e9), byArea = (a, b) => area(a) - area(b);
-  /* v392 : la source intermédiaire découverte peut aussi porter le dernier tronçon
-     (Berlin Hbf suédois sans trajet final, mais SNCF jusqu'à Berlin Hbf-Lehrter) et
-     le premier (elle couvre le départ) : elle est donc but possible sans être exclue
-     du départ, contrairement à la source de l'arrêt choisi. */
-  const FD = [...live.filter((x) => x.id === dId || altIds.has(x.id)), ...live.filter((x) => x.id !== dId && !altIds.has(x.id) && inBox(x, B, 0.05) && !inBox(x, A, 0.05)).sort(byArea)];
-  const FO = live.filter((x) => (oId ? x.id === oId : inBox(x, A, 0.05)) && (!FD.includes(x) || altIds.has(x.id))).sort(byArea);
+  /* v392 : zones publiées très larges (DE, SE, DK, NO couvrent Genève sur le papier) :
+     départ = source configurée/sauvegardée contenant le point, arrivée = source de
+     l'arrêt choisi d'abord ; sinon les chaînes partaient d'Eurostar/NL/SE et visaient
+     NO/DK, 25 chaînes absurdes avant la bonne (capture Berlin 07 h 33). */
+  const FD = [...live.filter((x) => x.id === dId), ...live.filter((x) => x.id !== dId && inBox(x, B, 0.05) && (area(x) < 300 || (x.stops || 0) > 50000)) /* v392 : DE (bbox fausse immense, 250 467 arrêts) doit pouvoir finir Berlin-Spandau, la SNCF n'y a aucune course ce jour */.sort(byArea)].slice(0, 4);
+  const cfgIds = new Set((await config(env)).filter((f) => f.kind === 'static').map((f) => f.id));
+  let FO = live.filter((x) => (oId ? x.id === oId : cfgIds.has(x.id) && inBox(x, A, 0.05)) && !FD.includes(x)).sort(byArea);
+  if (!FO.length) FO = live.filter((x) => inBox(x, A, 0.05) && !FD.includes(x)).sort(byArea).slice(0, 2);
   { const cf = (await config(env)).filter((f) => f.kind === 'static'), inCfg = dId && cf.some((f) => f.id === dId), mi = dId && (await info(env, dId));
     why.push('sources:' + all.length + '/' + cf.length + ' · arrêt:' + (dId || 'point') + (dId ? (inCfg ? '' : ' (absente de la liste)') + (mi ? '' : ' (index absent)') + (mi && !mi.rt ? ' (sans moteur)' : '') : '')); }
   why.push('départ:' + FO.map((x) => x.id).join('+'), 'arrivée:' + (FD.map((x) => x.id + (x.rt && (x.rt[y(x)] || x.rt[addDays(y(x), 1)]) ? '' : '(pas de moteur ce jour)')).join('+') || 'aucune source'));
-  const sub = async (from, to, tt, only) => { ONLY = only; const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('fromPlace', from); q2.set('toPlace', to); q2.set('time', new Date(tt).toISOString()); q2.set('want', '1'); q2.set('_sub', '1'); q2.delete('par');
+  const subCache = new Map(); /* v393 : mêmes sous-calculs demandés par plusieurs chaînes/gares : une seule fois */
+  const sub = async (from, to, tt, only) => { const sk = only + '|' + from + '>' + to + '@' + tt; if (subCache.has(sk)) return subCache.get(sk);
+    const r = await sub0(from, to, tt, only); subCache.set(sk, r); return r; };
+  const sub0 = async (from, to, tt, only) => { ONLY = only; const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('fromPlace', from); q2.set('toPlace', to); q2.set('time', new Date(tt).toISOString()); q2.set('want', '1'); q2.set('_sub', '1'); q2.set('searchWindow', '43200'); /* v392 : trajet final longue distance (Saint-Louis→Berlin > 5 h d'horizon avant) */ q2.delete('par');
     const j = await (await plan(env, q2)).json().catch(() => null); return j && j.itineraries && j.itineraries.length ? j.itineraries[0] : null; };
   const T0 = Date.now(), gwCache = new Map();
   // passage d'une source à la suivante : gare de la source suivante la plus proche du point actuel, avec un arrêt de la source actuelle à ≤ 5 km
-  const hop = async (fP, fN, cur, t) => {
+  const hopAll = async (fP, fN, cur, t) => { const out = [];
     let gws = gwCache.get(fP.id + '>' + fN.id + '@' + cur.lat.toFixed(2) + ',' + cur.lon.toFixed(2));
-    if (!gws) { ONLY = fN.id; await engineLoad(env, t, [cur]); const E = ENG.get(fN.id); if (!E || !E.X) { why.push(fN.id + ' : moteur non chargé'); return null; }
-      gws = E.X.s.map((s) => ({ name: s[1], lat: +s[2], lon: +s[3] })).filter((p) => isFinite(p.lat) && p.lat && inBox(fP, p, 0.05)).sort((x, y) => km(cur, x) + km(x, B) - km(cur, y) - km(y, B)).slice(0, 3); // gares sur le chemin de l'arrivée (moins de détour)
+    if (!gws) { ONLY = fN.id; await engineLoad(env, t, [cur]); const E = ENG.get(fN.id); if (!E || !E.X) { why.push(fN.id + ' : moteur non chargé ' + (ENGERR || '')); return out; }
+      /* v392 : progression réelle exigée — avant, Allaman (près de Genève) gagnait
+         au détour minimal et le trajet final échouait sans réessayer Saint-Louis. */
+      gws = E.X.s.map((s) => ({ name: s[1], lat: +s[2], lon: +s[3] })).filter((p) => isFinite(p.lat) && p.lat && inBox(fP, p, 0.05) && (km(p, B) < km(cur, B) * 0.92 || km(cur, p) > 60)).sort((x, y) => km(cur, x) + km(x, B) - km(cur, y) - km(y, B)).slice(0, 40); /* v392 : large vivier, filtré ensuite par arrêt proche dans la source actuelle */
       gwCache.set(fP.id + '>' + fN.id + '@' + cur.lat.toFixed(2) + ',' + cur.lon.toFixed(2), gws); }
-    for (const gw of gws) { if (Date.now() - T0 > 45e3) return null;
-      ONLY = fP.id; ACTIVE = new Set([fP.id]); /* v392 : nearStops filtre sur ACTIVE, resté sur la source du calcul initial : sans ça, aucun arrêt de la source de passage n'est trouvé dès qu'elle diffère (Munich → Genève via SNCF : « pas de passage » alors que Genève Cornavin est dans les deux sources) */
-      await engineLoad(env, t, [cur, gw]); const near = (await nearStops(env, gw, 5000, 1))[0]; if (!near) continue;
+    for (const gw of gws) { if (out.length >= 5 || Date.now() - T0 > 90e3) break;
+      ONLY = fP.id; await engineLoad(env, t, [cur, gw]); const near = (await nearStops(env, gw, 5000, 1))[0]; if (!near) continue;
       const via = { name: near.s[1], lat: +near.s[2], lon: +near.s[3] }, a = km(cur, via) < 0.05 ? null : await sub(`${cur.lat},${cur.lon}`, `${via.lat},${via.lon}`, t, fP.id);
-      if (km(cur, via) >= 0.05 && !a) continue;
+      if (km(cur, via) >= 0.05 && !a) { why.push(fP.id.slice(0,14)+'>'+fN.id.slice(0,14)+' via '+gw.name+' : sous-trajet absent'); continue; }
       const tA = a ? +new Date(a.endTime) : t, w = km(via, gw) > 0.05 ? walkLeg(via, gw, tA) : null;
-      return { legs: [...(a ? a.legs : []), ...(w ? [w] : [])], gw, t: (w ? +new Date(w.endTime) : tA) + 10 * 60e3 }; } // 10 min de marge à chaque gare de passage
-    return null; };
-  const tryChain = async (seq, tStart = t00) => { let cur = A, t = tStart; const legs = [];
-    for (let i = 0; i + 1 < seq.length; i++) { const h = await hop(seq[i], seq[i + 1], cur, t); if (!h) { why.push(seq.map((x) => x.id.slice(0, 14)).join('>') + ' : pas de passage ' + (i + 1)); return null; } legs.push(...h.legs); cur = h.gw; t = h.t; }
-    if (km(cur, B) < 0.5) { /* la gare de passage est déjà l'arrivée : fini (marche si besoin) */ if (km(cur, B) > 0.03) legs.push(walkLeg(cur, B, t - 10 * 60e3)); if (!legs.length) return null;
-      const st = legs[0].startTime, en = legs.at(-1).endTime; return { duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: legs.filter((l) => l.mode !== 'WALK').length - 1, legs, chain: seq.map((x) => x.id), via: cur.name }; }
-    const b = await sub(`${cur.lat},${cur.lon}`, `${B.lat},${B.lon}`, t, seq.at(-1).id); if (!b) { why.push(seq.map((x) => x.id.slice(0, 14)).join('>') + ' : pas de trajet final depuis ' + cur.name); return null; }
-    legs.push(...b.legs.filter((l, i) => !(i === 0 && l.mode === 'WALK' && l.distance < 60)));
-    const st = legs[0].startTime, en = legs.at(-1).endTime;
-    return { duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: legs.filter((l) => l.mode !== 'WALK').length - 1, legs, chain: seq.map((x) => x.id), via: cur.name }; };
+      out.push({ legs: [...(a ? a.legs : []), ...(w ? [w] : [])], gw, t: (w ? +new Date(w.endTime) : tA) + 10 * 60e3 }); } // 10 min de marge à chaque gare de passage
+    return out; };
+  const tryChain = async (seq, tStart = t00) => {
+    const rec = async (i, cur, t, legs) => {
+      if (i + 1 >= seq.length) {
+        if (km(cur, B) < 0.5) { const L = [...legs]; if (km(cur, B) > 0.03) L.push(walkLeg(cur, B, t - 10 * 60e3)); if (!L.length) return null;
+          return { duration: Math.round((new Date(L.at(-1).endTime) - new Date(L[0].startTime)) / 1000), startTime: L[0].startTime, endTime: L.at(-1).endTime, transfers: L.filter((l) => l.mode !== 'WALK').length - 1, legs: L, chain: seq.map((x) => x.id), via: cur.name }; }
+        const b = await sub(`${cur.lat},${cur.lon}`, `${B.lat},${B.lon}`, t, seq.at(-1).id);
+        if (!b) { why.push(seq.map((x) => x.id.slice(0, 14)).join('>') + ' : pas de trajet final depuis ' + cur.name); return null; }
+        const L = [...legs, ...b.legs.filter((l, j) => !(j === 0 && l.mode === 'WALK' && l.distance < 60))];
+        return { duration: Math.round((new Date(L.at(-1).endTime) - new Date(L[0].startTime)) / 1000), startTime: L[0].startTime, endTime: L.at(-1).endTime, transfers: L.filter((l) => l.mode !== 'WALK').length - 1, legs: L, chain: seq.map((x) => x.id), via: cur.name }; }
+      const opts = await hopAll(seq[i], seq[i + 1], cur, t);
+      if (!opts.length) { why.push(seq.map((x) => x.id.slice(0, 14)).join('>') + ' : pas de passage ' + (i + 1)); return null; }
+      for (const h of opts) { if (Date.now() - T0 > 90e3) return null; const r = await rec(i + 1, h.gw, h.t, [...legs, ...h.legs]); if (r) return r; } /* v392 : réessayer les autres gares de passage */
+      return null; };
+    return rec(0, A, tStart, []); };
   // Chaînes de moteurs à travers l'Europe : graphe des sources dont les zones se touchent, chemins les plus courts d'abord (jusqu'à 6 réseaux)
   const touch = (x, y) => !x.bbox || !y.bbox || !(x.bbox[2] < y.bbox[0] - 0.05 || y.bbox[2] < x.bbox[0] - 0.05 || x.bbox[3] < y.bbox[1] - 0.05 || y.bbox[3] < x.bbox[1] - 0.05);
   const seqs = [], goal = new Set(FD.map((x) => x.id)), Q = FO.map((x) => [x]);
   for (let it = 0, qi = 0; qi < Q.length && seqs.length < 25 && it < 20000; it++) { const path = Q[qi++], last = path.at(-1); /* v384 : curseur au lieu de shift() O(n) */
     if (path.length > 1 && goal.has(last.id)) { seqs.push(path); continue; } if (path.length >= 6) continue;
-    for (const n of live) if (!path.includes(n) && touch(last, n) && !(FO.includes(n) && path.length > 0 && !goal.has(n))) Q.push([...path, n]); }
-  seqs.sort((a, b) => a.length - b.length || area(a.at(-1)) - area(b.at(-1))); /* v392 : à longueur égale, la source d'arrivée la plus locale d'abord (SNCF avant suédoise pour Berlin), le budget de 45 s ne part pas sur la chaîne la moins prometteuse */
+    for (const n of live) if (!path.includes(n) && touch(last, n) && (goal.has(n.id) || !['SE','DK','NO','BY','LT','LV','FI','IE'].includes(n.country) || n.country === (FD[0] && FD[0].country)) /* v392 : pas d'intermédiaire scandinave/balte pour Berlin/Luxembourg */ && !(FO.includes(n) && path.length > 0 && !goal.has(n))) Q.push([...path, n]); }
+  seqs.sort((a, b) => (a.length - b.length) || (a.reduce((t, x) => t + Math.min(area(x), 400), 0) - b.reduce((t, x) => t + Math.min(area(x), 400), 0))); /* v392 : chaînes courtes et zones resserrées d'abord */
   why.push('chaînes:' + seqs.length);
-  for (const seq of seqs) { if (Date.now() - T0 > 45e3) { why.push('temps dépassé'); break; }
+  for (const seq of seqs) { if (Date.now() - T0 > 90e3) { why.push('temps dépassé'); break; }
     const it = await tryChain(seq); if (!it) continue;
     // trajets suivants avec la même chaîne de réseaux (départ 1 min après le précédent), tant qu'il reste du temps
     const out = [it]; const dep = (x) => +new Date((x.legs.find((l) => l.mode !== 'WALK') || x.legs[0]).startTime);
-    while (out.length < 5 && Date.now() - T0 < 45e3) { const nx = await tryChain(seq, dep(out.at(-1)) + 60e3); if (!nx || out.some((y) => y.startTime === nx.startTime && y.endTime === nx.endTime)) break; out.push(nx); }
+    while (out.length < 5 && Date.now() - T0 < 90e3) { const nx = await tryChain(seq, dep(out.at(-1)) + 60e3); if (!nx || out.some((y) => y.startTime === nx.startTime && y.endTime === nx.endTime)) break; out.push(nx); }
     out.sort((a, b) => new Date(a.endTime) - new Date(b.endTime) || new Date(a.startTime) - new Date(b.startTime));
     return { ...first, itineraries: out, nextPageCursor: iso(Math.max(...out.map(dep)) + 60e3), debug: { ...first.debug, chain: it.chain.join(' → ') } }; }
   return null;
@@ -837,7 +825,7 @@ async function planAt(env, q) {
   const from = await parsePlace(env, q.get('fromPlace')), to = await parsePlace(env, q.get('toPlace'));
   await engineLoad(env, t0, [from, to]); // (si la demande ne donnait que des identifiants d'arrêts)
   if (!from || !to) return json({ error: 'lieu inconnu' }, 400);
-  const n = Math.min(+q.get('numItineraries') || 6, 12), win = Math.min(+q.get('searchWindow') || 5400, 7200) * 1000;
+  const n = Math.min(+q.get('numItineraries') || 6, 12), win = Math.min(+q.get('searchWindow') || 5400, q.get('_sub') ? 43200 : 7200) * 1000; /* v392 : horizon longue distance en sous-calcul de chaîne */
   const preMax = +q.get('maxPreTransitTime') || 900, postMax = q.get('maxPostTransitTime') != null ? +q.get('maxPostTransitTime') : 900;
   const strip = ({ ref, ...p }) => p;
   const res = { from: strip(from), to: strip(to), itineraries: [], direct: [] };
@@ -860,7 +848,7 @@ async function planAt(env, q) {
   if (!from.ref) origins = origins.filter((o, i) => i === 0 || o.d <= NR);
   if (from.ref && !origins.some((o) => refKey(o) === refKey(from.ref))) origins.unshift(from.ref);
   const dests = new Map();
-  for (const d of await nearStops(env, to, postMax === 0 ? 30 : NR, 80)) dests.set(refKey(d), d); // 80 quais : en centre-ville (Bel-Air, Rive…) les arrêts voisins ne sont plus coupés
+  for (const d of await nearStops(env, to, postMax === 0 ? 30 : (q.get('_sub') && directM > 50000 ? 20000 : NR), 80)) /* v392 : arrivée longue distance = gare de la ville (Berlin Hbf pour Spandau, aucune course SNCF à Spandau ce jour) */ dests.set(refKey(d), d); // 80 quais : en centre-ville (Bel-Air, Rive…) les arrêts voisins ne sont plus coupés
   if (to.ref) dests.set(refKey(to.ref), to.ref);
   const dbg = res.debug = { origins: origins.length, dests: dests.size, oF: [...new Set(origins.map((o) => o.I.id))].join(','), dF: [...new Set([...dests.values()].map((d) => d.I.id))].join(','), eng: [...ENG.keys()].join(',') || 'aucun', ...(ENGERR ? { engErr: ENGERR } : {}) }; // diagnostic affiché si aucun trajet
   if (!origins.length || !dests.size) return json(res);
@@ -1069,7 +1057,17 @@ async function pmap(list, fn, conc = 64) { // 64 fichiers lus en même temps (av
 }
 
 // ---------- Moteur rapide : RAPTOR sur l'horaire compact d'un jour (fichier « rt » préparé par l'indexation, format 10) ----------
-const rtMem = new Map(), ENGDAYS = new Map(); let ENGERR = ''; // ENGDAYS : moteurs réduits par jour (téléphone), pour retrouver une course de la veille ou du lendemain // dernière erreur de chargement du moteur (diagnostic)
+const rtMem = new Map(), ENGDAYS = new Map(); let ENGERR = '';
+/* v393 : cache moteur LRU multi-sources. Avant, charger FR/LU évinçait CH (et
+   inversement) : la chaîne longue distance redécodait les mêmes packs toutes
+   les ~0,23 s (journal 2026-12-23 07 h 52, 200 358 courses CH relues en boucle).
+   On garde jusqu'à 6 sources / 600 000 courses du jour, éviction LRU seulement. */
+const lruTouch = (m, k) => { const v = m.get(k); if (v !== undefined) { m.delete(k); m.set(k, v); } return v; };
+const lruPrune = (m, max, keep) => { while (m.size > max) { const k = m.keys().next().value; if (k === keep) break; m.delete(k); } };
+function engDaysKeep(id) { lruTouch(ENGDAYS, id);
+  const total = () => [...ENGDAYS.values()].reduce((t, L) => t + L.reduce((u, d) => u + (d.nTr || 0), 0), 0);
+  while (ENGDAYS.size > 1 && (ENGDAYS.size > 6 || total() > 600000)) { const old = ENGDAYS.keys().next().value; if (old === id) break;
+    ENGDAYS.delete(old); ENG.delete(old); for (const k of [...rtMem.keys()]) if (k.startsWith(`idx/${old}/o/`)) rtMem.delete(k); } } // ENGDAYS : moteurs réduits par jour (téléphone), pour retrouver une course de la veille ou du lendemain // dernière erreur de chargement du moteur (diagnostic)
 // Horaire compact v2 (entiers variables + différences) → tableaux du moteur
 const ub64 = (b) => { const t = atob(b), u = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) u[i] = t.charCodeAt(i); return u; };
 const col64 = (c) => { if (!c) return null; const u = ub64(c.b); return c.w === 2 ? new Uint16Array(u.buffer, 0, u.length >> 1) : new Uint32Array(u.buffer, 0, u.length >> 2); };
@@ -1078,12 +1076,11 @@ const stopRows = (S) => { const G = S.g || 10, IH = S.ih ? col64({ w: 4, b: S.ih
   for (let i = 0; i < s.length; i++) { const la = S.la[i], lo = S.lo[i]; s[i] = [IH ? (IH[i] ? '#' + IH[i] : '') : S.id[i], S.names[S.n[i]], la, lo, S.p[i], S.kx[i] || (Math.floor(la * G) + '_' + Math.floor(lo * G))]; } return s; };
 // v5 : fichier commun des arrêts, lignes, directions et temps de changement (un seul par horaire, gardé en mémoire)
 const BASEMEM = new Map();
-function baseX(env, I, hb) { const k = I.id + '|' + hb; let p = BASEMEM.get(k); if (p) return p;
+function baseX(env, I, hb) { const k = I.id + '|' + hb; let p = lruTouch(BASEMEM, k); if (p) return p;
   p = (async () => { if (typeof window !== 'undefined' && window.bdCrumb) window.bdCrumb('moteur : arrêts et lignes (fichier commun ' + hb + ')'); const o = await env.BUCKET.get(`idx/${I.id}/o/${hb}.json`); if (!o) { ENGERR = I.id + ' : fichier commun absent (' + hb + ')'; return null; }
     const J = JSON.parse(new TextDecoder().decode(await bytesOf(o))), s = stopRows(J.s); let chg = null; if (J.c) { chg = new Int32Array(s.length); for (const [g, t] of Object.entries(J.c)) chg[+g] = t; }
     return { s, r: J.r, h: J.h, c: null, chg }; })();
-  if (typeof window !== 'undefined') for (const x of [...BASEMEM.keys()]) if (x.startsWith(I.id + '|')) BASEMEM.delete(x); /* téléphone : un seul fichier commun par horaire */
-  BASEMEM.set(k, p); p.then((v) => { if (!v) BASEMEM.delete(k); }, () => BASEMEM.delete(k)); return p; }
+  BASEMEM.set(k, p); if (typeof window !== 'undefined') lruPrune(BASEMEM, 32, k); /* v393 : ne plus évincer les bases des autres sources */ p.then((v) => { if (!v) BASEMEM.delete(k); }, () => BASEMEM.delete(k)); return p; }
 const XMEM = new Map(); /* arrêts et lignes déjà lus, par fichier : un même fichier lu pour deux jours ne les relit pas (≈ 20 Mo de moins) */
 function rtDecode(u, ymd, xk, keepList) {
   // ymd (téléphone) : seules les courses de ce jour sont gardées, lues directement dans le fichier (aucun tableau de tous les jours, aucune copie)
@@ -1130,7 +1127,7 @@ function rtDecode(u, ymd, xk, keepList) {
   const srR = new Int32Array(nRS), srP = new Int32Array(nRS), fill = srO.slice(0, nS);
   for (let r = 0; r < R; r++) for (let i = rSO[r]; i < rSO[r + 1]; i++) { const o = fill[rStops[i]]++; srR[o] = r; srP[o] = i - rSO[r]; }
   let X = null;
-  if (ver >= 4) { const L = get(); if (xk && XMEM.has(xk)) { X = XMEM.get(xk); q += L; CR('moteur : arrêts et lignes déjà en mémoire'); } else { CR('moteur : arrêts et lignes (' + Math.round(L / 1024) + ' Ko)'); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L; }
+  if (ver >= 4) { const L = get(); if (xk && XMEM.has(xk)) { X = lruTouch(XMEM, xk); q += L; CR('moteur : arrêts et lignes déjà en mémoire'); } else { CR('moteur : arrêts et lignes (' + Math.round(L / 1024) + ' Ko)'); X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))); q += L; }
     if (X && X.v === 5) { X = { b: X.b, t: null, tc: tripCols(X.t) }; } /* arrêts et lignes : fichier commun (baseX) */
     else if (X && (X.v === 2 || X.v === 3 || X.v === 4)) {
       const ub = (b) => { const t = atob(b), u = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) u[i] = t.charCodeAt(i); return u; }, col = (c) => { if (!c) return null; const u = ub(c.b); return c.w === 2 ? new Uint16Array(u.buffer, 0, u.length >> 1) : new Uint32Array(u.buffer, 0, u.length >> 2); };
@@ -1138,7 +1135,7 @@ function rtDecode(u, ymd, xk, keepList) {
       for (let i = 0; i < s.length; i++) { const la = S.la[i], lo = S.lo[i]; s[i] = [IH ? (IH[i] ? '#' + IH[i] : '') : S.id[i], S.names[S.n[i]], la, lo, S.p[i], S.kx[i] || (Math.floor(la * G) + '_' + Math.floor(lo * G))]; }
       const T = X.t, cp = []; if (T.nlo) { const lo = col({ w: 4, b: T.nlo }), hi = ub(T.nhi), n = new Float64Array(lo.length); for (let i = 0; i < n.length; i++) n[i] = hi[i] * 4294967296 + lo[i]; const shc = col(T.sh); X = { s, r: X.r, h: X.h, t: null, tc: { n, r: col(T.r), h: col(T.h), sh: shc, sh1: !!shc }, c: X.c }; } else if (T.n) { X = { s, r: X.r, h: X.h, t: null, tc: { n: Float64Array.from(T.n), r: T.r, h: T.h, sh: T.sh }, c: X.c }; } else { let prev = ''; for (let i = 0; i < T.s.length; i++) { const id = prev.slice(0, T.p[i]) + T.s[i]; if (!(i & 63)) cp.push(id); prev = id; }
       X = { s, r: X.r, h: X.h, t: null, tc: { p: T.p, s: T.s, r: T.r, h: T.h, sh: T.sh, cp }, c: X.c }; } } }
-  if (xk && X && !XMEM.has(xk)) { XMEM.set(xk, X); while (XMEM.size > (typeof window !== 'undefined' ? 1 : 2)) XMEM.delete(XMEM.keys().next().value); }
+  if (xk && X && !XMEM.has(xk)) { XMEM.set(xk, X); lruPrune(XMEM, typeof window !== 'undefined' ? 6 : 2, xk); /* v393 */ }
   let chg = null; if (X && X.c) { chg = new Int32Array(nS); for (const [g, t] of Object.entries(X.c)) chg[+g] = t; }
   CR('moteur : prêt');
   return { nS, R, nTr: NT, rSO, rStops, rTO: nR, tTi: nTi, tSh: nSh, rHO: nH, tm, tmU: 60, srO, srR, srP, trO, trTo, trSec, days: keep ? null : days, gmap, X, chg };
@@ -1280,25 +1277,23 @@ async function rtData0(env, I, ymd) {
     const want = ZSET.get(I.id); if (typeof window !== 'undefined' && (!want || !want.size)) return ENG.get(I.id) || null; /* v375 : jamais toutes les régions sur le téléphone */
     let zs = Object.keys(h).filter((z) => !want || want.has(z)); if (!zs.length) return null;
     const hs = await Promise.all(zs.map((z) => rtPick(env, I, ymd, z))), mk = 'z:' + I.id + ':' + hs.slice().sort().join(',');
-    let pm = rtMem.get(mk);
-    if (!pm && typeof window !== 'undefined') for (const k of [...rtMem.keys()]) if (k.startsWith('z:')) rtMem.delete(k); // téléphone : un seul assemblage de régions gardé
+    let pm = lruTouch(rtMem, mk); /* v393 : plusieurs assemblages gardés, LRU */
     if (!pm) { pm = Promise.all(hs.map((x) => rtFile(env, I, x, ymd))).then((L) => { L = L.filter(Boolean); const D = L.length > 1 ? rtMerge(L) : L[0] || null; if (D && D.X) ENG.set(I.id, D); return D; });
       rtMem.set(mk, pm); pm.catch(() => rtMem.delete(mk)); }
     return pm; }
   return rtFile(env, I, h, ymd);
 }
 async function rtFile(env, I, h, ymd) {
-  const PH = typeof window !== 'undefined' && ymd, key = `idx/${I.id}/o/${h}.json` + (PH ? '|' + ymd : ''); let p = rtMem.get(key);
-  if (!p) { p = (async () => { if (typeof window !== 'undefined' && window.bdCrumb) window.bdCrumb('moteur : lecture ' + h); if (String(h).includes('@')) { const D = await rtPackFile(env, I, h, ymd); if (D && PH) { D.xk = h; for (const k of [...rtMem.keys()]) if (k.startsWith('idx/') && !k.startsWith(`idx/${I.id}/o/`)) rtMem.delete(k); for (const id of [...ENGDAYS.keys()]) if (id !== I.id) { ENGDAYS.delete(id); ENG.delete(id); } const L = (ENGDAYS.get(I.id) || []).filter((d) => d.xk !== h); /* v344 : garder les 2 morceaux/jours du même flux, sinon relecture en boucle @0/@1 et plantage mémoire (journal 2026-12-21 20 h 09) */ L.push(D); while (L.length > 2) L.shift() /* v386 : retour v373, 2 jours/morceaux en mémoire */; ENGDAYS.set(I.id, L); } if (D && D.X) ENG.set(I.id, D); return D; } /* v375 : jours × régions */
+  const PH = typeof window !== 'undefined' && ymd, key = `idx/${I.id}/o/${h}.json` + (PH ? '|' + ymd : ''); let p = lruTouch(rtMem, key); /* v393 : hit = aucun redécodage */
+  if (!p) { p = (async () => { if (typeof window !== 'undefined' && window.bdCrumb) window.bdCrumb('moteur : lecture ' + h); if (String(h).includes('@')) { const D = await rtPackFile(env, I, h, ymd); if (D && PH) { D.xk = h; const L = (ENGDAYS.get(I.id) || []).filter((d) => d.xk !== h); /* v393 : autres sources gardées */ /* v344 : garder les 2 morceaux/jours du même flux, sinon relecture en boucle @0/@1 et plantage mémoire (journal 2026-12-21 20 h 09) */ L.push(D); while (L.length > 2) L.shift() /* v386 : 2 jours/morceaux par source */; ENGDAYS.set(I.id, L); engDaysKeep(I.id); } if (D && D.X) ENG.set(I.id, D); return D; } /* v375 : jours × régions */
     const o = await env.BUCKET.get(key.split('|')[0]); if (!o) { ENGERR = I.id + ' : fichier moteur absent (' + h + ')'; return null; } const u = await bytesOf(o);
       if (I.rtv === 2) { let D; try { D = rtDecode(u, PH ? ymd : undefined, PH ? h : undefined); } catch (e) { ENGERR = I.id + ' décodage (' + u.length + ' o) : ' + e.message; throw e; } if (D && PH && D.days) { try { D = rtCompact(D, ymd) || D; } catch (e) { ENGERR = I.id + ' réduction : ' + e.message; } }
       if (D && D.X && D.X.b && !D.X.s) { const BX = await baseX(env, I, D.X.b); if (!BX) return null; D.X = { s: BX.s, r: BX.r, h: BX.h, t: null, tc: D.X.tc, c: null }; D.chg = BX.chg; } /* v5 : arrêts et lignes du fichier commun */
-      if (D && PH) { D.xk = h; /* téléphone : un seul fichier moteur en mémoire → les jours lus dans un autre fichier sont oubliés */ for (const k of [...rtMem.keys()]) if (k.startsWith('idx/') && !k.startsWith(`idx/${I.id}/o/${h}.json`)) rtMem.delete(k); /* tous horaires confondus (2026 et 2027) : un seul fichier en mémoire */ for (const id of [...ENGDAYS.keys()]) if (id !== I.id) { ENGDAYS.delete(id); ENG.delete(id); }
-        const L = (ENGDAYS.get(I.id) || []).filter((d) => d.xk === h); L.push(D); while (L.length > 2) L.shift(); ENGDAYS.set(I.id, L); } if (D && D.X) ENG.set(I.id, D); return D; }
+      if (D && PH) { D.xk = h; const L = (ENGDAYS.get(I.id) || []).filter((d) => d.xk === h); L.push(D); while (L.length > 2) L.shift(); ENGDAYS.set(I.id, L); engDaysKeep(I.id); } /* v393 */ if (D && D.X) ENG.set(I.id, D); return D; }
       const a = new Int32Array(u.buffer, u.byteOffset, u.byteLength >> 2);
       const np = a[0], sec = (i) => a.subarray(a[1 + i], i + 1 < np ? a[2 + i] : a.length);
       const c = sec(0); return { nS: c[0], R: c[1], nTr: c[2], rSO: sec(1), rStops: sec(2), rTO: sec(3), tTi: sec(4), tSh: sec(5), rHO: sec(6), tm: sec(7), tmU: 1, srO: sec(8), srR: sec(9), srP: sec(10), trO: sec(11), trTo: sec(12), trSec: sec(13) }; })();
-    rtMem.set(key, p); while (rtMem.size > (typeof window !== 'undefined' ? 3 : 24)) rtMem.delete(rtMem.keys().next().value); /* téléphone : peu d'horaires décodés en mémoire (plantages Safari) */ p.catch(() => rtMem.delete(key)); }
+    rtMem.set(key, p); lruPrune(rtMem, typeof window !== 'undefined' ? 12 : 24, key); /* v393 : 6 sources × 2 jours, LRU */ p.catch(() => rtMem.delete(key)); }
   return p;
 }
 // ---------- Fichier unique de 6 mois : lecture par plages (HTTP Range) de 3 morceaux Brotli : base, courses communes, semaine ----------
@@ -1306,10 +1301,9 @@ let brotliP = null; const unbr = async (u, enc) => { if (enc === 'gzip') return 
   brotliP ||= import('./brotli.js'); return (await brotliP).brotliDecode(u); };
 async function rangeOf(env, key, off, len) { if (env.range) return env.range(key, off, len); const o = await env.BUCKET.get(key, { range: { offset: off, length: len } }); return o ? new Uint8Array(await o.arrayBuffer()) : null; }
 const PACKMEM = new Map(); // morceaux décompressés gardés : base (arrêts, lignes) et courses communes, un seul fichier à la fois
-async function packPart(env, I, HF, name, ol, enc) { const k = I.id + '|' + HF + '|' + name; let p = PACKMEM.get(k); if (p) return p;
-  if (typeof window !== 'undefined') while (PACKMEM.size > 8) /* v386 : retour v373 */ PACKMEM.delete(PACKMEM.keys().next().value); /* v375 : plusieurs régions gardées */
+async function packPart(env, I, HF, name, ol, enc) { const k = I.id + '|' + HF + '|' + name; let p = lruTouch(PACKMEM, k); if (p) return p; /* v393 */
   p = (async () => { const u = await rangeOf(env, `idx/${I.id}/o/${HF}.json`, ol[0], ol[1]); if (!u || u.length !== ol[1]) throw new Error('lecture partielle impossible (' + name + ')'); return unbr(u, enc); })();
-  PACKMEM.set(k, p); p.catch(() => PACKMEM.delete(k)); return p; }
+  PACKMEM.set(k, p); if (typeof window !== 'undefined') lruPrune(PACKMEM, 16, k); p.catch(() => PACKMEM.delete(k)); return p; } /* v393 : morceaux de 4 sources */
 async function rtPackFile(env, I, h, ymd) {
   const [HF, ks] = String(h).split('@'), k = +ks, P = I.rtPacks && I.rtPacks[HF]; if (!P || !P.w[k]) { ENGERR = I.id + ' : morceau ' + h + ' absent du meta'; return null; }
   const CR = typeof window !== 'undefined' && window.bdCrumb ? window.bdCrumb : () => {};
@@ -1339,12 +1333,12 @@ async function rtPackFile(env, I, h, ymd) {
   const [ub, ug, uw, uc] = parts ? [parts[0], parts[1], parts[2], parts[3]]
     : await Promise.all([packPart(env, I, HF, 'b', P.b, P.enc), packPart(env, I, HF, 'g', P.g, P.enc), packPart(env, I, HF, 'w' + k, P.w[k], P.enc), P.c ? packPart(env, I, HF, 'c', P.c, P.enc) : null]);
   // base (arrêts, lignes, directions, changements)
-  let BX = BASEMEM.get(I.id + '|' + HF); if (!BX) { const J = JSON.parse(new TextDecoder().decode(ub)), st = stopRows(J.s); let chg = null; if (J.c) { chg = new Int32Array(st.length); for (const [g, t] of Object.entries(J.c)) chg[+g] = t; } BX = { s: st, r: J.r, h: J.h, chg }; if (typeof window !== 'undefined') while (BASEMEM.size > 24) BASEMEM.delete(BASEMEM.keys().next().value); BASEMEM.set(I.id + '|' + HF, BX); /* v375 */ }
+  let BX = lruTouch(BASEMEM, I.id + '|' + HF); if (!BX) { const J = JSON.parse(new TextDecoder().decode(ub)), st = stopRows(J.s); let chg = null; if (J.c) { chg = new Int32Array(st.length); for (const [g, t] of Object.entries(J.c)) chg[+g] = t; } BX = { s: st, r: J.r, h: J.h, chg }; BASEMEM.set(I.id + '|' + HF, BX); if (typeof window !== 'undefined') lruPrune(BASEMEM, 32, I.id + '|' + HF); } /* v393 */
   // morceau de la semaine : liste des courses communes de chaque jour, puis les courses propres à la semaine
   let q = 0; const get = () => { let x = 0, s = 0, b; do { b = uw[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; };
   const nd = get(); let keepG = null;
   if (uc) { /* calendrier : courses communes du jour = couples (service, décalage) actifs ce jour-là */
-    let C = BASEMEM.get(I.id + '|' + HF + '|c'); if (!C) { const J = JSON.parse(new TextDecoder().decode(uc)), pb = ub64(J.p), cb = ub64(J.c); C = { d0: J.d0, nd: J.nd, bpp: (J.nd + 7) >> 3, p: J.w === 2 ? new Uint16Array(pb.buffer, 0, pb.length >> 1) : new Uint32Array(pb.buffer, 0, pb.length >> 2), c: cb }; BASEMEM.set(I.id + '|' + HF + '|c', C); }
+    let C = lruTouch(BASEMEM, I.id + '|' + HF + '|c'); if (!C) { const J = JSON.parse(new TextDecoder().decode(uc)), pb = ub64(J.p), cb = ub64(J.c); C = { d0: J.d0, nd: J.nd, bpp: (J.nd + 7) >> 3, p: J.w === 2 ? new Uint16Array(pb.buffer, 0, pb.length >> 1) : new Uint32Array(pb.buffer, 0, pb.length >> 2), c: cb }; BASEMEM.set(I.id + '|' + HF + '|c', C); }
     const D0 = (y) => Date.UTC(Math.floor(y / 10000), Math.floor(y / 100) % 100 - 1, y % 100), di = Math.round((D0(+ymd) - D0(C.d0)) / 864e5);
     if (di >= 0 && di < C.nd) { const out = []; const by = di >> 3, bit = 1 << (di & 7); for (let i = 0; i < C.p.length; i++) if (C.c[C.p[i] * C.bpp + by] & bit) out.push(i); keepG = Int32Array.from(out); } }
   for (let d = 0; d < nd; d++) { const y = get(), c = get(), a = y === ymd ? new Int32Array(c) : null; let pp = 0; for (let i = 0; i < c; i++) { pp += get(); if (a) a[i] = pp; } if (a) keepG = a; }
