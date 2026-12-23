@@ -208,7 +208,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00399'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00400'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -1184,12 +1184,12 @@ async function nextDepartures(dest,from,onMore){
   const curs={prev:d.previousPageCursor||null,next:d.nextPageCursor||null};
   // affichage immédiat du premier calcul, le calcul +45 min complète ensuite
   if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all))));
-  if(onMore&&!window.__nearOff&&visCount(all)<5&&!all.some(it=>(it.duration||0)>6*3600)){ const t0=+(planTime||new Date());
+  if(onMore&&!window.__nearOff&&visCount(all)<5){ const t0=+(planTime||new Date());
     const n=await plan(dest,new Date(t0+45*60e3),null,from,true,true).catch(()=>null);
     if(n) all=nearestBoard(all.concat(onlyStop(n.itineraries))); } /* v394 : complétion +45 min gardée quand la liste est incomplète */
   { let cur=d.nextPageCursor; const tEnd=Date.now()+15e3;
     if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all)))); // premiers parcours affichés tout de suite, le reste complète la liste
-    for(let p=0;p<8&&cur&&visCount(all)<5&&!all.some(it=>(it.duration||0)>6*3600)&&Date.now()<tEnd;p++) /* v394 : longue distance, pas de pagination immédiate (curseur gardé pour « plus ») */{ try{ const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null }catch{break} } }    
+    for(let p=0;p<8&&cur&&visCount(all)<5&&Date.now()<tEnd;p++) /* v400 : compléter jusqu'à 5 atteignables, longue distance comprise (borné : 8 pages / 15 s) */{ try{ const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null }catch{break} } }    
   // Arrêt le plus proche activé : uniquement les parcours finissant à cet arrêt, aucun repli sur les autres arrêts
   all=nearestBoard(all);
   const out=await fin(cleanList(all)); out._cur=curs;
@@ -1524,7 +1524,7 @@ async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdC
   }catch(e){
     if(/connexion impossible/.test(window.planErr||'')) window.planErr+=' — vérifie la connexion et que les fichiers sont bien dans le compartiment R2 public';
     if(gen===jGen&&(first||!lastJourneys.length)) box.innerHTML='<div class="card glass empty">Les horaires BusDirect n’ont pas pu être lus dans le téléphone. Vérifie que des sources sont installées et indexées, puis appuie sur Maintenant pour réessayer.'+(window.planErr?'<div style="font-size:12px;opacity:.7;margin-top:8px">Détail : '+esc(window.planErr)+' · version '+BD_BUILD+'</div>':'')+'</div>'; }
-  finally{ if(gen===jGen){ loading=false; $('#jrHead').classList.remove('busy'); if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>'; try{ bdScheduleRelease() }catch{} /* v398 : cache mémoire vidé après calcul, liste déjà affichée */ } }
+  finally{ if(gen===jGen){ loading=false; $('#jrHead').classList.remove('busy'); try{ if(lastJourneys.length&&lastJourneys.filter(reachOk).length<5) renderJourneyList() }catch{} if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>'; try{ bdScheduleRelease() }catch{} /* v398 : cache mémoire vidé après calcul, liste déjà affichée */ } }
 }
 let shown=5;
 const jStart=it=>+new Date((firstTransit(it)||it.legs?.[0]||it).startTime);
@@ -1547,8 +1547,15 @@ const jkey=it=>{const f=firstTransit(it)||it?.legs?.[0];return `${f?.routeShortN
  
 // correspondance possible (retards en direct compris) : arrivée + marche avant le départ suivant
 function connOk(it){ const L=it.legs||[], T=L.filter(l=>l.mode!=='WALK'); for(let i=1;i<T.length;i++){ const a=+new Date(T[i-1].endTime), wk=L.slice(L.indexOf(T[i-1])+1,L.indexOf(T[i])).reduce((x,l)=>x+(l.duration||0),0)*1000; if(+new Date(T[i].startTime)<a+Math.min(wk,15*60000)) return false } return true }
-// ce qui sera vraiment affiché (même filtres que la liste) : sert à compter les 5 parcours
-const visCount=L=>fastOnly(cleanList(L).filter(connOk)).length;
+// v400 : toujours 5 parcours SOUS « Arrêts atteignables à pied ».
+// Atteignable = on a le temps de marcher jusqu'au premier véhicule.
+// Les départs inattrapables restent affichés en grisé au-dessus de la bande,
+// mais ne comptent pas dans les 5 (avant : ils consommaient la liste de 5).
+function reachOk(it){ const ft=firstTransit(it); if(!ft) return false;
+  const now=planTime?+planTime:Date.now();
+  const walk=it.legs.slice(0,it.legs.indexOf(ft)).reduce((t,l)=>t+((+new Date(l.endTime)-+new Date(l.startTime))||0),0);
+  return +new Date(ft.startTime)-walk>=now }
+const visCount=L=>fastOnly(cleanList(L).filter(connOk)).filter(reachOk).length;
 let topUp={k:'',n:0};
 // une erreur sur un parcours ne doit plus figer toute la liste : on l'écarte et on réaffiche
 addEventListener('bd-rt-ready',()=>{ try{ if(selDest&&selDest.type!=='TRIP'&&lastJourneys?.length) loadJourneys(true); else if(lastJourneys?.length) renderJourneyList(); }catch{} try{ renderJourneyPage(); }catch{} }); // temps réel décodé après le premier affichage : recalcul pour l'appliquer tout de suite
@@ -1575,7 +1582,11 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   const walkWins=!!(walkIt&&selDest?.type!=='TRIP'&&nextVeh&&walkNow+walkIt.duration*1000<+new Date(nextVeh.endTime));
   const L0=lastJourneys.filter(it=>!(walkWins&&slowerThanWalk(it))), nowR=(planTime?+planTime:Date.now())-60000;
   const pastL=L0.filter(it=>+new Date(firstTransit(it)?.startTime||0)<nowR), futL=L0.filter(it=>+new Date(firstTransit(it)?.startTime||0)>=nowR);
-  const list=pastL.slice(-10).concat(futL.slice(0,Math.min(30,5+Math.max(0,shown-5-Math.min(10,pastL.length)))));  // au plus 10 passés + 30 à venir // parcours passés chargés + 5 prochains (5 de plus à chaque fois que tu fais défiler vers le bas)    
+  // v400 : la tranche affichée va au moins jusqu'au 5e parcours atteignable
+  // (les grisés inattrapables au-dessus de la bande ne réduisent plus les 5).
+  let needFut=5+Math.max(0,shown-5-Math.min(10,pastL.length)), seenReach=0;
+  for(let i=0;i<futL.length&&seenReach<5;i++){ if(reachOk(futL[i])) seenReach++; if(seenReach>=5) needFut=Math.max(needFut,i+1) }
+  const list=pastL.slice(-10).concat(futL.slice(0,Math.max(needFut,Math.min(30,needFut))));    
   let walkNode=null; $('#walkTile')?.remove();    
   { let wt=null; const want=walkWins;
     if(want){ const tpl0=document.createElement('template'); tpl0.innerHTML=walkTileHTML(walkTimed(walkIt)).trim(); const nw=tpl0.content.firstElementChild;
@@ -1667,6 +1678,14 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   window.bdCrumb&&bdCrumb('liste : boutons');
   bindJourneys(box,null,false);
   window.bdCrumb&&bdCrumb('liste affichée');
+  // v400 : s'il manque encore des parcours atteignables (temps qui passe,
+  // temps réel qui rend un départ inattrapable), compléter automatiquement
+  // par la pagination, borné à 4 essais par destination/heure.
+  try{ if(selDest?.type!=='TRIP'&&listOpen()&&!loading&&!moreBusy&&futL.filter(reachOk).length<5&&lastJourneys.length){
+    const k=(selFrom?.uid||'me')+'>'+selDest.uid+'@'+(planTime?+planTime:'now');
+    if(topUp.k!==k) topUp={k,n:0};
+    if(topUp.n<4){ topUp.n++; setTimeout(()=>{ if(!loading&&!moreBusy&&listOpen()) loadMoreJourneys() },50) }
+  } }catch{}
 }
 let alignNow=false;
 // espace au-dessus de la liste (sous le bandeau de la date) : mémorisé par mode (app iOS / Safari) pour être juste dès l'affichage
@@ -1789,7 +1808,7 @@ function animNew(){ // nouveaux trajets : glissent depuis le bas, en cascade
 }
 async function loadMoreJourneys(){
   if(moreBusy||!selDest) return;
-  if(lastJourneys.length>shown){ moreBusy=true; $('#more')?.classList.add('busy');
+  if(lastJourneys.length>(curList.length||shown)){ moreBusy=true; /* v400 : ne révéler que s'il reste des parcours non affichés, sinon aller chercher la suite */ $('#more')?.classList.add('busy');
     await new Promise(r=>setTimeout(r,120));
     shown+=5; appending=true; renderJourneyList(); appending=false; animNew();
     moreBusy=false; $('#more')?.classList.remove('busy'); return }
@@ -1820,7 +1839,7 @@ async function loadMoreJourneys(){
     await new Promise(r=>setTimeout(r,Math.max(0,150-(Date.now()-t0b))));
     if(add.length){ lastJourneys=lastJourneys.concat(add); shown+=5; appending=true; renderJourneyList(); appending=false; animNew() }
     else if(sen) sen.remove();
-  }catch{} finally{ moreBusy=false; $('#more')?.classList.remove('busy'); try{ bdScheduleRelease() }catch{} /* v399 */ }
+  }catch{} finally{ moreBusy=false; $('#more')?.classList.remove('busy'); try{ if(lastJourneys.length&&lastJourneys.filter(reachOk).length<5&&listOpen()) renderJourneyList() }catch{} try{ bdScheduleRelease() }catch{} /* v399 */ }
 }
 const MODE_COLOR={BUS:['#e30613','#fff'],COACH:['#e30613','#fff'],TRAM:['#00a650','#fff'],SUBWAY:['#0072bc','#fff'],METRO:['#0072bc','#fff'],
   SUBURBAN:['#0072bc','#fff'],REGIONAL_RAIL:['#2d327d','#fff'],REGIONAL_FAST_RAIL:['#2d327d','#fff'],RAIL:['#eb0000','#fff'],
