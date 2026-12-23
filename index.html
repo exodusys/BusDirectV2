@@ -207,7 +207,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00393'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00394'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -905,23 +905,25 @@ let planVersion=(()=>{try{return localStorage.getItem('bd_planv')}catch{return n
 const placeOf=p=>p.type==='STOP'&&p.id?p.id:`${p.lat},${p.lon}`;
 /* Départ depuis une dalle : comme « Ma position », on part des coordonnées de la dalle pour que le trajet inclue la marche jusqu'à l'arrêt de départ. */
 const fromPlaceOf=p=>Number.isFinite(+p.lat)&&Number.isFinite(+p.lon)?`${p.lat},${p.lon}`:placeOf(p);
-async function plan(dest, time, cursor, from, quick, par){
+const __planPartial=new Map(); let __planPartialSeq=0; /* v394 : affichage progressif, premier trajet dès trouvé */
+async function plan(dest, time, cursor, from, quick, par, onPartial){
   if(!from&&!pos) throw new Error('nopos');
   const P=(!from&&listPos)?listPos:pos;    
   const to = dest.type==='STOP' && dest.id ? dest.id+(Number.isFinite(+dest.lat)&&Number.isFinite(+dest.lon)&&dest.lat!==''&&dest.lat!=null?`@${dest.lat},${dest.lon}`:'') : `${dest.lat},${dest.lon}`; /* position jointe : l'arrêt reste juste même si l'index a été refait (numéros changés) */
    
   let qs = `fromPlace=${encodeURIComponent(from?fromPlaceOf(from):P.lat+','+P.lon)}&toPlace=${encodeURIComponent(to)}&time=${encodeURIComponent((time||new Date()).toISOString())}`
-    +`&numItineraries=10&maxPreTransitTime=900&preTransitModes=WALK&searchWindow=5400&detailedTransfers=true&joinInterlinedLegs=false`;
+    +`&numItineraries=6&want=5&maxPreTransitTime=900&preTransitModes=WALK&searchWindow=5400&detailedTransfers=true&joinInterlinedLegs=false`; /* v394 : 6 trajets calculés pour 5 affichés (avant 10, ×3 créneaux) */
   qs+=`&nearR=${nearR()}`; if(dest.type==='STOP'&&dest.id&&nearOn()) qs+=(selDest?.nearStop&&dest.id===selDest.nearStop.id)?`&maxPostTransitTime=0`:`&maxPostTransitTime=600`; else qs+=`&maxPostTransitTime=900`;    
   if(cursor) qs+=`&pageCursor=${encodeURIComponent(cursor)}`;
   if(par) qs+='&par=1'; // calcul simultané : ne fait pas la queue derrière les autres
+  let partialId=null; if(onPartial){ partialId=++__planPartialSeq; __planPartial.set(partialId,onPartial); qs+='&partial='+partialId; }
    
   const tries=[...(planVersion?[planVersion]:[]),...PLAN_VERSIONS.filter(v=>v!==planVersion)];
-  const light=qs.replace('numItineraries=10','numItineraries=4').replace('searchWindow=5400','searchWindow=1800').replace('maxPreTransitTime=900','maxPreTransitTime=600');
+  const light=qs.replace('numItineraries=6','numItineraries=4').replace('searchWindow=5400','searchWindow=1800').replace('maxPreTransitTime=900','maxPreTransitTime=600');
    
    
   const km0=dist(from||P,dest), maxTT=Math.round(Math.min(300,Math.max(60,40+km0*6)));
-  const fast=qs.replace('numItineraries=10','numItineraries=6').replace('searchWindow=5400','searchWindow=2700')+`&maxTransfers=4&maxTravelTime=${maxTT}`;
+  const fast=qs.replace('numItineraries=6','numItineraries=6').replace('searchWindow=5400','searchWindow=2700')+`&maxTransfers=4&maxTravelTime=${maxTT}`;
   // Délai maximal par requête : si le calcul local ne répond pas, on arrête au lieu de tourner sans fin
   let fails=0; window.planErr='';
   for(const q of [qs]) for(const v of tries){ /* un seul calcul (avant : un essai rapide puis un complet = 2 calculs) */ // calcul dans le téléphone : pas de 3e essai « allégé » (il refaisait tout le calcul)
@@ -931,10 +933,12 @@ async function plan(dest, time, cursor, from, quick, par){
       if(r.status>=500){fails++;const t=(await r.text().catch(()=>'')).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();
         window.planErr='HTTP '+r.status+(t?' — '+t.slice(0,160):'');continue}
       if(r.ok){if(planVersion!==v){planVersion=v;try{localStorage.setItem('bd_planv',v)}catch{}}
-        const j=await r.json(); if(q===fast&&!cursor&&!(j.itineraries||[]).length) break;    
+        const j=await r.json(); if(q===fast&&!cursor&&!(j.itineraries||[]).length) break;
+        if(partialId) __planPartial.delete(partialId);
         return j;}
       if(r.status===404) continue; if(r.status>=400&&r.status<500&&q===light) break }catch(e){fails++;window.planErr=e.name==='AbortError'?'pas de réponse en 45 s':'connexion impossible ('+e.message+')'}
   }
+  if(partialId) __planPartial.delete(partialId);
   throw new Error('plan');
 }
  
@@ -1010,6 +1014,13 @@ function localApi(){
     const MEM=new Map(), MEMSZ=new Map(), MEMMAX=60e6; let memTot=0; const memPut=(k,v)=>{ MEM.set(k,v); v.then(x=>{ const n=x?x.buf.byteLength:0; MEMSZ.set(k,n); memTot+=n; while(memTot>MEMMAX&&MEM.size>1){ const o=MEM.keys().next().value; memTot-=MEMSZ.get(o)||0; MEMSZ.delete(o); MEM.delete(o) } }).catch(()=>{}) }; // 60 Mo max
     const wrap=(buf,meta)=>({ json:async()=>JSON.parse(new TextDecoder().decode(buf)), text:async()=>new TextDecoder().decode(buf), arrayBuffer:async()=>buf.slice(0), httpEtag:meta.etag, customMetadata:{ at:meta.at } });
     const get=async(k)=>{
+      /* v394 : pub/search.json complet pour le couloir longue distance. Le fichier
+         groupé pays ne contient que les sources des parcours sauvegardés (CH) :
+         servi tel quel à api.js, la chaîne Genève→Berlin ne voyait que CH→FR
+         (37 h, capture du 23 déc). r2fetchDirect est mémoïsé par visite et déjà
+         lu au chargement régional : aucun appel R2 en plus dans ce cas. */
+      if(k==='pub/search.json'){ const r=await r2fetchDirect(k); if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
+        return { json:()=>r.json(), text:()=>r.text(), arrayBuffer:()=>r.arrayBuffer(), httpMetadata:{} }; }
       if(R2_IMMUTABLE(k)){ let m=MEM.get(k); if(m){ MEM.delete(k); MEM.set(k,m); const v=await m; return v?wrap(v.buf,v.meta):null }
         const p=(async()=>{ const r=await r2fetch(k); if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
           let buf=await r.arrayBuffer(), u=new Uint8Array(buf); if(u[0]===0x1f&&u[1]===0x8b) buf=await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); /* décompressé une seule fois */
@@ -1066,7 +1077,7 @@ function localApi(){
       }) };
     const env={ range, BUCKET:{ get, head:async k=>{ const o=await get(k); return o?{}:null } }, has:async k=>{ if(MEM.has(k)) return true; try{ const c=await r2Cache(); return !!(c&&await c.match(k)) }catch{ return false } }, // fichier déjà dans le téléphone ?
       CFG:{ get:async k=>{ if(k!=='feeds') return null; /* liste des sources : fichier de démarrage groupé, sinon compartiment public direct */ const p=await r2fetchNet('pub/feeds.json').catch(()=>null); return p&&p.ok?p.text():'[]' }, put:async()=>{} } };
-    const run=(path,q)=>m.handleApi(env,path,q); run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r,lat,lon,pts)=>m.warmEngine?m.warmEngine(env,r,lat??pos?.lat,lon??pos?.lon,pts):null; run.engineInfo=()=>m.engineInfo?m.engineInfo(env):[]; run.kindsOf=()=>m.kindsOf?m.kindsOf(env):new Map(); run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b,pts)=>m.warmLight?m.warmLight(env,a,b,pts):null; window.bdRelease=m.releaseMem||null; return run;
+    const run=(path,q,cb)=>m.handleApi(cb?{...env,onProgress:cb}:env,path,q); /* v394 : progressif par calcul */ run.warm=()=>m.warm?m.warm(env):null; run.warmEngine=(r,lat,lon,pts)=>m.warmEngine?m.warmEngine(env,r,lat??pos?.lat,lon??pos?.lon,pts):null; run.engineInfo=()=>m.engineInfo?m.engineInfo(env):[]; run.kindsOf=()=>m.kindsOf?m.kindsOf(env):new Map(); run.used=()=>m.usedIndex?m.usedIndex(env):null; run.warmLight=(a,b,pts)=>m.warmLight?m.warmLight(env,a,b,pts):null; window.bdRelease=m.releaseMem||null; return run;
   }).catch(e=>{ localApiP=null; throw e });
 }
 // Préchauffage : liste des sources, index et temps réel chargés dès l'ouverture, puis toutes les 30 s seulement quand une liste ou la carte est ouverte (le flux suisse pèse plusieurs Mo)
@@ -1107,9 +1118,10 @@ setInterval(()=>{ if(document.visibilityState==='visible'&&(document.body.classL
 window.fetch=async(u,o={})=>{
   if(typeof u==='string'&&u.startsWith(API+'/')){
     try{ const url=new URL(u), run=await localApi(), path=url.pathname.replace(/^.*?\/api\//,'/api/');
+      const pid=+url.searchParams.get('partial')||0, cb=pid?__planPartial.get(pid):null; if(pid) url.searchParams.delete('partial');
       // Un seul calcul de trajet à la fois (sinon la mémoire du téléphone déborde et Safari ferme la page)
-      if(/\/plan$/.test(path)&&!url.searchParams.get('par')){ const prev=window.__planQ||Promise.resolve(); let done; window.__planQ=new Promise(r=>done=r); await prev.catch(()=>{}); try{ return await run(path,url.searchParams) } finally{ done() } }
-      return await run(path,url.searchParams) }
+      if(/\/plan$/.test(path)&&!url.searchParams.get('par')){ const prev=window.__planQ||Promise.resolve(); let done; window.__planQ=new Promise(r=>done=r); await prev.catch(()=>{}); try{ return await run(path,url.searchParams,cb) } finally{ done() } }
+      return await run(path,url.searchParams,cb) }
     catch(e){ console.warn('Calcul local impossible :',e);
       // Aucun repli sur le Worker : le calcul se fait dans le téléphone, on affiche la vraie erreur
       return new Response(JSON.stringify({error:'calcul dans le téléphone : '+(e&&e.message||e)}),{status:500,headers:{'Content-Type':'application/json'}}); }
@@ -1129,19 +1141,25 @@ async function nextDepartures(dest,from,onMore){
         const k=L.lastIndexOf(lt), legs=L.slice(0,k+1); return {...it,legs,endTime:lt.endTime,duration:it.duration!=null&&it.startTime?Math.round((Date.parse(lt.endTime)-Date.parse(it.startTime))/1000):it.duration} }) }
     if(from&&from.name) l=l.map(it=>{ const w=it.legs?.[0]; if(w&&w.mode==='WALK'&&/^start$/i.test(w.from?.name||'')) return {...it,legs:[{...w,from:{...w.from,name:from.name}},...it.legs.slice(1)]}; return it });
     return l.map(addXferWalks) };
-  // 5 calculs en même temps : l'heure demandée et +30, +60, +90, +120 min (trajets 1 à 5)
-  let par=null; if(onMore&&!window.__nearOff){ const t0=+(planTime||new Date()); par=[45].map(m=>plan(dest,new Date(t0+m*60e3),null,from,true,true).catch(()=>null)); par.run=(window.__parRun=(window.__parRun||0)+1) }
-  const d=await plan(dest,planTime,null,from,true);    
+  /* v394 : premier trajet affiché dès trouvé (progressif, remplacement de la
+     liste partielle), calcul +45 min seulement s'il manque des trajets après
+     le calcul principal (avant : toujours en parallèle, CPU partagé avec le
+     calcul principal même quand la liste était déjà complète). */
+  const onlyStop0=its=>onlyNearestStop(dest,origDest,its);
+  const onPartial=onMore?async its=>{ const l=await fin(cleanList(nearestBoard(onlyStop0(its)))); if(l.length){ l._replace=true; onMore(l); } }:null;
+  const d=await plan(dest,planTime,null,from,true,false,onPartial);
   window.__noData=d&&d.noData||null; window.__dbg=d&&d.debug||null;
   const onlyStop=its=>onlyNearestStop(dest,origDest,its);
   let all=onlyStop(d.itineraries);    
   const curs={prev:d.previousPageCursor||null,next:d.nextPageCursor||null};
   // affichage immédiat du premier calcul, le calcul +45 min complète ensuite
   if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all))));
-  if(par){ const rs=await Promise.all(par); if(par.run===window.__parRun) for(const n of rs) if(n) all=nearestBoard(all.concat(onlyStop(n.itineraries))); }
+  if(onMore&&!window.__nearOff&&visCount(all)<5&&!all.some(it=>(it.duration||0)>6*3600)){ const t0=+(planTime||new Date());
+    const n=await plan(dest,new Date(t0+45*60e3),null,from,true,true).catch(()=>null);
+    if(n) all=nearestBoard(all.concat(onlyStop(n.itineraries))); } /* v394 : complétion +45 min gardée quand la liste est incomplète */
   { let cur=d.nextPageCursor; const tEnd=Date.now()+15e3;
     if(onMore&&all.length) onMore(await fin(cleanList(nearestBoard(all)))); // premiers parcours affichés tout de suite, le reste complète la liste
-    for(let p=0;p<8&&cur&&visCount(all)<5&&Date.now()<tEnd;p++){ try{ const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null }catch{break} } }    
+    for(let p=0;p<8&&cur&&visCount(all)<5&&!all.some(it=>(it.duration||0)>6*3600)&&Date.now()<tEnd;p++) /* v394 : longue distance, pas de pagination immédiate (curseur gardé pour « plus ») */{ try{ const n=await plan(dest,planTime,cur,from); all=nearestBoard(all.concat(onlyStop(n.itineraries))); cur=n.nextPageCursor; curs.next=cur||null }catch{break} } }    
   // Arrêt le plus proche activé : uniquement les parcours finissant à cet arrêt, aucun repli sur les autres arrêts
   all=nearestBoard(all);
   const out=await fin(cleanList(all)); out._cur=curs;
@@ -1462,7 +1480,7 @@ async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdC
     /* pas de liste gardée en mémoire : chaque ouverture d'un parcours repart d'une recherche neuve (5 parcours) */
     const reqDest=selDest, reqFrom=selFrom;
     const data=await nextDepartures(selDest,selFrom,more=>{ if(gen!==jGen||selDest!==reqDest||selFrom!==reqFrom) return;
-      lastJourneys=nearestBoard(mergeRefresh(lastJourneys,more)); renderJourneyList(); try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
+      lastJourneys=nearestBoard(more._replace?more:mergeRefresh(lastJourneys,more)); renderJourneyList(); /* v394 : liste partielle remplacée par la meilleure chaîne, pas fusionnée */ try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:more}))}catch{} });
     try{sessionStorage.setItem(ck,JSON.stringify({t:Date.now(),d:data}))}catch{}
     if(gen!==jGen) return;    
     if(selDest!==reqDest||selFrom!==reqFrom){ if(first&&!lastJourneys.length) box.innerHTML=''; return }    

@@ -688,11 +688,19 @@ async function plan(env, q) {
   // affichage dès le 1er trajet trouvé ; les suivants arrivent ensuite (index.html)
   const WANT = +(q.get('want') || 1), T0 = Date.now(), t00 = pc && !isNaN(+new Date(pc)) ? +new Date(pc) : +new Date(q.get('time') || Date.now());
   let t = t00, first = null, its = [], dbg = [];
-  for (let k = 0, kk = 0; k < 16 && kk < 60 && its.length < WANT && t < t00 + 36 * 3600e3 && Date.now() - T0 < 35e3; kk++) { // créneaux vides (nuit) : non comptés dans la limite
+  for (let k = 0, kk = 0; k < 16 && kk < 60 && its.length < WANT && t < t00 + (q.get('_sub') ? 18 : 36) * 3600e3 && Date.now() - T0 < (q.get('_sub') ? 15e3 : 35e3); kk++) { /* v394 : sous-calcul borné */ // créneaux vides (nuit) : non comptés dans la limite
     // 3 créneaux calculés en même temps (t, t+40 min, t+80 min) : plusieurs trajets par appel au lieu d'un seul
     const run1 = async (tt) => { const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('time', new Date(tt).toISOString()); q2.set('searchWindow', q.get('_sub') ? '43200' : '3600'); /* v392 : ne pas écraser l'horizon longue distance du sous-calcul */ // créneaux d'1 h (3 en parallèle) : 2× moins de départs à examiner par créneau
       return (await planAt(env, q2)).json().catch(() => null); };
-    const ST = 40 * 60e3, js = await Promise.all((q.get('_sub') ? [t] : [t, t + ST, t + 2 * ST]).map(run1)), j = js[0]; /* v392 : un seul créneau en sous-calcul (3 créneaux longue distance saturaient le délai) */
+    /* v394 : premier créneau d'abord, affiché dès trouvé (progressif) ; les créneaux
+       +40/+80 min (parallèles bornés à 2) seulement s'il manque des trajets.
+       Avant : 3 calculs complets en parallèle même quand le 1er donnait déjà la liste
+       (local Genève : 27 trajets calculés pour 5 affichés, CPU téléphone partagé). */
+    const ST = 40 * 60e3, j = await run1(t);
+    if (!j || j.error) return json(j || { error: 'erreur' });
+    if ((j.itineraries || []).length && env.onProgress && !q.get('_sub')) { try { env.onProgress(j.itineraries); } catch {} }
+    const disjoint = j.debug && j.debug.oF && j.debug.dF && !String(j.debug.dF).split(',').some((x) => x && String(j.debug.oF).split(',').includes(x));
+    const js = [j, ...((q.get('_sub') || disjoint || (j.itineraries || []).length >= Math.max(WANT, 5)) ? [] : await Promise.all([t + ST, t + 2 * ST].map(run1)))];
     if (!j || j.error) return json(j || { error: 'erreur' });
     first ||= j; if (j.debug) dbg.push(j.debug);
     // un créneau suivant n'est gardé que s'il touche le précédent (aucun départ sauté entre les deux)
@@ -702,6 +710,7 @@ async function plan(env, q) {
     const fresh = got.filter((x, i) => got.findIndex((y) => y.startTime === x.startTime && y.endTime === x.endTime) === i && !its.some((y) => y.startTime === x.startTime && y.endTime === x.endTime))
       .sort((x, y) => new Date(x.startTime) - new Date(y.startTime));
     its.push(...fresh);
+    if (fresh.length && env.onProgress && !q.get('_sub')) { try { env.onProgress([...its].sort((x, y) => new Date(x.startTime) - new Date(y.startTime))); } catch {} } /* v394 : liste complétée affichée au fil de l'eau */
     if (fresh.length || (j.debug && !j.debug.skip)) k++;
     if (fresh.length) { const ft = fresh.at(-1).legs.find((l) => l.mode !== 'WALK'); t = +new Date(ft.scheduledStartTime || ft.startTime) + 60e3; }
     else { const dg = j.debug || {}; t = dg.nextDep && dg.nextDep > t ? dg.nextDep - 60e3 : !dg.skip ? t + 3600e3 : t + 2 * 3600e3; } // créneau vide : on repart du prochain départ réel (sans sauter les départs des 2 h suivantes) // créneau vide : on repart du prochain départ réel // rien dans ce créneau : +2 h, ou +6 h si aucune course n'arrive à destination dans les 6 h (nuit)
@@ -710,9 +719,9 @@ async function plan(env, q) {
   // réseaux combinés seulement si l'arrêt de départ ou d'arrivée appartient à une source qui n'est pas celle du moteur chargé (sinon : calcul normal, rien de plus)
   if (!its.length && !ONLY && !q.get('par') && !q.get('_sub') && first.debug && (!first.debug.dests || !first.debug.origins || !String(first.debug.dF || '').split(',').some((x) => x && String(first.debug.oF || '').split(',').includes(x))) && /* aussi : arrêts d'arrivée trouvés seulement dans une autre source que le départ (ex. Suisse → SNCF) */ (otherFeed(q.get('toPlace')) || otherFeed(q.get('fromPlace')) || (first.from && first.to && isFinite(first.from.lat) && isFinite(first.to.lat) && km(first.from, first.to) > 50))) { /* ou trajet de plus de 50 km sans arrêt trouvé (autre pays) */ first.debug.chain = 'essai'; let done; CHAINP = new Promise((r) => (done = r)); try { const ch = await planChain(env, q, first, t00); if (ch) return json(ch); } catch (e) { first.debug.chainErr = String(e && e.message || e); } finally { ONLY = null; CHAINP = null; done(); } }
   // trajet « dominé » retiré : un autre part plus tard et arrive aussi tôt (ex. 14:04→17:23 quand 14:34→17:23 existe)
-  { const S = (x) => +new Date(x.startTime), E = (x) => +new Date(x.endTime);
+  if (!q.get('_keepdom')) { const S = (x) => +new Date(x.startTime), E = (x) => +new Date(x.endTime);
     its = its.filter((x) => !its.some((y) => y !== x && S(y) >= S(x) && E(y) <= E(x) && (S(y) > S(x) || E(y) < E(x)))); }
-  try { for (const x of its.slice(0, 8)) await nearerAlight(env, x); } catch {}
+  try { for (const x of its.slice(0, Math.max(WANT, 5))) await nearerAlight(env, x); } catch {} /* v394 : seulement les trajets affichés */
   if (!its.length) return planOld(env, q, first);
   const tz = (await infos(env))[0]?.tz || 'Europe/Zurich', d0 = localYmd(tz, t00);
   its.sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
@@ -736,7 +745,9 @@ async function planChain(env, q, first, t00) {
      (pas de trajet final depuis Saint-Louis). La simulation v391 chargeait toutes
      les sources, d'où l'écart. On charge les meta des sources dont la zone touche
      le couloir départ→arrivée (pub/search.json, déjà lu par la recherche). */
-  try { const so = await env.BUCKET.get('pub/search.json'), list = so ? await so.json().catch(() => []) : [];
+  const extraBefore = new Set(EXTRA_FEEDS); /* v394 : sources du couloir retirées après la chaîne (sinon tous les calculs locaux suivants balayent 17 sources) */
+  const cleanupExtra = () => { for (const id of [...EXTRA_FEEDS]) if (!extraBefore.has(id) && id !== idOf0(q.get('fromPlace')) && id !== idOf0(q.get('toPlace'))) EXTRA_FEEDS.delete(id); };
+  try { const so = await env.BUCKET.get('pub/search.json'), list = so ? await so.json().catch(() => []) : []; /* v394 : liste complète servie par index.html (le groupé pays ne contient que CH) */
     const la0 = Math.min(A.lat, B.lat) - 2, la1 = Math.max(A.lat, B.lat) + 2, lo0 = Math.min(A.lon, B.lon) - 3, lo1 = Math.max(A.lon, B.lon) + 3;
     const corridor = (Array.isArray(list) ? list : []).filter((x) => x && x.id && Array.isArray(x.bbox) && x.bbox[2] >= la0 && x.bbox[0] <= la1 && x.bbox[3] >= lo0 && x.bbox[1] <= lo1).map((x) => x.id);
     await Promise.all([...new Set(corridor)].map((id) => ensureFeed(env, id))); } catch {}
@@ -749,29 +760,53 @@ async function planChain(env, q, first, t00) {
      départ = source configurée/sauvegardée contenant le point, arrivée = source de
      l'arrêt choisi d'abord ; sinon les chaînes partaient d'Eurostar/NL/SE et visaient
      NO/DK, 25 chaînes absurdes avant la bonne (capture Berlin 07 h 33). */
-  const FD = [...live.filter((x) => x.id === dId), ...live.filter((x) => x.id !== dId && inBox(x, B, 0.05) && (area(x) < 300 || (x.stops || 0) > 50000)) /* v392 : DE (bbox fausse immense, 250 467 arrêts) doit pouvoir finir Berlin-Spandau, la SNCF n'y a aucune course ce jour */.sort(byArea)].slice(0, 4);
+  const FD = [...live.filter((x) => x.id === dId), ...live.filter((x) => x.id !== dId && !['SE','DK','NO','FI','IE','BY','LT','LV'].includes(x.country) && inBox(x, B, 0.05) && (area(x) < 300 || (x.stops || 0) > 50000)) /* v394 : pas de finale scandinave/balte pour Berlin (NO essayé : moteur énorme, aucun passage) */ /* v392 : DE (bbox fausse immense, 250 467 arrêts) doit pouvoir finir Berlin-Spandau, la SNCF n'y a aucune course ce jour */.sort(byArea)].slice(0, 4);
   const cfgIds = new Set((await config(env)).filter((f) => f.kind === 'static').map((f) => f.id));
   let FO = live.filter((x) => (oId ? x.id === oId : cfgIds.has(x.id) && inBox(x, A, 0.05)) && !FD.includes(x)).sort(byArea);
   if (!FO.length) FO = live.filter((x) => inBox(x, A, 0.05) && !FD.includes(x)).sort(byArea).slice(0, 2);
   { const cf = (await config(env)).filter((f) => f.kind === 'static'), inCfg = dId && cf.some((f) => f.id === dId), mi = dId && (await info(env, dId));
     why.push('sources:' + all.length + '/' + cf.length + ' · arrêt:' + (dId || 'point') + (dId ? (inCfg ? '' : ' (absente de la liste)') + (mi ? '' : ' (index absent)') + (mi && !mi.rt ? ' (sans moteur)' : '') : '')); }
   why.push('départ:' + FO.map((x) => x.id).join('+'), 'arrivée:' + (FD.map((x) => x.id + (x.rt && (x.rt[y(x)] || x.rt[addDays(y(x), 1)]) ? '' : '(pas de moteur ce jour)')).join('+') || 'aucune source'));
-  const subCache = new Map(); /* v393 : mêmes sous-calculs demandés par plusieurs chaînes/gares : une seule fois */
+  /* v394 : réutilisation des sous-calculs. Exact (même heure) ou chaîne finale
+     déjà trouvée encore attrapable (arrivée à la gare de passage plus tard mais
+     avant son départ -10 min) : les départs locaux suivants ne recalculent pas
+     le trajet longue distance. */
+  const subCache = new Map(), subList = [];
+  const firstDep = (r) => { const l = r && r.legs.find((x) => x.mode !== 'WALK'); return l ? +new Date(l.startTime) : 0; };
   const sub = async (from, to, tt, only) => { const sk = only + '|' + from + '>' + to + '@' + tt; if (subCache.has(sk)) return subCache.get(sk);
-    const r = await sub0(from, to, tt, only); subCache.set(sk, r); return r; };
-  const sub0 = async (from, to, tt, only) => { ONLY = only; const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('fromPlace', from); q2.set('toPlace', to); q2.set('time', new Date(tt).toISOString()); q2.set('want', '1'); q2.set('_sub', '1'); q2.set('searchWindow', '43200'); /* v392 : trajet final longue distance (Saint-Louis→Berlin > 5 h d'horizon avant) */ q2.delete('par');
-    const j = await (await plan(env, q2)).json().catch(() => null); return j && j.itineraries && j.itineraries.length ? j.itineraries[0] : null; };
+    const pre = only + '|' + from + '>' + to;
+    for (const e of subList) if (e.pre === pre && e.r && tt >= e.tt && tt <= firstDep(e.r) - 10 * 60e3 && tt - e.tt < 6 * 3600e3) { subCache.set(sk, e.r); return e.r; }
+    const r = await sub0(from, to, tt, only, 1); subCache.set(sk, r); subList.push({ pre, tt, r }); return r; };
+  const subMany = async (from, to, tt, only, want) => sub0(from, to, tt, only, want, true);
+  const sub0 = async (from, to, tt, only, want = 1, many = false) => { ONLY = only; const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('fromPlace', from); q2.set('toPlace', to); q2.set('time', new Date(tt).toISOString()); q2.set('want', String(want)); q2.set('numItineraries', String(Math.max(1, want))); /* v394 : un seul trajet final calculé, pas 6 */ q2.set('_sub', '1'); q2.set('searchWindow', '43200'); /* v392 : trajet final longue distance */ q2.delete('par'); if (many) q2.set('_keepdom', '1'); /* v394 : variantes locales toutes gardées */
+    const j = await (await plan(env, q2)).json().catch(() => null); const its = (j && j.itineraries) || []; return many ? its : (its[0] || null); };
   const T0 = Date.now(), gwCache = new Map();
-  // passage d'une source à la suivante : gare de la source suivante la plus proche du point actuel, avec un arrêt de la source actuelle à ≤ 5 km
+  const emit = (its) => { if (env.onProgress && its && its.length) { try { env.onProgress(its); } catch {} } };
+  /* v394 : qualité d'une chaîne. Mauvaise = attente énorme, marche finale longue
+     ou durée sans rapport avec la distance (Genève→Berlin via Saint-Louis :
+     38 h, attente 18 h, marche finale 12 km). On essaie alors une autre gare /
+     une autre source finale, borné, au lieu d'accepter la première venue. */
+  const badChain = (it) => { if (!it) return true; const L = it.legs.filter((l) => l.mode !== 'WALK');
+    let mw = 0; for (let i = 1; i < L.length; i++) mw = Math.max(mw, (+new Date(L[i].startTime) - +new Date(L[i - 1].endTime)) / 60e3);
+    const last = it.legs.at(-1), fw = last && last.mode === 'WALK' ? (last.distance || 0) : 0;
+    return mw > 240 || fw > 2500 || it.duration > km(A, B) / 45 * 3600 + 6 * 3600; };
+  // passage d'une source à la suivante : gares de passage distinctes (localités séparées), gares ferroviaires d'abord
   const hopAll = async (fP, fN, cur, t) => { const out = [];
     let gws = gwCache.get(fP.id + '>' + fN.id + '@' + cur.lat.toFixed(2) + ',' + cur.lon.toFixed(2));
     if (!gws) { ONLY = fN.id; await engineLoad(env, t, [cur]); const E = ENG.get(fN.id); if (!E || !E.X) { why.push(fN.id + ' : moteur non chargé ' + (ENGERR || '')); return out; }
-      /* v392 : progression réelle exigée — avant, Allaman (près de Genève) gagnait
-         au détour minimal et le trajet final échouait sans réessayer Saint-Louis. */
-      gws = E.X.s.map((s) => ({ name: s[1], lat: +s[2], lon: +s[3] })).filter((p) => isFinite(p.lat) && p.lat && inBox(fP, p, 0.05) && (km(p, B) < km(cur, B) * 0.92 || km(cur, p) > 60)).sort((x, y) => km(cur, x) + km(x, B) - km(cur, y) - km(y, B)).slice(0, 40); /* v392 : large vivier, filtré ensuite par arrêt proche dans la source actuelle */
+      /* v394 : vivier borné sans construire un objet par arrêt (DE : 505 932 arrêts),
+         détour minimal moins bonus gare, 24 candidates au lieu de 40. */
+      const cand = [], dB = km(cur, B);
+      for (const st of E.X.s) { const la = +st[2], lo = +st[3]; if (!isFinite(la) || !la) continue;
+        const p = { name: st[1], lat: la, lon: lo }; if (!inBox(fP, p, 0.05)) continue;
+        if (!(km(p, B) < dB * 0.92 || km(cur, p) > 60)) continue; /* v392 : progression réelle */
+        p._sc = km(cur, p) + km(p, B) - (/\b(hbf|gare|bahnhof|sbb|station|centrale?|hauptbahnhof)\b/i.test(p.name || '') ? 15 : 0);
+        cand.push(p); }
+      cand.sort((x, y) => x._sc - y._sc); gws = cand.slice(0, 24);
       gwCache.set(fP.id + '>' + fN.id + '@' + cur.lat.toFixed(2) + ',' + cur.lon.toFixed(2), gws); }
-    for (const gw of gws) { if (out.length >= 5 || Date.now() - T0 > 90e3) break;
-      ONLY = fP.id; await engineLoad(env, t, [cur, gw]); const near = (await nearStops(env, gw, 5000, 1))[0]; if (!near) continue;
+    for (const gw of gws) { if (out.length >= 3 || Date.now() - T0 > 90e3) break; /* v394 : 3 gares de passage au plus, localités distinctes */
+      if (out.some((o) => km(o.gw, gw) < 20)) continue; /* v394 : localités vraiment distinctes (Bâle/Saint-Louis = même finale) */
+      ONLY = fP.id; ACTIVE = new Set([fP.id]); await engineLoad(env, t, [cur, gw]); const near = (await nearStops(env, gw, 5000, 1))[0]; /* v394 : ACTIVE périmé (source précédente) filtrait tous les arrêts de passage */ if (!near) continue;
       const via = { name: near.s[1], lat: +near.s[2], lon: +near.s[3] }, a = km(cur, via) < 0.05 ? null : await sub(`${cur.lat},${cur.lon}`, `${via.lat},${via.lon}`, t, fP.id);
       if (km(cur, via) >= 0.05 && !a) { why.push(fP.id.slice(0,14)+'>'+fN.id.slice(0,14)+' via '+gw.name+' : sous-trajet absent'); continue; }
       const tA = a ? +new Date(a.endTime) : t, w = km(via, gw) > 0.05 ? walkLeg(via, gw, tA) : null;
@@ -781,15 +816,19 @@ async function planChain(env, q, first, t00) {
     const rec = async (i, cur, t, legs) => {
       if (i + 1 >= seq.length) {
         if (km(cur, B) < 0.5) { const L = [...legs]; if (km(cur, B) > 0.03) L.push(walkLeg(cur, B, t - 10 * 60e3)); if (!L.length) return null;
-          return { duration: Math.round((new Date(L.at(-1).endTime) - new Date(L[0].startTime)) / 1000), startTime: L[0].startTime, endTime: L.at(-1).endTime, transfers: L.filter((l) => l.mode !== 'WALK').length - 1, legs: L, chain: seq.map((x) => x.id), via: cur.name }; }
+          return { duration: Math.round((new Date(L.at(-1).endTime) - new Date(L[0].startTime)) / 1000), startTime: L[0].startTime, endTime: L.at(-1).endTime, transfers: L.filter((l) => l.mode !== 'WALK').length - 1, legs: L, chain: seq.map((x) => x.id), via: cur.name, _gw: { lat: cur.lat, lon: cur.lon, name: cur.name }, _finalT: t }; }
         const b = await sub(`${cur.lat},${cur.lon}`, `${B.lat},${B.lon}`, t, seq.at(-1).id);
         if (!b) { why.push(seq.map((x) => x.id.slice(0, 14)).join('>') + ' : pas de trajet final depuis ' + cur.name); return null; }
         const L = [...legs, ...b.legs.filter((l, j) => !(j === 0 && l.mode === 'WALK' && l.distance < 60))];
         return { duration: Math.round((new Date(L.at(-1).endTime) - new Date(L[0].startTime)) / 1000), startTime: L[0].startTime, endTime: L.at(-1).endTime, transfers: L.filter((l) => l.mode !== 'WALK').length - 1, legs: L, chain: seq.map((x) => x.id), via: cur.name }; }
       const opts = await hopAll(seq[i], seq[i + 1], cur, t);
       if (!opts.length) { why.push(seq.map((x) => x.id.slice(0, 14)).join('>') + ' : pas de passage ' + (i + 1)); return null; }
-      for (const h of opts) { if (Date.now() - T0 > 90e3) return null; const r = await rec(i + 1, h.gw, h.t, [...legs, ...h.legs]); if (r) return r; } /* v392 : réessayer les autres gares de passage */
-      return null; };
+      let best = null;
+      for (const h of opts.slice(0, 2)) { if (Date.now() - T0 > 90e3) break; /* v394 : 2 gares évaluées au plus par passage */ const r = await rec(i + 1, h.gw, h.t, [...legs, ...h.legs]);
+        if (r) emit([r]); /* v394 : premier trajet affiché dès la première gare, remplacé ensuite si une meilleure chaîne suit */
+        if (r && !badChain(r)) return r; /* v394 : bonne chaîne, arrêt anticipé */
+        if (r && (!best || +new Date(r.endTime) < +new Date(best.endTime))) best = r; }
+      return best; };
     return rec(0, A, tStart, []); };
   // Chaînes de moteurs à travers l'Europe : graphe des sources dont les zones se touchent, chemins les plus courts d'abord (jusqu'à 6 réseaux)
   const touch = (x, y) => !x.bbox || !y.bbox || !(x.bbox[2] < y.bbox[0] - 0.05 || y.bbox[2] < x.bbox[0] - 0.05 || x.bbox[3] < y.bbox[1] - 0.05 || y.bbox[3] < x.bbox[1] - 0.05);
@@ -797,15 +836,65 @@ async function planChain(env, q, first, t00) {
   for (let it = 0, qi = 0; qi < Q.length && seqs.length < 25 && it < 20000; it++) { const path = Q[qi++], last = path.at(-1); /* v384 : curseur au lieu de shift() O(n) */
     if (path.length > 1 && goal.has(last.id)) { seqs.push(path); continue; } if (path.length >= 6) continue;
     for (const n of live) if (!path.includes(n) && touch(last, n) && (goal.has(n.id) || !['SE','DK','NO','BY','LT','LV','FI','IE'].includes(n.country) || n.country === (FD[0] && FD[0].country)) /* v392 : pas d'intermédiaire scandinave/balte pour Berlin/Luxembourg */ && !(FO.includes(n) && path.length > 0 && !goal.has(n))) Q.push([...path, n]); }
-  seqs.sort((a, b) => (a.length - b.length) || (a.reduce((t, x) => t + Math.min(area(x), 400), 0) - b.reduce((t, x) => t + Math.min(area(x), 400), 0))); /* v392 : chaînes courtes et zones resserrées d'abord */
+  /* v394 : à longueur égale, la chaîne dont les moteurs à télécharger sont les
+     plus légers d'abord (FR ~0,4 Mo, NL ~5 Mo, DE ~37 Mo mesurés sur R2) :
+     premier trajet vite, sans imposer le plus gros moteur d'emblée. */
+  const packBytes = (x) => { try { const h = x.rt && x.rt[y(x)]; if (!h || typeof h !== 'string') return 1e9;
+      const [HF, ks] = h.split('@'), P = x.rtPacks && x.rtPacks[HF]; if (!P) return 1e9;
+      return (P.b?.[1] || 0) + (P.g?.[1] || 0) + (P.w?.[+ks]?.[1] || 0) + (P.c?.[1] || 0); } catch { return 1e9; } };
+  seqs.sort((a, b) => (a.length - b.length) || (a.slice(1).reduce((t, x) => t + packBytes(x), 0) - b.slice(1).reduce((t, x) => t + packBytes(x), 0)));
+  if (seqs.length > 2) { const [f0, ...rest] = seqs; rest.sort((a, b) => (a.length - b.length) || ((b.at(-1).stops || 0) - (a.at(-1).stops || 0))); seqs.splice(0, seqs.length, f0, ...rest); } /* v394 : ensuite la source finale la plus complète (DE 505 932 arrêts avant NL) */
   why.push('chaînes:' + seqs.length);
+  /* v394 : évaluation bornée — première chaîne affichée dès trouvée, autres
+     sources finales essayées seulement si elle est mauvaise (max 3 finales,
+     6 chaînes, budget temps), arrêt dès qu'une bonne chaîne est trouvée. */
+  let best = null, bestSeq = null; const finalsTried = new Set(); let seqTried = 0;
   for (const seq of seqs) { if (Date.now() - T0 > 90e3) { why.push('temps dépassé'); break; }
+    if (best && !badChain(best)) break;
+    if (seqTried >= 6 || (best && finalsTried.size >= 3 && finalsTried.has(seq.at(-1).id))) continue;
+    if (best && finalsTried.has(seq.at(-1).id) && seq.length > bestSeq.length) continue;
+    seqTried++; finalsTried.add(seq.at(-1).id);
     const it = await tryChain(seq); if (!it) continue;
-    // trajets suivants avec la même chaîne de réseaux (départ 1 min après le précédent), tant qu'il reste du temps
+    if (!best || +new Date(it.endTime) < +new Date(best.endTime)) { best = it; bestSeq = seq; emit([best]); } }
+  if (best) {
+    const seq = bestSeq, it = best;
     const out = [it]; const dep = (x) => +new Date((x.legs.find((l) => l.mode !== 'WALK') || x.legs[0]).startTime);
-    while (out.length < 5 && Date.now() - T0 < 90e3) { const nx = await tryChain(seq, dep(out.at(-1)) + 60e3); if (!nx || out.some((y) => y.startTime === nx.startTime && y.endTime === nx.endTime)) break; out.push(nx); }
-    out.sort((a, b) => new Date(a.endTime) - new Date(b.endTime) || new Date(a.startTime) - new Date(b.startTime));
+    /* v394 : départs locaux différents, même chaîne finale réutilisée telle
+       quelle (même arrivée) : un seul sous-calcul local multi-départs vers la
+       gare d'ancrage (premier long trajet), aucun recalcul longue distance. */
+    try { const L = it.legs, ai = L.findIndex((l) => l.mode !== 'WALK' && (l.duration || 0) >= 2700);
+      if (ai > 0 && seq.length > 1) { const anchor = L[ai], aDep = +new Date(anchor.startTime);
+        const locals = await subMany(`${A.lat},${A.lon}`, `${anchor.from.lat},${anchor.from.lon}`, t00, seq[0].id, 6);
+        for (const loc of locals) { if (out.length >= 5) break;
+          if (+new Date(loc.endTime) > aDep - 10 * 60e3) continue;
+          const legs = [...loc.legs, ...L.slice(ai)];
+          const v = { duration: Math.round((new Date(legs.at(-1).endTime) - new Date(legs[0].startTime)) / 1000), startTime: legs[0].startTime, endTime: legs.at(-1).endTime, transfers: legs.filter((l) => l.mode !== 'WALK').length - 1, legs, chain: it.chain, via: it.via };
+          if (!out.some((y2) => y2.startTime === v.startTime && y2.endTime === v.endTime)) out.push(v); }
+        if (out.length > 1) emit([...out].sort((a, b) => dep(a) - dep(b))); } } catch {}
+    /* v394 : trajets suivants = final suivant depuis la même gare de passage
+       (un seul sous-calcul final) + variantes locales qui l'attrapent, au lieu
+       de refaire toute la chaîne depuis le départ local. */
+    let anchorDep = (() => { const l = it.legs.find((x) => x.mode !== 'WALK' && (x.duration || 0) >= 2700); return l ? +new Date(l.startTime) : dep(it); })();
+    for (let iter = 0; out.length < 5 && iter < 3 && Date.now() - T0 < 90e3; iter++) {
+      if (seq.length !== 2 || !it._gw) { const nx = await tryChain(seq, dep(out.at(-1)) + 60e3); if (!nx || out.some((y2) => y2.startTime === nx.startTime && y2.endTime === nx.endTime)) break; out.push(nx); emit([...out].sort((a, b) => dep(a) - dep(b))); continue; }
+      const fin = await sub(`${it._gw.lat},${it._gw.lon}`, `${B.lat},${B.lon}`, anchorDep + 60e3, seq.at(-1).id);
+      if (!fin) break;
+      const fDep = firstDep(fin); if (!(fDep > anchorDep)) break; anchorDep = fDep;
+      const fLegs = fin.legs.filter((l, j) => !(j === 0 && l.mode === 'WALK' && l.distance < 60));
+      const anchor = fLegs.find((l) => l.mode !== 'WALK' && (l.duration || 0) >= 2700) || fLegs.find((l) => l.mode !== 'WALK');
+      const locals = anchor ? await subMany(`${A.lat},${A.lon}`, `${anchor.from.lat},${anchor.from.lon}`, t00, seq[0].id, 6) : [];
+      let added = 0;
+      for (const loc of locals) { if (out.length >= 5) break;
+        if (+new Date(loc.endTime) > fDep - 10 * 60e3) continue;
+        const legs = [...loc.legs, ...fLegs];
+        const v = { duration: Math.round((new Date(legs.at(-1).endTime) - new Date(legs[0].startTime)) / 1000), startTime: legs[0].startTime, endTime: legs.at(-1).endTime, transfers: legs.filter((l) => l.mode !== 'WALK').length - 1, legs, chain: it.chain, via: it.via };
+        if (!out.some((y2) => y2.startTime === v.startTime && y2.endTime === v.endTime)) { out.push(v); added++; } }
+      if (!added) break;
+      emit([...out].sort((a, b) => dep(a) - dep(b))); }
+    out.sort((a, b) => dep(a) - dep(b));
+    cleanupExtra();
     return { ...first, itineraries: out, nextPageCursor: iso(Math.max(...out.map(dep)) + 60e3), debug: { ...first.debug, chain: it.chain.join(' → ') } }; }
+  cleanupExtra();
   return null;
 }
 async function planOld(env, q, j) {
@@ -852,6 +941,11 @@ async function planAt(env, q) {
   if (to.ref) dests.set(refKey(to.ref), to.ref);
   const dbg = res.debug = { origins: origins.length, dests: dests.size, oF: [...new Set(origins.map((o) => o.I.id))].join(','), dF: [...new Set([...dests.values()].map((d) => d.I.id))].join(','), eng: [...ENG.keys()].join(',') || 'aucun', ...(ENGERR ? { engErr: ENGERR } : {}) }; // diagnostic affiché si aucun trajet
   if (!origins.length || !dests.size) return json(res);
+  /* v394 : départ et arrivée dans des sources sans aucun arrêt commun, à plus de
+     30 km : le calcul classique (départs des deux bouts, pôles, courses) ne peut
+     rien trouver, la chaîne multi-réseaux prend le relais. Avant : ~10 s de calcul
+     futile par créneau sur Genève→Berlin (t1 mesuré), ×3 créneaux. */
+  if (directM > 30000 && !origins.some((o) => [...dests.values()].some((d) => d.I === o.I))) { dbg.skip = 'sources disjointes longue distance'; return json(res); }
 
   // Moteur rapide (horaire compact du jour en mémoire) : trajets en quelques dizaines de millisecondes ; sinon calcul classique ci-dessous
   try { const its = await fastPlan(env, from, to, origins, dests, t0, win, n, dbg, relaxWalk); if (its && its.length) { res.itineraries = dedupLoops(its); dbg.fast = true;
@@ -892,7 +986,7 @@ async function planAt(env, q) {
   // 1) courses qui arrivent à destination → tous leurs arrêts précédents sont des « pôles de correspondance »
   // 2) aux pôles (et arrêts à moins de 250 m), on cherche les courses venant de l'arrêt de départ
   // Aucune course de départ n'est chargée inutilement : seules les dalles des pôles sont lues.
-  if (q.get('maxTransfers') !== '0' && !res.itineraries.length && Date.now() - T0 < 15e3) { // trajet direct trouvé : on l'affiche tout de suite
+  if (q.get('maxTransfers') !== '0' && !res.itineraries.length && reach.size && Date.now() - T0 < 15e3) { /* v394 : aucune course n'arrive à destination (reach vide) = pôles inutiles */ // trajet direct trouvé : on l'affiche tout de suite
     const MIN_TR = 120e3, MAX_WAIT = 60 * 60e3;
     const hubs = new Map(); // I.id|g → [{ I, ti, ymd, p, dep, r }]
     const reachList = [...reach.entries()].sort((a, b) => a[1].sc - b[1].sc).slice(0, 40);
@@ -1375,6 +1469,7 @@ function rtRaptor(D, starts, targets, t0s, K = 7) {
   taus.push(tau); par.push(pr);
   let bestT = INF; const destT = () => { let m = INF; for (const [g, w] of targets) { const v = best[g]; if (v < INF && v + w < m) m = v + w; } return m; };
   for (let k = 1; k <= K && marked.length; k++) {
+    if (bestT < INF && k > 1 && marked.every((s) => best[s] >= bestT)) break; /* v394 : plus rien ne peut améliorer l'arrivée trouvée */
     const prev = taus[k - 1], cur = prev.slice(), P = { k: new Int8Array(nS), a: new Int32Array(nS), b: new Int32Array(nS), c: new Int32Array(nS), d: new Int32Array(nS) };
     const Q = new Map();
     for (const s of new Set(marked)) for (let o = D.srO[s]; o < D.srO[s + 1]; o++) { const r = D.srR[o], p = D.srP[o], q = Q.get(r); if (q === undefined || p < q) Q.set(r, p); }
@@ -1422,7 +1517,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg, relaxWal
   // 1) calcul de tous les trajets (en mémoire, sans lire de fichier) ; si la période passe minuit, suite avec l'horaire du lendemain
   const W0 = new Map(starts.map(([g, w]) => [g, w])); // temps de marche jusqu'à chaque arrêt de départ
   const scan = (D, ymd, base) => { let ts = Math.max(0, Math.round((t0 - base) / 1000)); const lim = (t0 - base) / 1000 + win / 1000;
-    for (let k = found.length; k < Math.max(1, n) && ts < lim && Date.now() - T0 < 8e3; k++) {
+    for (let k = found.length; k < Math.max(1, n) && ts < lim && Date.now() - T0 < 8e3; k++) { /* v394 : n borné par l'app (6) */
       const r = rtRaptor(D, relaxWalk ? starts.map(([g]) => [g, 0]) : starts, targets, ts); /* marche non déduite : départ inattrapable calculé, affichage grisé */ if (!r || !r.chain.length) break;
       const segs = []; let ok = true;
       for (const c of r.chain) { if (c.walk) continue;
@@ -1438,7 +1533,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg, relaxWal
   const ymd2 = addDays(ymd, 1), base2 = dayBase(I.tz, ymd2);
   if (found.length < Math.max(1, n) && t0 + win > base2) { const D2 = await rtData(env, I, ymd2).catch(() => null); if (D2) scan(D2, ymd2, base2); } // après minuit : courses du lendemain (ex. 00:20)
   // Tous les départs : chaque départ de chaque ligne à l'arrêt le plus proche (pour cette ligne) qui mène à la destination
-  if (found.length < Math.max(1, n) + 3) { const lim = (t0 - base) / 1000 + win / 1000, t0s = (t0 - base) / 1000, best = new Map(); // parcours (route) → arrêt de départ le plus proche
+  if (n > 1 && found.length < Math.max(1, n) + 3) { const lim = /* v394 : sous-calcul à 1 trajet = pas de vérifications supplémentaires */ (t0 - base) / 1000 + win / 1000, t0s = (t0 - base) / 1000, best = new Map(); // parcours (route) → arrêt de départ le plus proche
     for (const [g, w] of starts) for (let o = D.srO[g]; o < D.srO[g + 1]; o++) { const r = D.srR[o], p = D.srP[o]; if (p >= D.rSO[r + 1] - D.rSO[r] - 1) continue; const b = best.get(r); if (!b || w < b.w) best.set(r, { g, w, p }); }
     const ev = [], ON = D.on || null;
     for (const [r, { g, w, p }] of best) { const so = D.rSO[r], nn = D.rSO[r + 1] - so, ho = D.rHO[r];
@@ -1446,7 +1541,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg, relaxWal
         const dep = D.tmU*D.tm[ho + (j * nn + p) * 2 + 1]; if (dep >= t0s && dep <= lim) ev.push({ r, j, g, w, dep, gi }); } }
     ev.sort((x, y) => x.dep - y.dep);
     let tries = 0;
-    for (const e of ev) { if (tries > 8 || Date.now() - T0 > 3e3) break; // allégé : 8 vérifications au plus
+    for (const e of ev) { if (tries > 8 || Date.now() - T0 > 2500) break; // allégé : 8 vérifications au plus (v394 : budget resserré)
       if (found.some((f) => f.segs[0].ti === D.tTi[e.gi] && f.segs[0].c.from === e.g)) continue;
       tries++; const rr = rtRaptor(D, [[e.g, 0]], targets, e.dep, 4); if (!rr || !rr.chain.length) continue;
       const c0 = rr.chain.find((c) => !c.walk); if (!c0 || c0.r !== e.r || c0.j !== e.j) continue; // ce départ ne mène pas (au mieux) à la destination
