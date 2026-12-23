@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00415'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-23-00416'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -373,7 +373,7 @@ async function bdRegionLoad(){
     for(const [cc,rks] of Object.entries(byCc)){
       const keys=rks.length===1?['pub/region/'+cc+'_'+rks[0]+'.bin','pub/country/'+cc+'.bin']:['pub/country/'+cc+'.bin']; /* v409 : fichier régional d'abord (tracés OSM + pfaedle + marche + voisines en 1 appel, ~1,75 Mo Genève) ; le fichier pays entier (13,3 Mo CH mesurés) seulement si extrémités dans plusieurs régions ou régional absent */
       let done=false;
-      for(const k of keys){ if(isAbsent(k)) continue; const r=await r2fetchDirect(k).catch(()=>null);
+      for(const k of keys){ if(isAbsent(k)&&Date.now()-absent[k]<3600e3) continue; /* v416 : absence du fichier pays/région principal réessayée après 1 h, pas 7 jours — capture 20 h 28 : pays marqué absent, repli 2 régions */ const r=await r2fetchDirect(k).catch(()=>null);
         if(r&&r.status===404) markAbsent(k);
         if(r&&r.ok&&await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false)){ done=true; break } }
       if(!done) for(const rk of rks){ /* ancienne publication sans fichier pays : repli région par région */
@@ -383,6 +383,9 @@ async function bdRegionLoad(){
         if(r&&r.ok) await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false); }
     }
     if(!sections.size) return null;
+    window.bdGroupedCover=window.bdGroupedCover||new Set();
+    for(const [cc,rks] of Object.entries(byCc)) for(const rk of rks){ const [a,b2]=rk.split('_').map(Number);
+      for(let da=-1;da<=1;da++) for(let db=-1;db<=1;db++) window.bdGroupedCover.add(cc+'_'+(a+da)+'_'+(b2+db)); } /* v416 : voisines embarquées depuis v409 */
     bdRegion={sections}; window.bdRegionSections=sections;
     if(Object.keys(files).length){ bdStart={v:1,at:files.__at||0,files}; bdMapApply(files,bdStart.at) } /* v388 : réglage Carte connu avant le premier calcul, sinon tracés téléchargés malgré carte désactivée */
     return bdStart;
@@ -393,7 +396,8 @@ async function bdRegionLoad(){
    jamais un appel par tracé/pack/section. Dédupliqué, gardé selon la durée Sources
    par l'intercepteur fetch. Carte désactivée : aucun appel. */
 const bdMapGroupedP=new Map();
-window.bdMapGrouped=(cc,rk)=>{ if(!cc||!rk) return Promise.resolve(false); /* v410 : groupé Adresses & lieux aussi carte désactivée (recherche, position) */
+window.bdMapGrouped=(cc,rk)=>{ if(!cc||!rk) return Promise.resolve(false);
+  if(window.bdGroupedCover&&window.bdGroupedCover.has(cc+'_'+rk)) return Promise.resolve(true); /* v416 : région déjà embarquée (voisines du groupé chargé), aucun second appel région */ /* v410 : groupé Adresses & lieux aussi carte désactivée (recherche, position) */
   const k=cc+'_'+rk; if(bdMapGroupedP.has(k)) return bdMapGroupedP.get(k);
   const p=(async()=>{ try{ const r=await r2fetchDirect('pub/region/'+k+'.bin'); if(!r||!r.ok) return false;
     const buf=new Uint8Array(await r.arrayBuffer()); if(buf.length<4) return false;
@@ -435,6 +439,10 @@ async function r2fetchNet(k){
        sur R2, une seule demande ; le manifeste geo absent reste sans demande. */
     if(b&&b.files&&!(k in b.files)&&/^geo\/(index\.json|[^/]+\/manifest\.json)$/.test(k))
       return new Response(null,{status:404}); /* v411 : geo et Europe dans le groupé, aucun appel geo séparé */
+    const mm=/^idx\/([^/]+)\/meta\.json$/.exec(k);
+    if(mm&&b&&b.files&&!(k in b.files)){ const fl=b.files['pub/feeds.json'];
+      if(Array.isArray(fl)&&fl.length&&!fl.some(f=>f&&(f.id===mm[1]||f===mm[1])))
+        return new Response(null,{status:404}); } /* v416 : source absente/ancienne (ch-otd-gtfs-2026, meta vide capture 20 h 28) : aucun appel, la liste publiée fait foi ; source installée hors groupé (Munich v391) toujours lue sur R2 */
   }
   return r2fetchDirect(k);
 }

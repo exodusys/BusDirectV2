@@ -123,7 +123,7 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sigOf = (heads) => 'v415|' /* v415 : JSON publiés en Brotli 11 (recherche arrêts, start, pays, listes) ; v414 : tout Adresses & lieux, tout Europe, horaires de la semaine courante ET calendrier dans le groupé ; moteur base/commun séparé en Range, aucune duplication du moteur dans les régions */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
+  const sigOf = (heads) => 'v416|' /* v415 : JSON publiés en Brotli 11 (recherche arrêts, start, pays, listes) ; v414 : tout Adresses & lieux, tout Europe, horaires de la semaine courante ET calendrier dans le groupé ; moteur base/commun séparé en Range, aucune duplication du moteur dans les régions */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
   let heads = await poolP(headKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 : pool empreintes 16 */
   let sig = sigOf(heads);
   if ((await env.CFG.get('pub_sig')) === sig) {
@@ -369,7 +369,7 @@ export async function publishPub(env) {
     const mapOnCc = files['pub/settings.json']?.showMapBtn !== false;
     const packKeys = mapOnCc ? Object.keys(regs).flatMap((rk) => idsCc.map((id) => `geo/${cc}/pfaedle/${id}/reg/${rk}.br`)) : [];
     const packHeads = await poolP(packKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 */
-    const binSig = ['v414', cc, cfg.filter((f) => String(f.country || '').toUpperCase() === cc && f.kind === 'static').map((f) => { const ew = engWeekOf(f.id); return ew ? ew.HF + '@' + ew.k : '-'; }).join(','), headOf.get('geo/EU/colors.json') || '-', 'map:' + mapOnCc, headOf.get(`geo/${cc}/manifest.json`) || '-',
+    const binSig = ['v416' /* v416 : force réécriture des groupés région/pays — ceux en ligne dataient d'avant v409 (2 sections, sans horaires/calendrier/couleurs Europe), d'où moteur en 2 Range et régions en double sur la capture du 23.12 20 h 28 */, cc, cfg.filter((f) => String(f.country || '').toUpperCase() === cc && f.kind === 'static').map((f) => { const ew = engWeekOf(f.id); return ew ? ew.HF + '@' + ew.k : '-'; }).join(','), headOf.get('geo/EU/colors.json') || '-', 'map:' + mapOnCc, headOf.get(`geo/${cc}/manifest.json`) || '-',
       ...idsCc.map((id) => headOf.get(`idx/${id}/meta.json`) || '-'),
       ...idsCc.map((id) => headOf.get(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`) || '-'),
       JSON.stringify(Object.entries(regs).map(([rk, r]) => [rk, r.h || ''])), ...packHeads]
