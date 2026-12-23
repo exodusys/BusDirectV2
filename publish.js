@@ -56,51 +56,18 @@ async function poolP(items, n, fn) {
 }
 const headTag = async (env, k) => { const h = await env.BUCKET.head(k).catch(() => null); return h ? (h.httpEtag || '') + ':' + (h.size || 0) : '-'; };
 
-export async function combineEngines(env, headOf = null) { /* v384 : empreintes déjà lues par publishPub réutilisées */
-  let made = 0, metas = 0;
-  /* v381 : un meta déjà vérifié (même empreinte R2) n'est plus relu à chaque
-     publication ; seules les sources dont le meta a changé sont retraitées, 3 à la fois. */
-  const done = JSON.parse((await env.CFG.get('combine_done').catch(() => null)) || '{}');
-  let doneDirty = false;
-  const statics = (await getConfig(env)).filter((x) => x.kind === 'static');
-  await poolP(statics, 8, async (f) => { /* v384 : pool meta élargi */
-    const tag = headOf?.get('idx/' + f.id + '/meta.json') ?? await headTag(env, 'idx/' + f.id + '/meta.json');
-    if (tag === '-' || done[f.id] === tag) return;
-    const meta = await getIdxMeta(env, f.id); /* v384 : meta partagé avec la suite de la publication */
-    if (!meta) return;
-    if (!meta || !meta.rtPacks) { done[f.id] = tag; doneDirty = true; return; }
-    let changed = false;
-    for (const [HF, P] of Object.entries(meta.rtPacks)) {
-      if (!P || !Array.isArray(P.w) || !P.b || !P.g || !P.c) continue;
-      if (Array.isArray(P.one) && P.one.length === P.w.length && P.one.every((o) => o && o.h)) continue;
-      const packKey = 'idx/' + f.id + '/o/' + HF + '.json';
-      const [b, g, c] = await Promise.all([sliceOf(env, packKey, P.b), sliceOf(env, packKey, P.g), sliceOf(env, packKey, P.c)]);
-      const ONE = [];
-      for (let k = 0; k < P.w.length; k++) {
-        const w = await sliceOf(env, packKey, P.w[k]);
-        const parts = [b, g, c, w];
-        const one = new Uint8Array(parts.reduce((a, x) => a + x.length, 0)), offs = [];
-        let o = 0; for (const part of parts) { one.set(part, o); offs.push([o, part.length]); o += part.length; }
-        const h = await hashOf(one), key = 'idx/' + f.id + '/o/' + h + '.json';
-        if (!(await env.BUCKET.head(key).catch(() => null))) {
-          await env.BUCKET.put(key, one, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } });
-          made++;
-        }
-        ONE.push({ h, b: offs[0], g: offs[1], c: offs[2], w: offs[3] });
-      }
-      P.one = ONE; changed = true;
-    }
-    if (changed) {
-      await env.BUCKET.put('idx/' + f.id + '/meta.json', JSON.stringify(meta),
-        { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
-      setIdxMeta(env, f.id, meta); /* v384 */
-      metas++;
-      done[f.id] = await headTag(env, 'idx/' + f.id + '/meta.json');
-    } else done[f.id] = tag;
-    doneDirty = true;
-  });
-  if (doneDirty) await env.CFG.put('combine_done', JSON.stringify(done)).catch(() => {});
-  return { made, metas };
+export async function combineEngines(env, headOf = null) {
+  /* v385 : SUPPRIMÉ. Le rattrapage des moteurs combinés recréait un fichier par
+     pack régional et par semaine (Suisse mesurée le 2026-12-22 : 70 packs,
+     15 avec combiné, donc 55 x 26 = 1 430 fichiers à relire par plages,
+     hacher, vérifier et écrire ; Allemagne/Suède bien plus). C'est lui qui
+     dépassait le timeout de 30 min des runs #516/#517, et comme combine_done
+     et pub_sig ne sont écrits qu'à la fin, chaque run repartait de zéro.
+     Il contredisait aussi la v377 (plus de fichiers combinés dupliquant le
+     commun) : le téléphone lit base/commun/calendrier/semaine par plages
+     Range dans le fichier unique, gardés en cache. Les anciens "one" déjà
+     publiés restent lisibles, aucun nouveau n'est fabriqué. */
+  return { made: 0, metas: 0 };
 }
 
 // Copie publique de la liste des sources (sans clés ni en-têtes privés), de la liste des fichiers de
@@ -109,6 +76,7 @@ export async function combineEngines(env, headOf = null) { /* v384 : empreintes 
 // source, index des pays, manifestes adresses & lieux, couleurs Europe). L'app le lit directement sur R2,
 // en une seule demande. Écrits seulement quand quelque chose a changé (empreintes vérifiées par head).
 export async function publishPub(env) {
+  const T0 = Date.now(); const lap = (n) => console.log(`publication : ${n} (${((Date.now()-T0)/1000).toFixed(1)} s)`); /* v385 : durées par phase dans le journal */
   const pp = (pct, step) => env.onProgress && env.onProgress(pct, step).catch(() => {}); await pp(2, 'Publication : vérification des empreintes');
   const [cfg, st] = await Promise.all([getConfig(env), getStatus(env)]);
   const feedsArr = cfg.map(({ auth, headers, ...f }) => f);
@@ -140,7 +108,7 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sigOf = (heads) => 'v383|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
+  const sigOf = (heads) => 'v386|' /* v386 : republication après retour moteur v373 */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
   let heads = await poolP(headKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 : pool empreintes 16 */
   let sig = sigOf(heads);
   if ((await env.CFG.get('pub_sig')) === sig) {
@@ -161,7 +129,7 @@ export async function publishPub(env) {
     console.warn(`publication : ${missing} fichier(s) pays/région manquant(s) malgré signature à jour, republication`);
   }
   let combineOk = true;
-  await pp(15, 'Publication : moteurs combinés'); const comb = await combineEngines(env, new Map(heads.map((h) => { const i = h.lastIndexOf('='); return [h.slice(0, i), h.slice(i + 1)]; }))).catch((e) => { combineOk = false; console.warn('moteurs combinés : ' + e.message); return { made: 0, metas: 0 }; });
+  lap('empreintes vérifiées, ' + headKeys.length + ' head'); await pp(15, 'Publication : listes'); const comb = await combineEngines(env, new Map(heads.map((h) => { const i = h.lastIndexOf('='); return [h.slice(0, i), h.slice(i + 1)]; }))).catch((e) => { combineOk = false; console.warn('moteurs combinés : ' + e.message); return { made: 0, metas: 0 }; });
   if (comb.metas) { /* meta réécrits par le rattrapage : signature recalculée sur les nouvelles empreintes */
     heads = await poolP(headKeys, 16, async (k) => k + '=' + (await headTag(env, k)));
     sig = sigOf(heads);
@@ -173,7 +141,7 @@ export async function publishPub(env) {
     await pp(25 + Math.round((metaDone / Math.max(1, statics.length)) * 35), 'Publication : lecture des meta ' + metaDone + '/' + statics.length); metaDone++;
     metaById.set(f.id, await getIdxMeta(env, f.id));
   });
-  const searchArr = [];
+  lap('meta lus : ' + statics.length); const searchArr = [];
   for (const f of statics.filter((x) => st[x.id]?.search)) {
     searchArr.push({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at, bbox: metaById.get(f.id)?.bbox || null, regs: regsByCc[String(f.country || '').toUpperCase()] || [] });
   }
@@ -219,7 +187,7 @@ export async function publishPub(env) {
       if (v) files[k] = v;
     })); // geo/EU/colors.json (2,4 Mo) lu directement sur R2, plus dans le démarrage groupé
   }
-  const bundle = JSON.stringify({ v: 1, at: Date.now(), files });
+  lap('groupé préparé'); const bundle = JSON.stringify({ v: 1, at: Date.now(), files });
   const gz = await new Response(new Blob([bundle]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
   const o = { httpMetadata: { contentType: 'application/json', cacheControl: 'public, max-age=30' } };
   await Promise.all([ /* v384 : envois en parallèle */
@@ -259,7 +227,7 @@ export async function publishPub(env) {
      qu'autour des extrémités et correspondances (régions de la dalle et de la
      destination, déjà chargées), et elle pèse lourd (92_13+92_14+92_15 = 1,25 Mo
      mesurés le 2026-12-20, contre 277 Ko pour leurs trois packs pfaedle). */
-  const secCache = new Map(); /* v321 : chaque section lue une seule fois par publication, même si elle sert dans plusieurs fichiers régionaux (index pfaedle, packs voisins) */
+  lap('listes et pays JSON écrits'); const secCache = new Map(); /* v321 : chaque section lue une seule fois par publication, même si elle sert dans plusieurs fichiers régionaux (index pfaedle, packs voisins) */
   const readSection = (key) => {
     if (!secCache.has(key)) secCache.set(key, (async () => {
       const o = await env.BUCKET.get(key).catch(() => null);
@@ -345,7 +313,7 @@ export async function publishPub(env) {
       regsByCc[cc] = [...new Set([...(regsByCc[cc] || []), ...Object.keys(regs)])].sort();
     }
   }
-  if (binSigsDirty) { sig = sigOf(heads); await env.CFG.put('pub_bin_sigs', JSON.stringify(binSigs)).catch(() => {}); } /* v384 : signature recalculée une fois, après tous les pays */
+  lap('fichiers région/pays terminés'); if (binSigsDirty) { sig = sigOf(heads); await env.CFG.put('pub_bin_sigs', JSON.stringify(binSigs)).catch(() => {}); } /* v384 : signature recalculée une fois, après tous les pays */
   if (incomplete || !combineOk) console.warn('publication incomplète : signature non enregistrée, réessai à la prochaine publication');
   else await env.CFG.put('pub_sig', sig);
   return true;

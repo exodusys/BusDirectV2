@@ -579,7 +579,7 @@ async function buildIndexInner(B, f, progress) {
     const zoneOfStop = stops.map((x) => Math.floor(x[2]) + '_' + Math.floor(x[3]));
     const patZones = patStops.map((st) => [...new Set(st.map((i) => zoneOfStop[i]))]);
     const zoneSet = new Set(); for (const zs of patZones) for (const z of zs) zoneSet.add(z);
-    if (zoneSet.size <= 2) { /* petit réseau : un seul pack, format inchangé */
+    if (true) { /* v386 : retour indexation v373 — un seul pack par source (pays entier, par semaine), plus de découpage régional ; anciens packs régionaux non repris dans used, supprimés par le nettoyage après réindexation */
       const { HF, weeks } = await buildPack(dayList, baseRaw, (sub) => progress(85, 'Moteur — ' + sub, null, { phase: 'moteur', sub }).catch(() => {}));
       await progress(97, 'Moteur terminé', null, { phase: 'moteur' });
       weeks.forEach((w, k) => { for (const [y] of w) RT[y] = HF + '@' + k; });
