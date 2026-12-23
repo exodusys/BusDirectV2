@@ -108,7 +108,7 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sigOf = (heads) => 'v389|' /* v389 : fichier groupé recherche arrêts toutes sources */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
+  const sigOf = (heads) => 'v408|' /* v408 : réglage Carte sans appel R2 ajouté (en-tête temps réel + groupé) */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
   let heads = await poolP(headKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 : pool empreintes 16 */
   let sig = sigOf(heads);
   if ((await env.CFG.get('pub_sig')) === sig) {
@@ -187,7 +187,7 @@ export async function publishPub(env) {
   let prevFiles = {};
   try { const po = await env.BUCKET.get('pub/start.json'); if (po) prevFiles = (await gunzipJson(po)).files || {}; } catch {}
   const gset = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const files = { 'pub/feeds.json': feedsArr, 'pub/search.json': searchArr, 'pub/settings.json': { showMapBtn: gset.showMapBtn !== false } }; /* v336 : réglage global bouton Carte, lu par chaque utilisateur dans le groupé */
+  const files = { 'pub/feeds.json': feedsArr, 'pub/search.json': searchArr, 'pub/settings.json': { showMapBtn: gset.showMapBtn !== false, at: Date.now() } }; /* v336 : réglage global bouton Carte, lu par chaque utilisateur dans le groupé */
   const readJson = async (k) => { const o = await env.BUCKET.get(k).catch(() => null); return o ? gunzipJson(o).catch(() => null) : null; };
   for (const f of statics) { /* v381 : meta déjà lus, aucune relecture */
     const meta = metaById.get(f.id);

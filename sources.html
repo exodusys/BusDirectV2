@@ -208,7 +208,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       </style>
       <div class="row" style="margin-top:8px"><label class="bdSwitch" id="gShowMapWrap"><input type="checkbox" id="gShowMapBtn"><span class="bdTrack"><span class="bdKnob">🗺️</span></span><span><span class="bdMapState" id="gShowMapState">…</span><br><span class="meta">Afficher le bouton « Carte » et ouvrir la carte depuis les marches à pied</span></span></label></div>
       <div class="meta bdMapMsg" id="gShowMapMsg"></div>
-      <div class="meta" style="margin-top:4px">Activé : le bouton Carte apparaît et toucher une marche à pied ouvre la carte. Désactivé : le bouton disparaît et les marches à pied n’ouvrent plus la carte. Réglage global : il modifie la page index de chaque utilisateur, à leur prochaine ouverture de l’app.</div></div>
+      <div class="meta" style="margin-top:4px">Activé : le bouton Carte apparaît et toucher une marche à pied ouvre la carte. Désactivé : le bouton disparaît et les marches à pied n’ouvrent plus la carte. Réglage global : il modifie la page index de chaque utilisateur, à leur prochaine ouverture d’un parcours.</div></div>
     <div class="card" style="display:block" id="geoState"><b>État</b><div class="meta">Chargement…</div></div>
     <div class="card" style="display:block">
       <b>Pays à inclure</b>
@@ -1275,7 +1275,7 @@ function geoEUpaint(){ const j=geoData||{}, x=j.index?.countries?.EU, cb=$('gEU'
         if(!r.ok||j.ok===false) throw new Error(j.error||('HTTP '+r.status));
         if(msg)msg.innerHTML=(j.mapKick&&j.mapKick!=='lancé')
           ? '⚠️ Réglage enregistré, mais publication non lancée : '+j.mapKick
-          : '<span class="bdCheck">✅</span> Réglage enregistré, publication lancée. Appliqué à la prochaine ouverture de l’app.';
+          : '<span class="bdCheck">✅</span> Réglage enregistré, publication lancée. Appliqué à la prochaine ouverture d’un parcours, sans appel R2 ajouté.';
       }catch(e){ cb.checked=!want; paint(); try{ localStorage.setItem('bd_show_map_btn',cb.checked?'1':'0') }catch{}
         if(msg)msg.textContent='❌ Échec, interrupteur revenu à '+(cb.checked?'Activé':'Désactivé')+' : '+e.message; log('Bouton Carte : '+e.message) }
       finally{ if(wrap)wrap.classList.remove('busy'); cb.disabled=false } } } }

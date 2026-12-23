@@ -7,7 +7,7 @@ import { withCfg, getConfig, getSettings } from './refresh.js';
 import { withAuth } from './auth.js';
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-  'Access-Control-Expose-Headers': 'Content-Length, X-BusDirect-At, X-BusDirect-Cache, X-BusDirect-Gap' };
+  'Access-Control-Expose-Headers': 'Content-Length, X-BusDirect-At, X-BusDirect-Cache, X-BusDirect-Gap, X-BusDirect-Map' };
 
 export class RtCache {
   constructor(state) { this.state = state; this.buf = null; this.at = 0; this.inflight = null; }
@@ -18,9 +18,9 @@ export class RtCache {
       return new Response('ok', { headers: CORS }); }
     if (body.getLog) { const list = (await this.state.storage.get('log')) || [];
       return new Response(JSON.stringify(list), { headers: { ...CORS, 'Content-Type': 'application/json' } }); }
-    const { feed, gap } = body;
+    const { feed, gap, map } = body;
     if (this.buf && Date.now() - this.at < gap * 1000)
-      return new Response(this.buf, { encodeBody: 'manual', headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'gzip', 'X-BusDirect-Cache': 'hit', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap), 'Content-Length': String(this.buf.byteLength) } });
+      return new Response(this.buf, { encodeBody: 'manual', headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'gzip', 'X-BusDirect-Cache': 'hit', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap), 'X-BusDirect-Map': map ? '1' : '0', 'Content-Length': String(this.buf.byteLength) } });
     if (!this.inflight) this.inflight = (async () => {
       const [u, h] = withAuth(feed);
       const r = await fetch(u, { headers: h });
@@ -32,7 +32,7 @@ export class RtCache {
     })().finally(() => { this.inflight = null; });
     try { await this.inflight; } // les autres attendent le même relevé
     catch (err) { if (!this.buf) return new Response(err.message, { status: 502, headers: CORS }); }
-    return new Response(this.buf, { encodeBody: 'manual', headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'gzip', 'X-BusDirect-Cache': 'miss', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap), 'Content-Length': String(this.buf.byteLength) } });
+    return new Response(this.buf, { encodeBody: 'manual', headers: { ...CORS, 'Content-Type': 'application/x-protobuf', 'Content-Encoding': 'gzip', 'X-BusDirect-Cache': 'miss', 'X-BusDirect-At': String(this.at), 'X-BusDirect-Gap': String(gap), 'X-BusDirect-Map': map ? '1' : '0', 'Content-Length': String(this.buf.byteLength) } });
   }
 }
 
@@ -52,8 +52,8 @@ export default {
     const e = withCfg({ BUCKET: routed(env.BUCKET, env.PUBLIC) });
     const feed = (await getConfig(e)).find((f) => f.kind === 'rt' && f.id === id);
     if (!feed) return new Response('flux inconnu', { status: 404, headers: CORS });
-    const gap = +(await getSettings(e)).rtGapAll || +feed.rtGap || 120;
+    const set = await getSettings(e); const gap = +set.rtGapAll || +feed.rtGap || 120; /* v408 : réglage Carte joint à la réponse temps réel déjà demandée, aucun appel ajouté */
     const stub = env.RT_CACHE.get(env.RT_CACHE.idFromName(id));
-    return stub.fetch('https://rt-cache/', { method: 'POST', body: JSON.stringify({ feed, gap }) });
+    return stub.fetch('https://rt-cache/', { method: 'POST', body: JSON.stringify({ feed, gap, map: set.showMapBtn !== false }) });
   },
 };
