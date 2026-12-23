@@ -165,7 +165,7 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
     count++;
     try { rmSync(D, { recursive: true, force: true }); } catch {} // nettoyage best-effort, jamais un échec
   }
-  if (feeds.length && !count) throw new Error(fails.join(' ; ') || 'aucun tracé produit');
+  if (!feeds.length) throw new Error('aucun horaire GTFS installé pour ce pays'); if (!count) throw new Error(fails.join(' ; ') || 'aucun tracé produit');
   if (fails.length) console.error('pfaedle, sources en échec : ' + fails.join(' ; '));
   return { bytes, count };
 }
