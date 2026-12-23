@@ -1,10 +1,10 @@
 // Temps réel via GitHub Actions (option Sources « Temps réel (GTFS-RT) » = GitHub) :
 // boucle ~55 min, relève chaque flux à son intervalle, réunit TOUS les flux dans UN seul
-// fichier gzip multi-membres rt/all.pb.gz (un membre gzip par flux) + rt/index.json
+// fichier multi-membres Brotli 11 rt/all.pb.br (un membre par flux, v415) + rt/index.json
 // {at, feeds:{<id>:{country, offset, length, at}}} : le téléphone lit l'index puis
 // télécharge par Range uniquement le membre de son pays. Si mode Worker : sortie immédiate.
-import { gzip } from 'node:zlib'; /* v384 : gzip asynchrone */
-const gzipA = (b) => new Promise((res, rej) => gzip(b, { level: 9 }, (e, x) => (e ? rej(e) : res(x))));
+import { brotliCompress, constants as ZC } from 'node:zlib'; /* v415 : Brotli 11 asynchrone */
+const brA = (b) => new Promise((res, rej) => brotliCompress(b, { params: { [ZC.BROTLI_PARAM_QUALITY]: 11, [ZC.BROTLI_PARAM_LGWIN]: 24, [ZC.BROTLI_PARAM_SIZE_HINT]: b.length } }, (e, x) => (e ? rej(e) : res(x))));
 import { r2Buckets } from './r2.mjs';
 import { withCfg, getConfig, getSettings } from '../refresh.js';
 import { withAuth } from '../auth.js';
@@ -15,13 +15,13 @@ let feeds = (await getConfig(env)).filter((f) => f.kind === 'rt' && f.url && !/g
 const end = Date.now() + 55 * 60e3, next = new Map(), members = new Map();
 async function publish() {
   if (!members.size) return;
-  let offset = 0; const parts = [], index = { at: Date.now(), feeds: {} };
+  let offset = 0; const parts = [], index = { at: Date.now(), enc: 'br', feeds: {} }; /* v415 */
   for (const f of feeds) { const m = members.get(f.id); if (!m) continue;
-    index.feeds[f.id] = { country: f.country || '', offset, length: m.gz.length, at: m.at };
-    parts.push(m.gz); offset += m.gz.length; }
-  await env.BUCKET.put('rt/all.pb.gz', Buffer.concat(parts), { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
+    index.feeds[f.id] = { country: f.country || '', offset, length: m.br.length, at: m.at };
+    parts.push(m.br); offset += m.br.length; }
+  await env.BUCKET.put('rt/all.pb.br', Buffer.concat(parts), { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'no-cache' } });
   await env.BUCKET.put('rt/index.json', JSON.stringify(index), { httpMetadata: { contentType: 'application/json', cacheControl: 'no-cache' } });
-  console.log(`rt/all.pb.gz : ${offset} octets, ${parts.length} flux`);
+  console.log(`rt/all.pb.br : ${offset} octets, ${parts.length} flux`);
 }
 let lastCfg = Date.now();
 while (Date.now() < end) {
@@ -41,7 +41,7 @@ while (Date.now() < end) {
       try { const [u, h] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-indexer' });
         const r = await fetch(u, { headers: h, signal: AbortSignal.timeout(20000) }); if (!r.ok) { console.error(f.id, 'HTTP', r.status); continue; }
         const buf = Buffer.from(await r.arrayBuffer());
-        members.set(f.id, { gz: await gzipA(buf), at: Date.now() }); changed = true;
+        members.set(f.id, { br: await brA(buf), at: Date.now() }); changed = true;
         console.log(f.id, buf.length, 'octets');
       } catch (e) { console.error(f.id, e.message); }
     }
