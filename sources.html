@@ -1364,7 +1364,7 @@ function ghRunsHTML(runs){
    si la signature publiée diffère de BD_PUB_VER (à bumper avec publish.js et
    admin.js). Zéro appel inutile : si cet appareil a déjà vu la publication à
    jour pour cette version, aucun contrôle réseau à l'ouverture. */
-const BD_PUB_VER='v418';
+const BD_PUB_VER='v420';
 let pubTimer=null;
 function pubPaint(txt,busy){ const el=$('pubState'),b=$('pubRun'); if(el)el.textContent=txt; if(b)b.disabled=!!busy }
 async function pubCheck(auto){

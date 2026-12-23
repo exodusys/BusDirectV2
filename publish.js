@@ -101,18 +101,22 @@ export async function publishPub(env) {
      le téléphone croyait Genève dans 5 pays et demandait 5 fichiers régionaux,
      4 en 404, à chaque ouverture. Avec regs, il ne demande que les fichiers publiés.
      Une lecture de liste par publication, aucun appel en plus pour le téléphone. */
-  const regsByCc = {};
+  const regsByCc = {}; const binSizes = {}; /* v420 : tailles réelles des groupés (list R2, aucun appel téléphone) pour choisir pays ou régions */
   try {
     let cursor;
     do {
       const l = await env.BUCKET.list({ prefix: 'pub/region/', cursor, limit: 1000 });
       for (const o of l.objects || []) {
         const m = /^pub\/region\/([A-Z]{2})_(-?\d+_-?\d+)\.bin$/.exec(o.key);
-        if (m) (regsByCc[m[1]] = regsByCc[m[1]] || []).push(m[2]);
+        if (m) { (regsByCc[m[1]] = regsByCc[m[1]] || []).push(m[2]); (binSizes[m[1]] = binSizes[m[1]] || { r: {} }).r[m[2]] = o.size || 0; }
       }
       cursor = l.truncated ? l.cursor : null;
     } while (cursor);
   } catch (e) { console.warn('publication : liste des régions impossible : ' + e.message); }
+  try { const l = await env.BUCKET.list({ prefix: 'pub/country/', limit: 1000 });
+    for (const o of l.objects || []) { const m = /^pub\/country\/([A-Z]{2})\.bin$/.exec(o.key);
+      if (m) (binSizes[m[1]] = binSizes[m[1]] || { r: {} }).c = o.size || 0; }
+  } catch {}
   const feeds = JSON.stringify(feedsArr);
   /* v381 : signature calculée sur les empreintes (head) AVANT de relire les meta.
      Rien n'a changé = publication terminée en quelques head, sans relire aucun meta
@@ -123,7 +127,7 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sigOf = (heads) => 'v418|' /* v417 : bouton publication manuelle Sources + lancement automatique si signature publiée différente (Chris, remplace la suppression v380) ; v415 : JSON publiés en Brotli 11 (recherche arrêts, start, pays, listes) ; v414 : tout Adresses & lieux, tout Europe, horaires de la semaine courante ET calendrier dans le groupé ; moteur base/commun séparé en Range, aucune duplication du moteur dans les régions */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
+  const sigOf = (heads) => 'v420|' /* v420 : régions gardées (Chris), tailles groupés publiées dans pub/search.json pour choix pays/régions sans appel */ /* v417 : bouton publication manuelle Sources + lancement automatique si signature publiée différente (Chris, remplace la suppression v380) ; v415 : JSON publiés en Brotli 11 (recherche arrêts, start, pays, listes) ; v414 : tout Adresses & lieux, tout Europe, horaires de la semaine courante ET calendrier dans le groupé ; moteur base/commun séparé en Range, aucune duplication du moteur dans les régions */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
   let heads = await poolP(headKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 : pool empreintes 16 */
   let sig = sigOf(heads);
   if ((await env.CFG.get('pub_sig')) === sig) {
@@ -159,7 +163,7 @@ export async function publishPub(env) {
   });
   lap('meta lus : ' + statics.length); const searchArr = [];
   for (const f of statics.filter((x) => st[x.id]?.search)) {
-    searchArr.push({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at, bbox: metaById.get(f.id)?.bbox || null, regs: regsByCc[String(f.country || '').toUpperCase()] || [] });
+    searchArr.push({ id: f.id, c: f.country || '', n: st[f.id].search, at: st[f.id].at, bbox: metaById.get(f.id)?.bbox || null, regs: regsByCc[String(f.country || '').toUpperCase()] || [], bin: binSizes[String(f.country || '').toUpperCase()] || null }); /* v420 */
   }
   const search = JSON.stringify(searchArr);
   // Recherche d'arrêts : fichiers individuels en Brotli 11 (v415, gzip avant),
