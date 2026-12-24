@@ -20,7 +20,7 @@ export async function publishAll(rawBucket, usage = false) {
   const P = progHub(env);
   try { const old = JSON.parse((await env.CFG.get('progress').catch(() => null)) || 'null'); if (old && old.items && Date.now() - (old.updatedAt || 0) < 6 * 3600e3) { P.items = old.items; P.startedAt = old.startedAt || Date.now(); } } catch {}
   P.phase = 'publication';
-  env.onProgress = async (pct, step) => { await P.set('__publication', { name: 'Publication des listes', state: pct >= 100 ? 'done' : 'running', pct, step, phase: 'publication', startedAt: P.items.__publication?.startedAt || Date.now() }, pct >= 100); };
+  env.onProgress = async (pct, step) => { await P.set('__publication', { kind: 'publication', name: 'Publication des listes et groupés', state: pct >= 100 ? 'done' : 'running', pct, step, phase: 'publication', startedAt: P.items.__publication?.startedAt || Date.now(), endedAt: pct >= 100 ? Date.now() : null, error: null }, pct >= 100); };
   await env.onProgress(1, 'Publication : démarrage');
   const changed = await publishPub(env);
   await env.onProgress(100, changed ? 'Publication terminée' : 'Publication : rien de modifié');

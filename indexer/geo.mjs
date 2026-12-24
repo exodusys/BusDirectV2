@@ -464,8 +464,11 @@ export async function main(B) {
   const euSig = euExtra.slice().sort().join(',');
   const runStart = Date.now(), euBudgetMs = (+process.env.GEO_EU_BUDGET_MIN || 240) * 60e3; /* job timeout 340 min : on s'arrête avant, reprise au lancement suivant */
   const idxObj = await B.get('geo/index.json'), index = idxObj ? await idxObj.json() : { countries: {} };
-  const st = { running: true, startedAt: new Date().toISOString(), countries: list, done: [], errors: {} };
-  const status = async (step, cc) => { st.step = step; st.current = cc || null; st.beat = new Date().toISOString(); await env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); };
+  const st = { running: true, startedAt: new Date().toISOString(), countries: list, done: [], errors: {}, items: {} };
+  for (const cc of list) st.items[cc] = { kind: 'geo', country: cc, state: 'queued', pct: 0, step: 'En attente', types: [...new Set((cfg.types && cfg.types[cc]) || GEO_DEFAULT)], typePct: {}, typeStep: {}, queuedAt: Date.now(), updatedAt: Date.now(), error: null }; /* v445 : détail État par pays/type */
+  const geoTypeOf = (w) => /pfaedle/i.test(w) ? 'pfaedle' : /couleur/i.test(w) ? 'colors' : /chemin|marche|walk/i.test(w) ? 'walk' : /tracé|shape|osrm/i.test(w) ? 'shapes' : /adresse|rue|swisstopo/i.test(w) ? 'addr' : /poi/i.test(w) ? 'poi' : /lieu|place/i.test(w) ? 'places' : null;
+  const geoItem = (cc, patch) => { if (!cc) return; const it = st.items[cc] || (st.items[cc] = { kind: 'geo', country: cc, types: [], typePct: {}, typeStep: {} }); Object.assign(it, patch, { updatedAt: Date.now(), error: st.errors[cc] || patch.error || null }); };
+  const status = async (step, cc) => { st.step = step; st.current = cc || null; st.beat = new Date().toISOString(); if (cc) geoItem(cc, { state: st.done.includes(cc) ? 'done' : 'running', step, pct: st.cpct || 0, startedAt: st.items[cc]?.startedAt || Date.now() }); await env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); };
   let lastP = 0;
   // Bouton « Arrêter » ou « Retirer » : on interrompt tout de suite, même au milieu d'un pays
   const watch = setInterval(async () => {
@@ -477,7 +480,7 @@ export async function main(B) {
     await env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); await env.CFG.put('geo_stop', 'false').catch(() => {});
     process.exit(0);
   }, 4000); watch.unref?.();
-  PROG = (pct, what) => { st.cpct = Math.round(pct); st.cstep = what; if (Date.now() - lastP > 10000) { /* v384 : statut geo coalescé 10 s */ lastP = Date.now(); st.beat = new Date().toISOString(); env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); } };
+  PROG = (pct, what) => { st.cpct = Math.round(pct); st.cstep = what; const cc = st.current, t = geoTypeOf(what); if (cc) { const it = st.items[cc] || {}; if (t) { it.typePct = { ...(it.typePct || {}), [t]: Math.round(pct) }; it.typeStep = { ...(it.typeStep || {}), [t]: what }; } geoItem(cc, { state: 'running', pct: Math.round(pct), step: what, typePct: it.typePct || {}, typeStep: it.typeStep || {} }); } if (Date.now() - lastP > 10000) { /* v384 : statut geo coalescé 10 s */ lastP = Date.now(); st.beat = new Date().toISOString(); env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); } };
   // Pays décochés : retirés de R2
   for (const cc of Object.keys(index.countries)) if (!wanted.includes(cc) || (euScope && cc !== 'EU' && index.countries[cc]?.eu && !explicit.has(cc) && !euExtra.length)) {
     /* v437 (Chris : décocher + Mettre à jour = fichiers supprimés sur R2) : l'agrégat Europe retiré
@@ -489,9 +492,9 @@ export async function main(B) {
   console.log('Pays à préparer : ' + (list.join(', ') || 'aucun'));
   for (const cc of list) {
     if (JSON.parse((await env.CFG.get('geo_stop')) || 'false')) { await status('arrêté'); break; }
-    st.cpct = 0; st.cstep = 'démarrage';
+    st.cpct = 0; st.cstep = 'démarrage'; geoItem(cc, { state: 'running', pct: 0, step: 'démarrage', startedAt: Date.now(), endedAt: null });
     await status(`${cc} : préparation (${st.done.length + 1}/${list.length})`, cc);
-    TYPES = new Set((cfg.types && cfg.types[cc]) || GEO_DEFAULT); if (TYPES.has('near')) TYPES.add('addr'); /* v396 : near seul écrivait un moteur vide */ const failed = new Set();
+    TYPES = new Set((cfg.types && cfg.types[cc]) || GEO_DEFAULT); if (TYPES.has('near')) TYPES.add('addr'); /* v396 : near seul écrivait un moteur vide */ const failed = new Set(); geoItem(cc, { types: [...TYPES] });
     if (euActive && cc !== 'EU') {
       const viaEU = !explicit.has(cc);
       if (viaEU) TYPES = new Set(euExtra); else euExtra.forEach((t) => TYPES.add(t)); /* union : le choix du pays n'est jamais retiré */
@@ -635,6 +638,8 @@ export async function main(B) {
   await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
   await cleanOrphans(env, console.log).catch((e) => console.warn('Nettoyage R2 : ' + e.message));
   if (st.done?.length) await env.CFG.put('pub_pending', '1').catch(() => {}); /* v335 : idem adresses & lieux */
+  for (const cc of list) { const x = index.countries[cc], err = st.errors[cc], done = st.done.includes(cc);
+    geoItem(cc, { state: err && !done ? 'error' : done ? 'done' : 'queued', pct: done ? 100 : (st.items[cc]?.pct || 0), step: err && !done ? 'Erreur' : done ? 'Terminé' : 'À reprendre', endedAt: Date.now(), size: x ? Object.values(x.sizes || {}).reduce((a, v) => a + (+v || 0), 0) || x.eng || x.bytes || null : null, types: x?.types || st.items[cc]?.types || [], typePct: Object.fromEntries((x?.types || st.items[cc]?.types || []).map((t) => [t, done && !err ? 100 : (st.items[cc]?.typePct?.[t] || 0)])) }); } /* v445 */
   st.running = false; st.endedAt = new Date().toISOString(); await status('terminé');
   await env.CFG.put('geo_stop', 'false');
 }
