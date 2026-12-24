@@ -216,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00463'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00464'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -352,11 +352,11 @@ async function bdRegionLoad(){
       if(!Object.keys(byCc).length) return null;
       try{ localStorage.setItem('bd_country_targets',JSON.stringify({sig,byCc,binSizes,binOff,v:455})) }catch{}
     }
-    const sections=new Map(), files={}; let absorbAt=0;
+    const sections=new Map(), files={}; let absorbAt=0, absorbHead=null, absorbLen=0; /* v464 : contrôle du commun reçu (taille, sections) */
     const absorb=async buf=>{
       if(!buf||buf.length<4) return false;
       const hl=new DataView(buf.buffer,buf.byteOffset).getUint32(0);
-      const head=JSON.parse(new TextDecoder().decode(buf.subarray(4,4+hl))); absorbAt=+head.at||0;
+      const head=JSON.parse(new TextDecoder().decode(buf.subarray(4,4+hl))); absorbAt=+head.at||0; absorbHead=head; absorbLen=buf.length;
       const base=4+hl; let any=false;
       for(const [k,[off,len]] of Object.entries(head.sections||{})){
         const sec=buf.subarray(base+off,base+off+len); sections.set(k,sec); any=true;
@@ -403,6 +403,16 @@ async function bdRegionLoad(){
         if(r&&r.ok&&await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false)) return true;
         return false };
       let done=await fetchBin('pub/country/'+cc+'-common.bin');
+      if(done){ /* v464 : commun ancien gardé dans le téléphone (durée Sources) alors qu'une republication a ajouté les couleurs : incohérence détectée sans appel (index geo du commun annonce des couleurs mais base absente du commun, ou taille différente de celle publiée dans search.json), relecture forcée UNE fois, cache téléphone remplacé. Cas lignes 20/8 rouges 24.12 21 h 53 malgré commun publié correct (1 905 couleurs). */
+        const manH=files[`geo/${cc}/manifest.json`]?.engine?.h, colN=+(files['geo/index.json']?.countries?.[cc]?.colors||0);
+        const expect=+(binSizes[cc]?.c||0), sizeBad=expect>0&&absorbLen>0&&absorbLen!==expect;
+        const baseBad=colN>0&&(!manH||!sections.has(`geo/${cc}/o/${manH}.bin`));
+        if(sizeBad||baseBad){ try{ window.bdLog&&bdLog('couleurs : commun '+cc+' incohérent ('+(baseBad?'base couleurs absente':'taille '+absorbLen+' ≠ publiée '+expect)+'), relecture forcée');
+          await window.bdForgetR2(r2url('pub/country/'+cc+'-common.bin')).catch(()=>{});
+          const r=await fetch(r2url('pub/country/'+cc+'-common.bin'),{mode:'cors',credentials:'omit',cache:'reload'}).catch(()=>null);
+          if(r&&r.ok) await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false);
+          if(binSizes[cc]){ binSizes[cc].c=absorbLen; try{ const m=JSON.parse(localStorage.getItem('bd_country_targets')||'null'); if(m&&m.sig===sig){ m.binSizes=binSizes; localStorage.setItem('bd_country_targets',JSON.stringify(m)) } }catch{} }
+        }catch{} } }
       if(done){ /* v455 (capture 24.12 20 h 26 : commun + 7 régions = 8 appels pub) :
          régions concernées des parcours sauvegardés réunies en UN appel Range
          multiple sur pub/country/<cc>-regions.bin (positions publiées dans
@@ -441,8 +451,9 @@ async function bdRegionLoad(){
     if(!sections.size) return null;
     window.bdGroupedCover=window.bdGroupedCover||new Set();
     for(const [cc,rks] of Object.entries(byCc)) for(const rk of rks) window.bdGroupedCover.add(cc+'_'+rk); /* v439 : voisines non embarquées, région traversée lue geo seule à la demande */
-    bdRegion={sections}; window.bdRegionSections=sections; try{window.bdColorsReady&&window.bdColorsReady()}catch{} /* v462 : base couleurs arrivée avec le groupé, lecture immédiate */
-    if(Object.keys(files).length){ bdStart={v:1,at:files.__at||0,files}; bdMapApply(files,bdStart.at) } /* v388 : réglage Carte connu avant le premier calcul, sinon tracés téléchargés malgré carte désactivée */
+    bdRegion={sections}; window.bdRegionSections=sections;
+    if(Object.keys(files).length){ bdStart={v:1,at:files.__at||0,files}; bdMapApply(files,bdStart.at) } /* v464 : bdStart posé AVANT bdColorsReady, sinon bdColorBases lisait les manifestes dans un bdStart encore vide */
+    try{window.bdColorsReady&&window.bdColorsReady()}catch{} /* v462 : base couleurs arrivée avec le groupé, lecture immédiate */ /* v388 : réglage Carte connu avant le premier calcul, sinon tracés téléchargés malgré carte désactivée */
     return bdStart;
   }catch{ return null }
 }
@@ -903,7 +914,7 @@ async function geoIndex(){ if(!geoMem.idx){ await bdStartLoad().catch(()=>null);
 // Fichier du moteur adresses & lieux : un seul téléchargement partagé (recherche + chemins à pied), oublié après 60 s (mémoire du téléphone)
 // manifeste adresses & lieux d'un pays : une seule demande à la fois, et un pays absent (404) n'est redemandé qu'après 5 min
 const geoManMiss={}, geoManP={};
-function geoMan(cc){ if(geoMem.man[cc]) return Promise.resolve(geoMem.man[cc]);
+function geoMan(cc){ const cur=bdStart?.files?.[`geo/${cc}/manifest.json`]; if(cur&&geoMem.man[cc]?.engine?.h!==cur.engine?.h) geoMem.man[cc]=cur; /* v464 : manifeste ancien en mémoire jamais prioritaire sur le groupé chargé */ if(geoMem.man[cc]) return Promise.resolve(geoMem.man[cc]);
   return geoManP[cc]||(geoManP[cc]=(async()=>{ await bdStartLoad().catch(()=>null); const m=bdStart?.files?.[`geo/${cc}/manifest.json`]||null; delete geoManP[cc]; if(m) geoMem.man[cc]=m; return m })()) } /* v410 : manifeste dans le groupé, aucun appel geo séparé */
 const geoBinMem=new Map(), GEO_STATS=new Map(); // GEO_STATS : fichiers du moteur adresses & lieux chargés pendant cette visite (affichés dans Paramètres)
 let brotliP=null; const unbr=async u=>{ brotliP||=import('./brotli.js'); return (await brotliP).brotliDecode(u) };
@@ -933,7 +944,7 @@ function geoBin(cc,h,off){ const k=cc+'/'+h+(off?'/'+off[0]:''); let p=geoBinMem
       if(sec) u=sec.slice(); else return null } /* v410 : aucun appel geo séparé */
     try{ u=await unbr(u) }catch{ if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) }
     GEO_STATS.set(k,{cc,h,b:u.length,at:Date.now()}); return u })();
-  geoBinMem.set(k,p); p.catch(()=>geoBinMem.delete(k)); setTimeout(()=>geoBinMem.delete(k),60e3); return p }
+  geoBinMem.set(k,p); p.then(u=>{ if(!u&&geoBinMem.get(k)===p) geoBinMem.delete(k) },()=>geoBinMem.delete(k)); setTimeout(()=>geoBinMem.delete(k),60e3); return p } /* v464 : section absente (null) jamais gardée 60 s, sinon chaque réessai couleurs relisait le même vide */
 geoMem.eng={};
 function geoEngine(cc,h){ const ek=cc+'/'+h; if(geoMem.eng[ek]) return geoMem.eng[ek];
   const p=(async()=>{ window.bdCrumb&&bdCrumb('chargement du moteur adresses'); const man=await geoMan(cc), e0=man?.engine, ent=e0&&e0.h===h?e0:Object.values(e0?.reg||{}).find(v=>v.h===h); const u=await geoBin(cc,h,ent?.off?.main); if(!u) return null;
@@ -1947,7 +1958,7 @@ const CACHE_KEY_RE=/^bd_(osmc|osm_stops_v\d+|stop_tracks_v\d+|walk_v\d+|planv|ca
 function cacheKeys(){ const out=[]; try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(CACHE_KEY_RE.test(k)) out.push(k) } }catch{} return out }
 const fmtMo=n=>n<1024?'vide':n<1048576?Math.round(n/1024)+' Ko':n<1073741824?(n/1048576).toFixed(1).replace('.',',')+' Mo':(n/1073741824).toFixed(2).replace('.',',')+' Go';
 let cacheInfoBusy=false;
-async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD; if(!document.getElementById('bdLogBtns')){ const x=document.createElement('div'); x.id='bdLogBtns'; x.style.cssText='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap'; x.innerHTML='<button class="btn ghost sm">🔍 Pourquoi l’app plante</button><button class="btn ghost sm">📜 Journal de cette visite</button><button class="btn ghost sm">📜 Journal avant le dernier plantage</button>'; const [b0,b1,b2]=x.querySelectorAll('button'); b0.onclick=()=>window.bdCrashReport(); b1.onclick=()=>window.bdShowLog('cur'); b2.onclick=()=>window.bdShowLog('prev'); v.after(x) } } cacheInfoBusy=true;
+async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD; { let d=document.getElementById('colorDiag'); if(!d){ d=document.createElement('div'); d.id='colorDiag'; d.style.cssText='font-size:12px;margin-top:6px;white-space:normal;overflow-wrap:anywhere'; v.after(d) } d.textContent='🎨 Couleurs des lignes : '+(OSMCOL.diag||'chargement…') } /* v464 : diagnostic couleurs visible dans Paramètres › Données */ if(!document.getElementById('bdLogBtns')){ const x=document.createElement('div'); x.id='bdLogBtns'; x.style.cssText='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap'; x.innerHTML='<button class="btn ghost sm">🔍 Pourquoi l’app plante</button><button class="btn ghost sm">📜 Journal de cette visite</button><button class="btn ghost sm">📜 Journal avant le dernier plantage</button>'; const [b0,b1,b2]=x.querySelectorAll('button'); b0.onclick=()=>window.bdCrashReport(); b1.onclick=()=>window.bdShowLog('cur'); b2.onclick=()=>window.bdShowLog('prev'); v.after(x) } } cacheInfoBusy=true;
   try{
     let ls=0; try{ cacheKeys().forEach(k=>{ ls+=(k.length+(localStorage.getItem(k)||'').length)*2 }) }catch{}
     // tout ce qui a été téléchargé de Cloudflare et gardé sur le téléphone (horaires, départs, courses, tracés, adresses, chemins à pied…)
@@ -2053,7 +2064,7 @@ function clearDataCache(){
   try{ osmWalkCache.clear(); osmAreas.length=0; walkPrefetched.clear(); osmCardTried.clear(); knownStopPlatforms.clear(); legWalkGeo.clear() }catch{}
   try{ bdStart=null; bdStartP=null; bdRegion=null; window.bdRegionSections=undefined; window.bdGroupedCover?.clear(); bdMapGroupedP.clear(); bdPubMemo.clear(); bdFullMemo.clear(); geoMem.idx=null; geoMem.man={}; geoMem.eng={}; walkEngMem.clear(); walkCCs=null }catch{} /* v434 : Vider oublie aussi groupé/sections/index en mémoire, sinon l'ancien groupé restait servi et le froid n'était jamais retesté ; retéléchargement limité au groupé des dalles + moteur (warmEngine ci-dessus) */
   try{ planVersion=null }catch{}
-  try{ OSMCOL.rows=null; OSMCOL.loading=null; OSMCOL.tries=0; OSMCOL.bases.clear(); OSMCOL.seen.clear(); euSeen.clear(); loadOsmColors() }catch{} /* v444 : Vider oublie aussi les couleurs en mémoire, sinon l'ancien résultat vide restait servi toute la visite */
+  try{ OSMCOL.rows=null; OSMCOL.loading=null; OSMCOL.tries=0; OSMCOL.again=false; OSMCOL.bases.clear(); OSMCOL.seen.clear(); euSeen.clear(); loadOsmColors() }catch{} /* v444 : Vider oublie aussi les couleurs en mémoire, sinon l'ancien résultat vide restait servi toute la visite */
   try{ refreshColorsUI() }catch{}
   try{ if(mapIt&&$('#mapView')?.classList.contains('open')) drawItinerary(mapIt) }catch{}
   updateCacheInfo(); toast('Cache vidé');
@@ -2098,7 +2109,8 @@ function refreshColorsUI(){clearTimeout(colT);colT=setTimeout(()=>{
 },40)}
 /* Couleurs des lignes : 1) fichier GTFS (route_color) ; 2) OpenStreetMap, d'après la base BusDirect préparée par GitHub Actions
    (geo/<pays>/colors.json sur R2, aucune requête vers un serveur OSM) ; 3) couleur du mode. */
-const OSMCOL={rows:null,loading:null,started:0,tries:0,bases:new Set(),seen:new Set()}; /* v462 : fusion par base pays, une base arrivée tard (commun après un autre pays) est relue, résultat partiel jamais définitif */
+const OSMCOL={rows:null,loading:null,started:0,tries:0,bases:new Set(),seen:new Set(),again:false,diag:''}; /* v464 : again = relance demandée pendant un chargement, jamais perdue ; diag = diagnostic visible Paramètres › Données */
+function bdColorDiag(t){ OSMCOL.diag=t; try{ window.bdLog&&bdLog('couleurs : '+t) }catch{} try{ const el=document.getElementById('colorDiag'); if(el) el.textContent='🎨 Couleurs des lignes : '+t }catch{} } /* v462 : fusion par base pays, une base arrivée tard (commun après un autre pays) est relue, résultat partiel jamais définitif */
 function bdMergeColorRows(rows){ if(!Array.isArray(rows)||!rows.length) return 0; OSMCOL.rows=OSMCOL.rows||new Map(); let added=0;
   for(const row of rows){ const id=row.join('\u0001'); if(OSMCOL.seen.has(id)) continue; OSMCOL.seen.add(id); added++;
     const k=String(row[0]).toLowerCase().replace(/\s+/g,''); (OSMCOL.rows.get(k)||OSMCOL.rows.set(k,[]).get(k)).push(row) }
@@ -2106,13 +2118,20 @@ function bdMergeColorRows(rows){ if(!Array.isArray(rows)||!rows.length) return 0
 function bdColorBases(){ const out=[]; try{ const secs=window.bdRegionSections||new Map();
   for(const [cc,man] of Object.entries(bdStart?.files||{}).filter(([k])=>/^geo\/[A-Z]{2}\/manifest\.json$/.test(k)).map(([k,v])=>[k.slice(4,6),v])){
     const h=man?.engine?.h; if(h&&secs.has(`geo/${cc}/o/${h}.bin`)) out.push([cc,h]) } }catch{} return out }
-window.bdColorsReady=()=>{ OSMCOL.tries=0; loadOsmColors() }; /* v462 : nouvelles sections groupées, aucun appel en plus */
+window.bdColorsReady=()=>{ OSMCOL.tries=0; if(OSMCOL.loading) OSMCOL.again=true; loadOsmColors() }; /* v464 : arrivée du groupé pendant un chargement = relance en file, pas perdue */ /* v462 : nouvelles sections groupées, aucun appel en plus */
 const euSeen=new Set(); /* v411 : sections couleurs Europe déjà fusionnées */
 async function bdJsonBytes(u){ if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   else if(u[0]!==0x7b&&u[0]!==0x5b){ try{ u=await unbr(u) }catch{} } return JSON.parse(new TextDecoder().decode(u)) }
 window.bdEuColorsMerge=async k=>{ if(euSeen.has(k)) return; euSeen.add(k);
   try{ const sec=window.bdRegionSections&&window.bdRegionSections.get(k); if(!sec) return; const rows=await bdJsonBytes(sec); if(!Array.isArray(rows)||!rows.length) return;
     bdMergeColorRows(rows); if(!OSMCOL.bases.size) loadOsmColors() }catch{} }; /* v411 : groupé d'une région traversée arrivé après le premier affichage */
+async function bdColorRowsDirect(cc,h){ /* v464 : couleurs lues directement dans la section base déjà téléchargée, sans passer par geoEngine/geoBinMem/manifeste (chaîne qui pouvait servir un vide gardé) */
+  try{ const sec=window.bdRegionSections&&window.bdRegionSections.get(`geo/${cc}/o/${h}.bin`); if(!sec||!sec.length) return null;
+    let u=sec.slice(); try{ u=await unbr(u) }catch{ if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); else return null }
+    let q=0; const get=()=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128); return x>>>0 }, gz=()=>{ const x=get(); return (x>>>1)^-(x&1) };
+    if(get()!==1) return null; const dec=new TextDecoder(), nS=get(); for(let i=0;i<nS;i++){ const l=get(); q+=l }
+    const n=get(); for(let i=0;i<n;i++){ const T=get(); get(); get(); gz(); gz(); if(T===0){ const k=get(); for(let j=0;j<k;j++){ get(); get(); gz(); gz() } } else get() }
+    if(q>=u.length) return null; const l=get(); const C=JSON.parse(dec.decode(u.subarray(q,q+l))); return Array.isArray(C)&&C.length?C:null }catch{ return null } }
 function loadOsmColors(){
   const bases0=bdColorBases(), missing0=bases0.filter(([cc,h])=>!OSMCOL.bases.has(cc+'/'+h));
   if(OSMCOL.rows&&bases0.length&&!missing0.length) return; /* v462 : toutes les bases présentes déjà fusionnées */
@@ -2121,21 +2140,30 @@ function loadOsmColors(){
   OSMCOL.loading=(async()=>{ try{
     if(bdHasTiles()) await Promise.race([bdStartLoad().catch(()=>null),new Promise(r=>setTimeout(r,8000))]); /* v462 : groupé lent, sections déjà là lues quand même, réessai ensuite */
     const bases=bdColorBases(), missing=bases.filter(([cc,h])=>!OSMCOL.bases.has(cc+'/'+h));
-    for(const [cc,h] of missing){ const E=await Promise.race([geoEngine(cc,h).catch(()=>null),new Promise(r=>setTimeout(()=>r(null),8000))]);
+    for(const [cc,h] of missing){ const rows=await bdColorRowsDirect(cc,h); if(rows){ bdMergeColorRows(rows); OSMCOL.bases.add(cc+'/'+h); continue }
+      const E=await Promise.race([geoEngine(cc,h).catch(()=>null),new Promise(r=>setTimeout(()=>r(null),8000))]);
       if(E?.C?.length){ bdMergeColorRows(E.C); OSMCOL.bases.add(cc+'/'+h) } }
     if(!bases.length){ /* repli historique : moteurs des parcours / sections présentes, sans appel séparé */
       const geoCols=(()=>{ try{ const c=bdStart?.files?.['geo/index.json']?.countries||{};
         return Object.entries(c).some(([cc,v])=>cc!=='EU'&&v&&+v.colors>0) }catch{ return false } })();
       if(geoCols){ const tpts=(typeof tileRoutePoints==='function'?tileRoutePoints():[])||[];
         try{ for(const [cc,E] of await geoEngines(tpts)) if(E.C?.length){ bdMergeColorRows(E.C); OSMCOL.bases.add(cc+'/geo') } }catch{} } }
+    if(!bases.length){ /* v464 : manifeste absent du groupé mais sections présentes : bases candidates scannées (petites sections geo du pays), aucune demande réseau */
+      const ctry=bdStart?.files?.['geo/index.json']?.countries||{};
+      for(const [cc,v] of Object.entries(ctry)){ if(cc==='EU'||!(+v?.colors>0)||OSMCOL.bases.has(cc+'/scan')) continue;
+        for(const [k,sec] of (window.bdRegionSections||new Map())){ const m=new RegExp('^geo/'+cc+'/o/([0-9a-f]+)\\.bin$').exec(k); if(!m||sec.length>262144) continue;
+          const rows=await bdColorRowsDirect(cc,m[1]); if(rows){ bdMergeColorRows(rows); OSMCOL.bases.add(cc+'/scan'); break } } } }
     const euSecs=[...(window.bdRegionSections||new Map()).entries()].filter(([k])=>/^geo\/EU\/colors-[A-Z]{2}\.json\.(br|gz)$/.test(k));
     for(const [k,sec] of euSecs){ if(euSeen.has(k)) continue; euSeen.add(k); try{ bdMergeColorRows(await bdJsonBytes(sec)) }catch{ euSeen.delete(k) } }
     const euOn=(()=>{ try{ const eu=bdStart?.files?.['geo/index.json']?.countries?.EU; return !!(eu&&Array.isArray(eu.types)&&eu.types.includes('colors')) }catch{ return false } })();
     if(!euSecs.length&&euOn&&!OSMCOL.bases.has('EU')) try{ const eu=await r2json('geo/EU/colors.json'); if(Array.isArray(eu)&&eu.length){ bdMergeColorRows(eu); OSMCOL.bases.add('EU') } }catch{}
     OSMCOL.loading=null;
     const bases2=bdColorBases(), missing2=bases2.filter(([cc,h])=>!OSMCOL.bases.has(cc+'/'+h));
-    if(OSMCOL.rows&&!missing2.length&&(bases2.length||OSMCOL.bases.size)){ OSMCOL.tries=0; refreshColorsUI() }
-    else if(++OSMCOL.tries<=12) setTimeout(loadOsmColors,Math.min(30000,1500*OSMCOL.tries)); /* v462 : base pas encore arrivée/illisible, réessai borné sur sections déjà téléchargées, aucun appel en plus ; arrivée du groupé relance aussitôt (bdColorsReady) */
+    const rowN=OSMCOL.rows?[...OSMCOL.rows.values()].reduce((t,a)=>t+a.length,0):0;
+    if(OSMCOL.rows&&!missing2.length&&(bases2.length||OSMCOL.bases.size)){ OSMCOL.tries=0; bdColorDiag(rowN+' lignes, bases '+[...OSMCOL.bases].join(', ')); refreshColorsUI() }
+    else { bdColorDiag('base absente ou illisible — lignes '+rowN+', bases présentes '+(bases2.map(([cc])=>cc).join(', ')||'aucune')+', manquantes '+(missing2.map(([cc])=>cc).join(', ')||'aucune')+', essai '+(OSMCOL.tries+1)); /* v464 : diagnostic visible, jamais un rouge silencieux */
+      if(OSMCOL.again){ OSMCOL.again=false; setTimeout(loadOsmColors,50) }
+      else if(++OSMCOL.tries<=12) setTimeout(loadOsmColors,Math.min(30000,1500*OSMCOL.tries)); } /* v462 : base pas encore arrivée/illisible, réessai borné sur sections déjà téléchargées, aucun appel en plus ; arrivée du groupé relance aussitôt (bdColorsReady) */
   }catch(e){ OSMCOL.loading=null; if(++OSMCOL.tries<=12) setTimeout(loadOsmColors,Math.min(30000,1500*OSMCOL.tries)) } })();
 }
 setTimeout(loadOsmColors,800);
