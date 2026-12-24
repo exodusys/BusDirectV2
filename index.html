@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00443'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00444'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -1674,7 +1674,7 @@ const visCount=L=>fastOnly(cleanList(nearestBoard(L)).filter(connOk)).filter(rea
 let topUp={k:'',n:0};
 // une erreur sur un parcours ne doit plus figer toute la liste : on l'écarte et on réaffiche
 addEventListener('bd-rt-ready',()=>{ try{ if(loading){ rtPending=true; } else if(selDest&&selDest.type!=='TRIP'&&lastJourneys?.length){ topUp={k:'',n:0}; loadJourneys(true); } else if(lastJourneys?.length) renderJourneyList(); }catch{} try{ renderJourneyPage(); }catch{} }); // temps réel décodé après le premier affichage : recalcul pour l'appliquer tout de suite
-function renderJourneyList(){ try{ return renderJourneyList0() }catch(e){ console.error('liste',e);
+function renderJourneyList(){ try{ if(!OSMCOL.rows) loadOsmColors() }catch{} /* v444 : groupé arrivé avec le calcul, couleurs relues sans appel en plus */ try{ return renderJourneyList0() }catch(e){ console.error('liste',e);
   try{ lastJourneys=lastJourneys.filter(it=>it&&Array.isArray(it.legs)&&it.legs.length&&firstTransit(it)); return renderJourneyList0() }catch(e2){ const b=$('#journeys'); if(b) b.insertAdjacentHTML('afterbegin','<div class="card glass empty" style="font-size:12.5px">Erreur d’affichage : '+String(e2.message||e2).replace(/</g,'&lt;')+'</div>') } } }
 function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   /* v404 : UN seul rendu atomique. La liste complète (bandes comprises) est
@@ -2025,6 +2025,7 @@ function clearDataCache(){
   try{ osmWalkCache.clear(); osmAreas.length=0; walkPrefetched.clear(); osmCardTried.clear(); knownStopPlatforms.clear(); legWalkGeo.clear() }catch{}
   try{ bdStart=null; bdStartP=null; bdRegion=null; window.bdRegionSections=undefined; window.bdGroupedCover?.clear(); bdMapGroupedP.clear(); bdPubMemo.clear(); bdFullMemo.clear(); geoMem.idx=null; geoMem.man={}; geoMem.eng={}; walkEngMem.clear(); walkCCs=null }catch{} /* v434 : Vider oublie aussi groupé/sections/index en mémoire, sinon l'ancien groupé restait servi et le froid n'était jamais retesté ; retéléchargement limité au groupé des dalles + moteur (warmEngine ci-dessus) */
   try{ planVersion=null }catch{}
+  try{ OSMCOL.rows=null; OSMCOL.loading=null; OSMCOL.tries=0; euSeen.clear(); loadOsmColors() }catch{} /* v444 : Vider oublie aussi les couleurs en mémoire, sinon l'ancien résultat vide restait servi toute la visite */
   try{ refreshColorsUI() }catch{}
   try{ if(mapIt&&$('#mapView')?.classList.contains('open')) drawItinerary(mapIt) }catch{}
   updateCacheInfo(); toast('Cache vidé');
@@ -2069,7 +2070,7 @@ function refreshColorsUI(){clearTimeout(colT);colT=setTimeout(()=>{
 },40)}
 /* Couleurs des lignes : 1) fichier GTFS (route_color) ; 2) OpenStreetMap, d'après la base BusDirect préparée par GitHub Actions
    (geo/<pays>/colors.json sur R2, aucune requête vers un serveur OSM) ; 3) couleur du mode. */
-const OSMCOL={rows:null,loading:null};
+const OSMCOL={rows:null,loading:null,tries:0}; /* v444 : résultat vide jamais gardé pour la visite, réessais bornés */
 const euSeen=new Set(); /* v411 : sections couleurs Europe déjà fusionnées */
 async function bdJsonBytes(u){ if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   else if(u[0]!==0x7b&&u[0]!==0x5b){ try{ u=await unbr(u) }catch{} } return JSON.parse(new TextDecoder().decode(u)) }
@@ -2094,6 +2095,20 @@ function loadOsmColors(){
       return Object.entries(c).some(([cc,v])=>cc!=='EU'&&v&&+v.colors>0) }catch{ return false } })();
     if(geoCols){ const tpts=(typeof tileRoutePoints==='function'?tileRoutePoints():[])||[];
       try{ for(const [,E] of await geoEngines(tpts)) if(E.C) all.push(...E.C) }catch{} } /* v369 */ /* v329 : couleurs uniquement des pays/régions des parcours sauvegardés */
+    /* v444 (capture Chris 24.12 16 h 57 : 11/8/10 rouges, 12 verte = couleurs de
+       mode, alors que Sources annonce 1 905 couleurs CH en ligne à 16 h 22 et que
+       le commun publié à 16 h 33 contient la base geo de 11 786 octets avec les
+       1 905 lignes, TPG 8 #84471C, 10 #006E3D, 11 #82419E, 12 #f5a300, meta
+       agencies présent, correspondance vérifiée score 6) : le chargement unique
+       de 800 ms gardait un résultat vide pour toute la visite (groupé pas encore
+       arrivé, index geo d'avant la réindexation couleurs, ou base lue avant la
+       publication). Repli sans appel en plus : les bases geo déjà dans les
+       sections du groupé chargé sont décodées directement, même si l'index geo
+       en mémoire annonce encore colors:0. */
+    if(!all.length){ const secs=[...(window.bdRegionSections||new Map()).keys()];
+      for(const k of secs){ const m=/^geo\/([A-Z]{2})\/o\/([0-9a-f]+)\.bin$/.exec(k); if(!m) continue;
+        try{ const man=await geoMan(m[1]).catch(()=>null); if(man?.engine?.h!==m[2]) continue; /* base du pays seulement, jamais une région */
+          const E=await geoEngine(m[1],m[2]).catch(()=>null); if(E?.C?.length) all.push(...E.C) }catch{} } }
     /* v411 : sections couleurs Europe du groupé déjà téléchargé (part du pays
        des parcours + pays voisins de la région, filtrées à la publication).
        Section présente même vide = groupé v411, aucun appel séparé, jamais.
@@ -2104,8 +2119,10 @@ function loadOsmColors(){
     for(const [k,sec] of euSecs){ euSeen.add(k); try{ const rows=await bdJsonBytes(sec); if(Array.isArray(rows)) all.push(...rows) }catch{} }
     if(!euSecs.length) try{ let eu=await r2json('geo/EU/colors.json'); if(Array.isArray(eu)&&!eu.length){ await window.bdForgetR2(R2_PUBLIC+'/geo/EU/colors.json'); const r=await r2fetchDirect('geo/EU/colors.json'); if(r&&r.ok){ eu=await bdJsonBytes(new Uint8Array(await r.arrayBuffer())) } } if(Array.isArray(eu)) all.push(...eu) }catch{} /* v367 : couleurs vides oubliées et relues directement, repli ancien groupé seulement */
     const m=new Map(); for(const row of all){ const k=String(row[0]).toLowerCase().replace(/\s+/g,''); (m.get(k)||m.set(k,[]).get(k)).push(row) }
-    OSMCOL.rows=m; refreshColorsUI();
-  }catch(e){ OSMCOL.rows=new Map() } })();
+    OSMCOL.loading=null;
+    if(m.size){ OSMCOL.rows=m; OSMCOL.tries=0; refreshColorsUI() }
+    else if(++OSMCOL.tries<=8) setTimeout(loadOsmColors,Math.min(30000,2000*OSMCOL.tries)); /* v444 : vide = groupé pas encore là ou publication pas encore faite, réessai borné sans appel en plus (sections déjà téléchargées relues) */
+  }catch(e){ OSMCOL.loading=null; if(++OSMCOL.tries<=8) setTimeout(loadOsmColors,Math.min(30000,2000*OSMCOL.tries)) } })();
 }
 setTimeout(loadOsmColors,800);
 const OSM_MODE={BUS:['bus','trolleybus'],TRAM:['tram','light_rail'],SUBWAY:['subway','light_rail','monorail'],FERRY:['ferry'],FUNICULAR:['funicular'],AERIAL_LIFT:['aerialway']};
