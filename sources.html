@@ -1316,10 +1316,10 @@ $('geoRun').onclick=()=>geoGo(null);
 $('geoStop').onclick=async()=>{ geoLaunch=0; try{ const r=await fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}); log(r.ok?'⏹ Arrêt demandé : l’importation en cours s’interrompt dans les secondes qui suivent.':'Erreur '+r.status); setTimeout(loadGeo,6000) }catch(e){ log('Erreur : '+e.message) } };
 const fmtSize=b=>b==null?'':b>1e6?(b/1e6).toFixed(1).replace('.',',')+' Mo':Math.round(b/1e3)+' Ko';
 const fmtDate=d=>d?new Date(d).toLocaleString('fr-CH',{dateStyle:'short',timeStyle:'short'}):'jamais';
-async function loadStorage(){
+async function loadStorage(fresh){ /* v440 : fresh contourne le cache stockage 15 min, sinon l'ancien total reste affiché après publication/nettoyage */
   const el=$('stor'), w=LS('wurl'); if(!w)return;
   try{
-    lastStor=await (await fetch(w+'/storage',{cache:'no-store'})).json(); renderStorage();
+    lastStor=await (await fetch(w+'/storage'+(fresh?'?fresh=1':''),{cache:'no-store'})).json(); renderStorage();
   }catch(e){el.innerHTML='<b>Stockage Cloudflare R2</b><div class="meta">Indisponible : '+e.message+'</div>'}
 }
 let lastStor=null;
@@ -1366,7 +1366,7 @@ function ghRunsHTML(runs){
    si la signature publiée diffère de BD_PUB_VER (à bumper avec publish.js et
    admin.js). Zéro appel inutile : si cet appareil a déjà vu la publication à
    jour pour cette version, aucun contrôle réseau à l'ouverture. */
-const BD_PUB_VER='v439'; /* v439 : aligné publish.js/admin.js, groupés sans duplication */ /* v438 : aligné sur publish.js/admin.js (oublié en v437 : aucun lancement automatique, 700 Mo de groupés orphelins restés sur R2) */
+const BD_PUB_VER='v440'; /* v440 : aligné publish.js/admin.js, anciens groupés régions supprimables au bouton Nettoyage */ /* v439 : aligné publish.js/admin.js, groupés sans duplication */ /* v438 : aligné sur publish.js/admin.js (oublié en v437 : aucun lancement automatique, 700 Mo de groupés orphelins restés sur R2) */
 let pubTimer=null, pubStopping=false;
 /* v426 (Chris) : bouton « Arrêter la publication ». Il n'est actif que si un
    run GitHub ne contient QUE le job publication actif (publication seule, ou
@@ -1422,10 +1422,10 @@ async function cleanDeselected(b){
   try{
     const r=await fetch(LS('wurl')+'/storage/clean-deselected',{cache:'no-store'}), j=await r.json();
     if(!r.ok) throw new Error(j.error||r.status);
-    if(!j.deleted){ alert('Rien à nettoyer : aucun fichier désélectionné ou orphelin sur R2.'); return }
+    if(!j.deleted){ alert('Rien à nettoyer : aucun fichier désélectionné, orphelin ou ancien groupé sur R2.'); return }
     const lines=Object.entries(j.cats||{}).sort((a,b2)=>b2[1].bytes-a[1].bytes)
       .map(([c,v])=>'• '+c+' : '+fmtMo(v.bytes)+' ('+v.n+' fichier'+(v.n>1?'s':'')+')').join('\\n');
-    if(!confirm('Nettoyage complet de tout ce qui est désélectionné ?\\n\\n'+lines+'\\n\\nTotal : '+fmtMo(j.bytes)+' ('+j.deleted+' fichiers) supprimés de R2.\\n\\nDomaine Adresses & lieux seulement : aucun fichier GTFS, index horaires ni temps réel touché. Gardés : pays et types cochés ('+(j.kept?.geo||[]).join(', ')+') et leurs groupés nécessaires.\\nLes types décochés à l’intérieur du moteur d’un pays coché partent par « Mettre à jour » du pays.\\nUne publication suivra pour réécrire les groupés sans les sections retirées.')) return;
+    if(!confirm('Nettoyage complet de tout ce qui est désélectionné ?\\n\\n'+lines+'\\n\\nTotal : '+fmtMo(j.bytes)+' ('+j.deleted+' fichiers) supprimés de R2.\\n\\nDomaine Adresses & lieux seulement : aucun fichier GTFS, index horaires ni temps réel touché. Gardés : pays et types cochés ('+(j.kept?.geo||[]).join(', ')+') et leurs groupés au nouveau format ; les anciens groupés régions listés ci-dessus sont supprimés même pays coché, puis recréés en geo seul par la publication.\\nLes types décochés à l’intérieur du moteur d’un pays coché partent par « Mettre à jour » du pays.\\nUne publication suivra pour réécrire les groupés sans les sections retirées.')) return;
     b.textContent='Nettoyage en cours…';
     const r2=await fetch(LS('wurl')+'/storage/clean-deselected',{method:'POST',headers:auth()}), j2=await r2.json();
     if(!r2.ok) throw new Error(j2.error||r2.status);

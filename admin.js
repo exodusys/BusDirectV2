@@ -197,7 +197,7 @@
      Garde anti-boucle : cfg/pub_launch garde la version déjà lancée en
      automatique ; tant que la signature n'a pas rattrapé, on ne relance pas.
      Le bouton manuel, lui, peut toujours relancer. */
-  const PUB_VER = 'v439'; /* v439 : groupés sans duplication (commun pays séparé, régions geo seules) + nettoyage complet des désélectionnés */ /* v438 : aligné sur la signature publish.js v437 (oublié en v437, resté v425 : le lancement automatique ne partait jamais, les groupés orphelins n'étaient pas supprimés) */
+  const PUB_VER = 'v440'; /* v440 : anciens groupés régions détectés par en-tête et supprimables au bouton Nettoyage même pays coché, commun publié requis */ /* v439 : groupés sans duplication (commun pays séparé, régions geo seules) + nettoyage complet des désélectionnés */ /* v438 : aligné sur la signature publish.js v437 (oublié en v437, resté v425 : le lancement automatique ne partait jamais, les groupés orphelins n'étaient pas supprimés) */
   async function publicationState() {
     const sig = (await CFG.get('pub_sig').catch(() => null)) || '';
     const published = (sig.match(/^v\d+/) || [null])[0];
@@ -459,8 +459,10 @@
   /* v439 (Chris : « Nettoyage complet de tout ce qui est désélectionné ») :
      aperçu chiffré puis suppression, seulement sur son action confirmée.
      Désélectionné = pays Adresses & lieux décoché, type pfaedle/couleurs Europe
-     décoché, groupés orphelins et ancien groupé pays
-     entier. Domaine Adresses & lieux seulement : aucun GTFS/index/temps réel touché. Pays/types cochés gardés.
+     décoché, groupés orphelins, ancien groupé pays entier et, depuis v440,
+     anciens groupés régions (format d'avant v439, commun dupliqué dans chaque
+     région) même pour un pays coché, seulement si le nouveau commun pays est
+     publié : la publication qui suit les recrée en geo seul. Domaine Adresses & lieux seulement : aucun GTFS/index/temps réel touché. Pays/types cochés gardés.
      Les types à l'intérieur du moteur geo d'un pays coché (lieux, adresses,
      POI, tracés, marche) n'ont pas de fichier propre : ils partent par
      « Mettre à jour » du pays, pas par ce bouton. */
@@ -474,7 +476,7 @@
     try { const o = await B.get('geo/index.json'); if (o) { const m = await import('./publish.js'); geoIndex = await m.gunzipJson(o).catch(() => null); } } catch {}
     if (!geoIndex?.countries) throw new Error('index Adresses & lieux illisible : rien supprimé');
     const regsOf = (cc) => new Set(geoIndex.countries[cc]?.regs || []);
-    const cats = {}, doomed = [];
+    const cats = {}, doomed = [], commonCcs = new Set(), regionCand = []; /* v440 */
     const add = (cat, o) => { doomed.push(o.key); const c = cats[cat] ||= { n: 0, bytes: 0 }; c.n++; c.bytes += o.size || 0; };
     let cursor;
     do { const l = await B.list({ limit: 1000, cursor }); cursor = l.truncated ? l.cursor : null;
@@ -485,10 +487,33 @@
           else if (k.startsWith(`geo/${cc}/pfaedle/`) && !(types[cc] || []).includes('pfaedle')) add('Tracés pfaedle décochés', o);
         } else if ((m = /^pub\/region\/([A-Z]{2})_(-?\d+_-?\d+)\.bin$/.exec(k))) {
           if (!sel.has(m[1]) || !regsOf(m[1]).has(m[2])) add('Groupés régions désélectionnés / orphelins', o);
+          else regionCand.push([m[1], o]); /* v440 : pays coché, ancien format à vérifier par en-tête */
         } else if ((m = /^pub\/country\/([A-Z]{2})(-common)?\.(bin|json)$/.exec(k))) {
+          if (m[2] && m[3] === 'bin') commonCcs.add(m[1]); /* v440 : nouveau format publié pour ce pays */
           if (m[3] === 'bin' && !m[2]) add('Anciens groupés pays entiers (format v439)', o);
           else if (!feedCcs.has(m[1]) && !sel.has(m[1])) add('Groupés pays désélectionnés', o);
         } } } while (cursor);
+    /* v440 (Chris : « supprime vieux groupés Europe avec bouton Nettoyage ») :
+       un groupé région d'un pays coché n'était jamais proposé, même resté à
+       l'ancien format (commun dupliqué, ~1,9 Mo par région CH). Détection par
+       l'en-tête du fichier (4 octets + JSON des sections, lu en Range) : ancien
+       format = sections du commun embarquées (pub/country/<cc>.json, horaires
+       idx/…#, index pfaedle, couleurs du pays). Nouveau format = moteur geo de
+       la région + pack pfaedle + couleurs voisines seulement. Suppression
+       seulement si pub/country/<cc>-common.bin existe (nouveau format publié) ;
+       la publication lancée ensuite recrée la région en geo seul, la signature
+       par pays ne la saute pas puisque la région manque. En-tête illisible =
+       gardé, jamais supprimé à l'aveugle. */
+    { const cand = regionCand.filter(([cc]) => commonCcs.has(cc)); let nx = 0;
+      await Promise.all([...Array(Math.min(16, cand.length || 1))].map(async () => { while (nx < cand.length) { const [cc, o] = cand[nx++];
+        try { const h = await B.get(o.key, { range: { offset: 0, length: 262144 } }); if (!h) continue;
+          const b = new Uint8Array(await h.arrayBuffer()); if (b.length < 5) continue;
+          const hl = new DataView(b.buffer, b.byteOffset).getUint32(0);
+          if (hl > 262140 || 4 + hl > b.length) continue;
+          const secs = Object.keys(JSON.parse(new TextDecoder().decode(b.subarray(4, 4 + hl))).sections || {});
+          if (secs.some((k) => k.startsWith('idx/') || k.startsWith('pub/country/') || k.includes('/shapes-index.') || k === `geo/EU/colors-${cc}.json.br` || k === `geo/EU/colors-${cc}.json.gz`))
+            add('Anciens groupés régions (ancien format, commun publié)', o);
+        } catch {} } })); }
     const bytes = doomed.length ? Object.values(cats).reduce((a, c) => a + c.bytes, 0) : 0;
     if (dry) return { dry: true, deleted: doomed.length, bytes, cats,
       kept: { geo: [...sel], feeds: [...feedCcs] } };
