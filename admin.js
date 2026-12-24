@@ -388,16 +388,22 @@
     }
     if (p === '/geo' && method === 'PUT') {
       const b = await body(), prevCfg = JSON.parse((await CFG.get('geo')) || '{}');
-      if (b.europeColors != null && !b.countries) { await CFG.put('geo', JSON.stringify({ ...prevCfg, europeColors: !!b.europeColors })); return json({ ok: true, europeColors: !!b.europeColors }); }
+      if (b.europeColors != null && !b.countries) { /* v437 : un seul réglage couleurs Europe, types.EU et pays EU synchronisés */
+        const types = { ...(prevCfg.types || {}) }, euT = new Set(types.EU || (prevCfg.europeColors ? ['colors'] : []));
+        b.europeColors ? euT.add('colors') : euT.delete('colors'); types.EU = [...euT];
+        let countries = prevCfg.countries || null;
+        if (Array.isArray(countries)) { countries = b.europeColors ? [...new Set([...countries, 'EU'])] : (euT.size ? countries : countries.filter((c) => c !== 'EU')); }
+        await CFG.put('geo', JSON.stringify({ ...prevCfg, europeColors: !!b.europeColors, types, countries })); return json({ ok: true, europeColors: !!b.europeColors }); }
       if (b.auto != null && !b.countries) { const a = +b.auto; if (![0, 7, 30, 90].includes(a)) return err('fréquence invalide');
         await CFG.put('geo', JSON.stringify({ ...prevCfg, auto: a })); return json({ ok: true, auto: a }); }
       const countries = [...new Set((b.countries || []).map((c) => String(c).toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))];
       const types = {}; for (const [c, t] of Object.entries(b.types || {})) if (/^[A-Z]{2}$/.test(c))
         types[c] = (t || []).filter((x) => ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'pfaedle', 'walk', 'near'].includes(x));
       const remove = {}; for (const [c, t] of Object.entries(b.remove || prevCfg.remove || {})) if (/^[A-Z]{2}$/.test(c))
-        remove[c] = (t || []).filter((x) => x === 'pfaedle' && !(types[c] || []).includes(x)); /* v423 : suppression pfaedle seulement si décochage explicite */
-      await CFG.put('geo', JSON.stringify({ ...prevCfg, countries, types, remove }));
-      return json({ ok: true, countries, types, remove });
+        remove[c] = (t || []).filter((x) => ['places','addr','poi','stops','colors','shapes','pfaedle','walk','near'].includes(x) && !(types[c] || []).includes(x)); /* v437 : décochage explicite de tout type, pas seulement pfaedle */
+      const europeColors = countries.includes('EU') && (types.EU || []).includes('colors'); /* v437 : types.EU fait foi */
+      await CFG.put('geo', JSON.stringify({ ...prevCfg, countries, types, remove, europeColors }));
+      return json({ ok: true, countries, types, remove, europeColors });
     }
     if (p === '/geo/run' && method === 'POST') {
       const b = await body();
@@ -422,16 +428,18 @@
       const cached = await B.get('cfg/storage_cache').catch(() => null);
       const c = cached ? await cached.json().catch(() => null) : null;
       if (c && !url.searchParams.has('fresh') && Date.now() - c.at < 15 * 60e3) return json(c);
-      const by = { gtfs: 0, index: 0, geo: 0, rt: 0, config: 0, autre: 0 }, per = {}, perN = {}, oF = {};
-      let total = 0, count = 0;
-      const l = await B.list({ limit: 1000 });
+      const by = { gtfs: 0, index: 0, geo: 0, rt: 0, config: 0, pub: 0, autre: 0 }, per = {}, perN = {}, oF = {}, detail = {}; /* v437 : pub/ détaillé, « Autre » par préfixe */
+      let total = 0, count = 0, cursor;
+      do { const l = await B.list({ limit: 1000, cursor }); cursor = l.truncated ? l.cursor : null;
       for (const o of l.objects) {
         total += o.size; count++;
         const k = o.key, id = k.startsWith('gtfs/') ? k.slice(5).replace(/\.zip$/, '') : k.startsWith('idx/') ? k.split('/')[1] : null;
-        by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('geo/') ? 'geo' : k.startsWith('rt/') ? 'rt' : k.startsWith('cfg/') ? 'config' : 'autre'] += o.size;
+        by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('geo/') ? 'geo' : k.startsWith('rt/') ? 'rt' : k.startsWith('cfg/') ? 'config' : k.startsWith('pub/') ? 'pub' : 'autre'] += o.size;
+        const dk = k.startsWith('pub/region/') ? 'pub/region (groupés régions)' : k.startsWith('pub/country/') ? 'pub/country (groupés pays)' : k.startsWith('pub/') ? 'pub/ (listes, recherche arrêts)' : k.split('/')[0] + '/';
+        if (dk.startsWith('pub/') || !['gtfs/','idx/','geo/','rt/','cfg/'].includes(dk)) { const d = detail[dk] ||= { b: 0, n: 0 }; d.b += o.size; d.n++; }
         if (id) per[id] = (per[id] || 0) + o.size;
         if (k.startsWith('idx/')) { perN[id] = (perN[id] || 0) + 1; const m = /^idx\/[^/]+\/o\/([^/]+)\.json$/.exec(k); if (m) (oF[id] ||= []).push([m[1].replace(/[~@].*$/, ''), o.size]); }
-      }
+      } } while (cursor);
       const split = {};
       for (const id of Object.keys(per)) { if (!oF[id]) continue;
         let m = null; try { const mo = await B.get('idx/' + id + '/meta.json'); m = mo ? await mo.json() : null; } catch (e) {}
@@ -443,7 +451,7 @@
         for (const [h, sz] of oF[id]) { oT += sz; if (cur.has(h)) { d.cur += sz; d.curN++; } else if (prv.has(h)) { d.prev += sz; d.prevN++; } else { d.old += sz; d.oldN++; } }
         d.other = Math.max(0, per[id] - oT); split[id] = d;
       }
-      const out = { total, count, by, per, perN, split, partial: false, free: 10e9, available: Math.max(0, 10e9 - total), at: Date.now() };
+      const out = { total, count, by, detail, per, perN, split, partial: false, free: 10e9, available: Math.max(0, 10e9 - total), at: Date.now() };
       await B.put('cfg/storage_cache', JSON.stringify(out)).catch(() => {});
       return json(out);
     }

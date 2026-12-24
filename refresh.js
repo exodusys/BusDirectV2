@@ -488,8 +488,8 @@ async function readJsonMaybe(B, k) {
 export async function cleanOrphans(env, log = () => {}) {
   const B = env.BUCKET, cfg = await getConfig(env);
   const statics = cfg.filter((f) => f.kind === 'static'), rts = cfg.filter((f) => f.kind === 'rt');
-  const keep = new Set(['pub/feeds.json', 'pub/search.json', 'pub/stops.json', 'pub/start.json', 'pub/settings.json', 'pub/usage.json', 'geo/index.json', 'geo/EU/colors.json', 'rt/all.pb.gz', 'rt/all.pb.br', 'rt/index.json']); // temps réel groupé (mode GitHub) : jamais balayé
-  const keepPrefix = ['cfg/', 'pub/country/', 'pub/region/']; /* groupés par pays v314 */ // configuration privée : jamais balayée (sauf meta: ci-dessous)
+  const keep = new Set(['pub/feeds.json', 'pub/search.json', 'pub/stops.json', 'pub/start.json', 'pub/settings.json', 'pub/usage.json', 'geo/index.json', 'rt/all.pb.gz', 'rt/all.pb.br', 'rt/index.json']); // temps réel groupé (mode GitHub) : jamais balayé
+  const keepPrefix = ['cfg/']; /* v437 : pub/country et pub/region ne sont plus gardés en bloc (777 Mo « Autre ») : seuls les groupés attendus ci-dessous sont gardés, les autres sont orphelins */
   for (const f of cfg) keep.add(`gtfs/${f.id}.zip`);
   for (const f of rts) keep.add(`rt/${f.id}.pb`);
   const H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Array.isArray(v) ? v : Object.values(v));
@@ -517,10 +517,18 @@ export async function cleanOrphans(env, log = () => {}) {
     keep.add(`geo/${cc}/manifest.json`);
     for (const h of Object.values(man.shards || {})) keep.add(`geo/${cc}/o/${h}.json`);
     if (man.engine?.h) keep.add(`geo/${cc}/o/${man.engine.h}.bin`);
-    for (const f of statics) if (String(f.country || '').toUpperCase() === cc) { keep.add(`geo/${cc}/pfaedle/${f.id}/shapes-index.json.br`); keepPrefix.push(`geo/${cc}/pfaedle/${f.id}/reg/`); } // tracés pfaedle : jamais balayés tant que la source est installée
+    if ((geoIndex.countries[cc]?.types || []).includes('pfaedle')) for (const f of statics) if (String(f.country || '').toUpperCase() === cc) { keep.add(`geo/${cc}/pfaedle/${f.id}/shapes-index.json.br`); keepPrefix.push(`geo/${cc}/pfaedle/${f.id}/reg/`); } /* v437 : pfaedle décoché = orphelin supprimé, même source GTFS installée */
     for (const r of Object.values(man.engine?.reg || {})) if (r.h) keep.add(`geo/${cc}/o/${r.h}.bin`);
     }
   }
+  /* v437 : groupés attendus seulement (même règle que publish.js) + couleurs Europe si cochées */
+  if ((geoIndex?.countries?.EU?.types || []).includes('colors')) keep.add('geo/EU/colors.json');
+  if (geoIndex?.countries) {
+    const ccs = [...new Set([...cfg.map((f) => String(f.country || '').toUpperCase()), ...Object.keys(geoIndex.countries)].filter((c) => /^[A-Z]{2}$/.test(c) && c !== 'EU'))];
+    for (const cc of ccs) { keep.add(`pub/country/${cc}.json`);
+      const regs = geoIndex.countries[cc]?.regs || [];
+      if (regs.length) { keep.add(`pub/country/${cc}.bin`); for (const rk of regs) keep.add(`pub/region/${cc}_${rk}.bin`); } }
+  } else keepPrefix.push('pub/country/', 'pub/region/', 'geo/EU/'); /* index illisible : rien de supprimé */
   const installed = new Set(cfg.map((f) => f.id)), doomed = [];
   let cursor, bytes = 0;
   do {
