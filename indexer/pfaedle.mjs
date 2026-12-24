@@ -19,7 +19,8 @@ const br11 = async (b) => { await brSem.slot();
   finally { brSem.free(); } };
 const run = (cmd, args) => new Promise((res) => { const ch = spawn(cmd, args, { stdio: 'inherit' }); ch.on('exit', (c) => res(c === 0)); ch.on('error', () => res(false)); });
 
-// Compactage avant stockage : simplification ~3 m, coordonnées 5 décimales (~1 m),
+// Compactage avant stockage v470 : AUCUNE simplification (tous les sommets pfaedle gardés),
+// coordonnées 6 décimales (~0,1 m) encodées en binaire delta-varint (format f:3),
 // tracés identiques dédupliqués (un seul shape_id gardé, trips.txt remappé),
 // trips.txt réduit à trip_id,shape_id. Sans ça, shapes.txt suisse = 66 Mo en Brotli.
 const h32 = (s) => { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
@@ -42,17 +43,11 @@ export async function compact(shapesPath, tripsPath, stopTimesPath, stopsPath) {
     if (first) { const sh = csv(line); a = sh.indexOf('shape_id'); b = sh.indexOf('shape_pt_lat'); d = sh.indexOf('shape_pt_lon'); e = sh.indexOf('shape_pt_sequence'); first = false; continue; }
     const c = csv(line); if (!c[a]) continue;
     let arr = byId.get(c[a]); if (!arr) byId.set(c[a], arr = []); arr.push([+c[e] || 0, +c[d], +c[b]]); }
-  const simp = (pts) => { if (pts.length < 3) return pts; const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
-    const stack = [[0, pts.length - 1]], EPS = 0.000012 /* v465 : ≈1,2 m au lieu de 3 m */;
-    while (stack.length) { const [i0, i1] = stack.pop(), [x0, y0] = pts[i0], [x1, y1] = pts[i1];
-      const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy) || 1e-12; let bi = -1, bd = EPS;
-      for (let i = i0 + 1; i < i1; i++) { const dist = Math.abs((pts[i][0] - x0) * dy - (pts[i][1] - y0) * dx) / L; if (dist > bd) { bd = dist; bi = i; } }
-      if (bi > 0) { keep[bi] = 1; stack.push([i0, bi], [bi, i1]); } }
-    return pts.filter((_, i) => keep[i]); };
+  const simp = (pts) => pts.filter((p, i) => !i || p[0] !== pts[i - 1][0] || p[1] !== pts[i - 1][1]); /* v470 : géométrie exacte, doublons exacts seuls retirés */
   const seen = new Map(), remap = new Map(), perShape = [];
   let n = 0;
   for (const [id, rows] of byId) { rows.sort((x, y) => x[0] - y[0]);
-    const pts = simp(rows.map((r) => [r[1], r[2]])).map(([lo, la]) => [lo.toFixed(5), la.toFixed(5)]);
+    const pts = simp(rows.map((r) => [r[1], r[2]])).map(([lo, la]) => [lo.toFixed(6), la.toFixed(6)]);
     const key = createHash('sha1').update(pts.map((q) => q.join(',')).join(';')).digest('hex'); /* v425 */
     if (seen.has(key)) { remap.set(id, seen.get(key)); continue; }
     const nid = String(++n); seen.set(key, nid); remap.set(id, nid);
@@ -82,14 +77,21 @@ export async function compact(shapesPath, tripsPath, stopTimesPath, stopsPath) {
       const t = Math.max(0, Math.min(1, ((s[0] - x0) * dx + (s[1] - y0) * dy) / L));
       const q = [x0 + dx * t, y0 + dy * t], dd = (q[0] - s[0]) ** 2 + (q[1] - s[1]) ** 2;
       if (dd < bdd) { bdd = dd; best = q; } }
-    return [bi, [+best[0].toFixed(5), +best[1].toFixed(5)]]; };
+    return [bi, [+best[0].toFixed(6), +best[1].toFixed(6)]]; };
   // Découpage en tronçons entre arrêts consécutifs, dédupliqués comme les tracés OSM :
   // le même bout de route partagé par plusieurs lignes n'est stocké qu'une fois.
   const segSeen = new Map(), segments = []; let segN = 0;
-  const segId = (pts) => { const key = createHash('sha1').update(pts.map((q) => q[0].toFixed(5) + ',' + q[1].toFixed(5)).join(';')).digest('hex'); /* v425 */
+  const segId = (pts) => { const key = createHash('sha1').update(pts.map((q) => q[0].toFixed(6) + ',' + q[1].toFixed(6)).join(';')).digest('hex'); /* v425 */
     let id = segSeen.get(key); if (id) return id;
     id = String(++segN); segSeen.set(key, id);
-    segments.push([id, id + '\n' + pts.map(([lo, la]) => `${la.toFixed(5)},${lo.toFixed(5)}`).join('\n') + '\n', pts[0]]); // texte allégé : id en 1re ligne (contrôle d'index périmé), puis lat,lon
+    /* v470 format f:3 binaire : id varint (contrôle d'index périmé), nombre de points,
+       premier point lat/lon en zigzag 1e-6°, puis deltas zigzag. Tous les sommets gardés,
+       plus compact que le texte malgré la précision x10. */
+    const bytes = []; const put = (x) => { x >>>= 0; while (x > 127) { bytes.push((x & 127) | 128); x >>>= 7; } bytes.push(x); };
+    const zz = (x) => put((x << 1) ^ (x >> 31));
+    put(+id); put(pts.length); let pl = 0, pn = 0;
+    for (const [lo, la] of pts) { const a = Math.round(la * 1e6), b = Math.round(lo * 1e6); zz(a - pl); zz(b - pn); pl = a; pn = b; }
+    segments.push([id, Buffer.from(bytes), pts[0]]);
     return id; };
   const seqMap = {}; let seqs = 0;
   if (tripsPath && existsSync(tripsPath)) { let ti, si, f2 = true;
@@ -149,12 +151,12 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
     // 0,15 Mo en un seul membre sur les mêmes tracés). index : [longueur brute, région, offset brut].
     if (!cp.segments.length || !cp.seqs) { fails.push(`${f.id} : aucun tronçon pfaedle produit, anciens tracés conservés`); console.error(`pfaedle ${f.id} : 0 tronçon, rien écrit`); return; } /* v429 : jamais un index vide par-dessus les bons tracés */
     const index = {}, packs = {}; let rawLen = 0;
-    for (const [nid, txt, first] of cp.segments) { const b = Buffer.from(txt);
+    for (const [nid, txt, first] of cp.segments) { const b = Buffer.isBuffer(txt) ? txt : Buffer.from(txt); /* v470 : tronçons binaires f:3 */
       const rk = Math.floor(first[1] * 2) + '_' + Math.floor(first[0] * 2);
       const pk = packs[rk] || (packs[rk] = { parts: [], off: 0 });
-      index[nid] = [b.length, rk, pk.off]; pk.parts.push(b); pk.off += b.length; rawLen += txt.length; }
+      index[nid] = [b.length, rk, pk.off]; pk.parts.push(b); pk.off += b.length; rawLen += b.length; }
     let packBytes = 0;
-    const ibrP = br11(Buffer.from(JSON.stringify({ s: index, q: cp.seqMap, f: 2 }))); // f:2 = pack en un seul Brotli, offsets bruts ; v384 : index compressé pendant les packs
+    const ibrP = br11(Buffer.from(JSON.stringify({ s: index, q: cp.seqMap, f: 3 }))); // f:3 = tronçons binaires exacts 1e-6° dans un seul Brotli, offsets bruts (f:2 texte lu en repli) ; v384 : index compressé pendant les packs
     { const entries = Object.entries(packs); let nx = 0;
       await Promise.all([...Array(Math.min(4, entries.length || 1))].map(async () => { /* v384 : packs 4 à la fois */
         while (nx < entries.length) { const [rk, pk] = entries[nx++];

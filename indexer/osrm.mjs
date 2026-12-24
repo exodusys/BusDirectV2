@@ -218,7 +218,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   let twin = 0;
   for (const [key, [, a, coords]] of best) { const rk = revKey(key), o = rk && best.get(rk);
     if (o && rk < key && same(coords, o[2].slice().reverse())) { twin++; continue; } // l'autre sens (déjà gardé) sert pour celui-ci
-    const pts = simplify(coords, 0.000025); rows.push([fnv(key), a, pts]); ok++; } // v465 : ≈ 2,5 m au lieu de 7 m, virages suivis
+    const pts = coords.filter((p,i)=>!i||p[0]!==coords[i-1][0]||p[1]!==coords[i-1][1]); rows.push([fnv(key), a, pts]); ok++; } // v470 : géométrie routée exacte, tous les sommets OSM gardés (aucune simplification, doublons exacts seuls retirés)
   console.log(`${cc} : ${twin} tronçons retour identiques à l'aller (non stockés)`);
   rows.sort((x, y) => x[0] - y[0]);
   const sec = encShapes(rows);
