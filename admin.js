@@ -201,7 +201,7 @@
      Garde anti-boucle : cfg/pub_launch garde la version déjà lancée en
      automatique ; tant que la signature n'a pas rattrapé, on ne relance pas.
      Le bouton manuel, lui, peut toujours relancer. */
-  const PUB_VER = 'v444'; /* v444 : garde base couleurs dans le commun */ /* v441 : suppressions R2 vérifiées (statut + relecture), échecs nommés dans le journal */ /* v440 : anciens groupés régions détectés par en-tête et supprimables au bouton Nettoyage même pays coché, commun publié requis */ /* v439 : groupés sans duplication (commun pays séparé, régions geo seules) + nettoyage complet des désélectionnés */ /* v438 : aligné sur la signature publish.js v437 (oublié en v437, resté v425 : le lancement automatique ne partait jamais, les groupés orphelins n'étaient pas supprimés) */
+  const PUB_VER = 'v447'; /* v447 : déjà installé sauté par fichier */ /* v444 : garde base couleurs dans le commun */ /* v441 : suppressions R2 vérifiées (statut + relecture), échecs nommés dans le journal */ /* v440 : anciens groupés régions détectés par en-tête et supprimables au bouton Nettoyage même pays coché, commun publié requis */ /* v439 : groupés sans duplication (commun pays séparé, régions geo seules) + nettoyage complet des désélectionnés */ /* v438 : aligné sur la signature publish.js v437 (oublié en v437, resté v425 : le lancement automatique ne partait jamais, les groupés orphelins n'étaient pas supprimés) */
   async function publicationState() {
     const sig = (await CFG.get('pub_sig').catch(() => null)) || '';
     const published = (sig.match(/^v\d+/) || [null])[0];

@@ -220,7 +220,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <div id="geoCC"></div>
       <div class="row" style="flex-wrap:wrap"><button class="pri" id="geoRun">💾 Préparer tous les pays cochés</button><button id="geoStop" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter</button></div>
       <div class="meta" id="geoMsg" style="margin-top:6px;white-space:pre-wrap"></div>
-      <div class="meta" style="margin-top:6px">Un pays décoché est retiré de R2 à la prochaine préparation. Seuls les fichiers modifiés sont réécrits.</div>
+      <div class="meta" style="margin-top:6px">Un pays décoché est retiré de R2 à la prochaine préparation. Déjà installé à l’identique : sauté immédiatement, seul le prochain fichier à installer est traité.</div>
     </div>
   </section>
   <div id="catMain">
@@ -1417,7 +1417,7 @@ function ghRunsHTML(runs){
    si la signature publiée diffère de BD_PUB_VER (à bumper avec publish.js et
    admin.js). Zéro appel inutile : si cet appareil a déjà vu la publication à
    jour pour cette version, aucun contrôle réseau à l'ouverture. */
-const BD_PUB_VER='v444'; /* v444 : garde base couleurs */ /* v441 : suppressions vérifiées, journal explicite */ /* v440 : aligné publish.js/admin.js, anciens groupés régions supprimables au bouton Nettoyage */ /* v439 : aligné publish.js/admin.js, groupés sans duplication */ /* v438 : aligné sur publish.js/admin.js (oublié en v437 : aucun lancement automatique, 700 Mo de groupés orphelins restés sur R2) */
+const BD_PUB_VER='v447'; /* v447 */ /* v444 : garde base couleurs */ /* v441 : suppressions vérifiées, journal explicite */ /* v440 : aligné publish.js/admin.js, anciens groupés régions supprimables au bouton Nettoyage */ /* v439 : aligné publish.js/admin.js, groupés sans duplication */ /* v438 : aligné sur publish.js/admin.js (oublié en v437 : aucun lancement automatique, 700 Mo de groupés orphelins restés sur R2) */
 let pubTimer=null, pubStopping=false;
 /* v426 (Chris) : bouton « Arrêter la publication ». Il n'est actif que si un
    run GitHub ne contient QUE le job publication actif (publication seule, ou

@@ -111,13 +111,13 @@ export async function refreshOne(env, f, force = false) {
   if (+((await env.CFG.get('purged_at')) || 0) > t0) { await setStatus(env, f.id, null); await queue(env, [f.id]); return { id: f.id, status: 'à refaire (index purgé pendant le traitement)' }; }
   // Fichier de recherche des arrêts (manquant sur les index faits avant cette version)
   let search = st0?.search;
-  if (!/^erreur/.test(res.status || '') && (res.stops != null || !search || !(await env.BUCKET.head('idx/' + f.id + '/search.json')))) {
+  if (!/^erreur/.test(res.status || '') && (res.stops != null || !search || (res.status !== 'inchangé' && !(await env.BUCKET.head('idx/' + f.id + '/search.json'))))) /* v447 : inchangé + recherche connue = aucun repassage */ {
     try { search = await buildSearch(env.BUCKET, f); } catch (e) { console.log('Recherche ' + f.id + ' : ' + e.message); }
   }
   // Le zip n'est plus utile une fois l'index et la recherche faits (retéléchargé à la prochaine mise à jour)
   if (res.dropZip) { await env.BUCKET.delete(['gtfs/' + f.id + '.zip']).catch(() => {}); delete res.dropZip; }
   const m = await getCfgMeta(env, f.id); /* v384 : meta partagé */
-  await setStatus(env, f.id, { ...res, search, at: new Date().toISOString(), updated: m.updated || null, running: false, pct: 100, fmt: res.stops != null ? INDEX_FMT : st0?.fmt });
+  await setStatus(env, f.id, { ...res, search, at: res.status === 'inchangé' && st0?.at ? st0.at : new Date().toISOString(), /* v447 : inchangé ne change pas la signature publication */ updated: m.updated || null, running: false, pct: 100, fmt: res.stops != null ? INDEX_FMT : st0?.fmt });
   return res;
 }
 /* v382 : progression détaillée, écrite par l'indexeur dans UN fichier cfg/progress.
@@ -227,20 +227,35 @@ async function refreshInner(env, f, force) {
     const zipTag = zipHead ? (zipHead.httpEtag || '') + ':' + (zipHead.size || 0) : null;
     /* v381 : fichier importé inchangé (même empreinte R2) = pas de réindexation ;
        remplacé à la main = empreinte différente, réindexé même sans forçage. */
-    if (!force && m.indexed && (!m.zipTag || m.zipTag === zipTag) && curM && curM.fmt === INDEX_FMT && curM.agencies && Object.keys(curM.agencies).length && !(await rtStale(env, f.id))) return { id: f.id, status: 'inchangé' };
+    if (m.indexed && m.zipTag && m.zipTag === zipTag /* v447 : déjà installé = saut immédiat, même bouton explicite ; empreinte absente = un passage pour l'enregistrer */ && curM && curM.fmt === INDEX_FMT && curM.agencies && Object.keys(curM.agencies).length && !(await rtStale(env, f.id))) return { id: f.id, status: 'inchangé' };
     await prog(16, 'Indexation du fichier importé');
     const stats = await build(env, f, prog);
     await putCfgMeta(env, f.id, { indexed: true, zipTag, updated: m.updated || new Date().toISOString() });
     return { id: f.id, status: 'indexé (fichier importé)', ...stats };
   }
-  await prog(2, 'Téléchargement du fichier', null, { phase: 'téléchargement' });
+  await prog(2, 'Vérification de l’empreinte', null, { phase: 'vérification' }); /* v447 */
   if (/gbfs|gbfs\.json|free_bike|station_information/i.test(f.id + ' ' + f.url)) return { id: f.id, status: 'ignorée : ce n’est pas un GTFS (vélos / GBFS)' };
-  const meta = force ? {} : await getCfgMeta(env, f.id); /* v384 */
+  const meta = await getCfgMeta(env, f.id); /* v447 : même en manuel/forcé, l'empreinte installée est lue d'abord */
   const h = { 'User-Agent': 'BusDirect-GTFS-sync' };
-  // zip supprimé après indexation : si l'index doit être refait, on retélécharge le fichier complet
   let needZip = false;
   const stale = await rtStale(env, f.id);
   if (meta.nozip) needZip = stale;
+  const curMeta = await getIdxMeta(env, f.id);
+  const installedOk = !stale && curMeta && curMeta.fmt === INDEX_FMT && curMeta.agencies && Object.keys(curMeta.agencies).length;
+  /* v447 (Chris : déjà installé = sauter immédiatement au prochain fichier) :
+     HEAD fournisseur avant tout téléchargement. ETag ou Last-Modified identique
+     (+ taille si connue) et moteur valide = aucun GET, aucune indexation,
+     même bouton Mettre à jour / Préparer / force=oui. */
+  if (installedOk && !needZip && (meta.etag || meta.lastModified)) {
+    try {
+      const [hu, hh] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-GTFS-sync' });
+      const hr = await fetch(hu, { method: 'HEAD', headers: hh, redirect: 'follow', signal: AbortSignal.timeout(20000) });
+      const et = hr.headers.get('ETag'), lm = hr.headers.get('Last-Modified'), cl = +hr.headers.get('Content-Length') || 0;
+      const sameEtag = meta.etag && et && et === meta.etag;
+      const sameLm = meta.lastModified && lm && lm === meta.lastModified && (!meta.zipLen || !cl || cl === meta.zipLen);
+      if (hr.ok && (sameEtag || sameLm)) { console.log(f.id + ' : déjà installé (HEAD identique), sauté immédiatement'); return { id: f.id, status: 'inchangé' }; }
+    } catch {}
+  }
   if (meta.etag && !needZip) h['If-None-Match'] = meta.etag;
   if (meta.lastModified && !needZip) h['If-Modified-Since'] = meta.lastModified;
   const [fu, fh] = withAuth(f, f.url, h);
@@ -328,10 +343,10 @@ async function refreshInner(env, f, force) {
       }
     } catch {}
   }
-  if (!force && zipHash && meta.zipHash === zipHash && !stale) {
+  if (zipHash && meta.zipHash === zipHash && !stale) { /* v447 : empreinte identique = saut, même forcé */
     const mm = await getIdxMeta(env, f.id); /* v384 : meta partagé */
     if (mm && mm.fmt === INDEX_FMT && mm.agencies && Object.keys(mm.agencies).length) {
-      await putCfgMeta(env, f.id, { ...meta, etag: r.headers.get('ETag') || meta.etag, lastModified: r.headers.get('Last-Modified') || meta.lastModified, zipHash, nozip: true });
+      await putCfgMeta(env, f.id, { ...meta, etag: r.headers.get('ETag') || meta.etag, lastModified: r.headers.get('Last-Modified') || meta.lastModified, zipHash, zipLen: len || body.byteLength || meta.zipLen || 0, nozip: true });
       console.log(f.id + ' : zip inchangé (empreinte identique), indexation sautée');
       return { id: f.id, status: 'inchangé' };
     }
@@ -343,13 +358,13 @@ async function refreshInner(env, f, force) {
   await putCfgMeta(env, f.id, {
     etag: r.headers.get('ETag'),
     lastModified: r.headers.get('Last-Modified'),
-    zipHash, /* v381 */
+    zipHash, zipLen: len || body.byteLength || 0, /* v381/v447 */
     updated: new Date().toISOString(),
   });
   await prog(16, 'Fichier enregistré, indexation…', null, { phase: 'indexation' });
   const stats = await build(env, f, prog);
   // Le zip n'est plus utile une fois indexé (il sera retéléchargé à la prochaine mise à jour) : on libère la place dans R2
-  await putCfgMeta(env, f.id, { etag: r.headers.get('ETag'), lastModified: r.headers.get('Last-Modified'), zipHash, updated: new Date().toISOString(), nozip: true }); /* v381 : empreinte gardée pour sauter la prochaine indexation si le zip est identique */
+  await putCfgMeta(env, f.id, { etag: r.headers.get('ETag'), lastModified: r.headers.get('Last-Modified'), zipHash, zipLen: len || body.byteLength || 0, updated: new Date().toISOString(), nozip: true }); /* v381 : empreinte gardée pour sauter la prochaine indexation si le zip est identique */
   return { id: f.id, status: 'mis à jour', dropZip: true, ...stats };
 }
 
@@ -413,7 +428,7 @@ export async function runBatch(env, opt = {}) {
   await env.CFG.put('lock', '0');
   await env.CFG.put('pending', JSON.stringify(left));
   const prev = JSON.parse((await env.CFG.get('lastRun')) || 'null');
-  if (res.length) await env.CFG.put('pub_pending', '1'); /* v335 : publication seulement après une indexation due (fréquence Sources), pas à chaque passage horaire (Chris) */
+  if (res.some((r) => r.status !== 'inchangé')) await env.CFG.put('pub_pending', '1'); /* v447 : tout inchangé = aucune publication repassée */ /* v335 : publication seulement après une indexation due (fréquence Sources), pas à chaque passage horaire (Chris) */
   P.phase = res.length ? 'publication' : 'terminé'; P._dirty = true; await P.flush(true);
   await env.CFG.put('lastRun', JSON.stringify({ at: new Date().toISOString(), res, remaining: Math.max(0, todo.length - done.length), batch: BATCH, by: opt.by || 'github', prev: prev?.at || null }));
   return res;

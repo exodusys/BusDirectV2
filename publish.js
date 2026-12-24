@@ -42,6 +42,20 @@ async function packJson(body) {
 }
 const putJson = async (env, k, body, cache = 'public, max-age=30') => { const p = await packJson(body);
   await env.BUCKET.put(k, p.b, { httpMetadata: { contentType: 'application/json', contentEncoding: p.enc, cacheControl: cache } }); return p; };
+/* v447 : fichier déjà publié à l'identique = saut immédiat, ni recompression
+   Brotli 11 ni réécriture R2. Empreinte du contenu en clair gardée dans
+   cfg/pub_file_hashes, existence vérifiée par head. */
+const sha256Hex = async (u) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', u))].map((x) => x.toString(16).padStart(2, '0')).join('');
+async function putJsonIfChanged(env, k, body) {
+  const plain = typeof body === 'string' ? new TextEncoder().encode(body) : body;
+  const hash = await sha256Hex(plain);
+  if (!env._pubHashes) env._pubHashes = JSON.parse((await env.CFG.get('pub_file_hashes').catch(() => null)) || '{}');
+  if (env._pubHashes[k] === hash && await env.BUCKET.head(k).catch(() => null)) { console.log(`publication : ${k} déjà installé, sauté`); return { skipped: true }; }
+  const p = await putJson(env, k, plain);
+  env._pubHashes[k] = hash; env._pubHashesDirty = true;
+  return p;
+}
+async function flushPubHashes(env) { if (env._pubHashesDirty) { await env.CFG.put('pub_file_hashes', JSON.stringify(env._pubHashes)).catch(() => {}); env._pubHashesDirty = false; } }
 
 // Rattrapage des moteurs combinés par période, sans réindexation complète.
 // Les index publiés avant le fichier combiné (meta.rtPacks sans « one ») obligent le téléphone
@@ -129,7 +143,7 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sigOf = (heads) => 'v444|' /* v444 : garde couleurs pays dans le commun, réécriture forcée */ + '|' + 'v441|' /* v441 : suppression groupés vérifiée par relecture, signature non enregistrée si reste */ + '|' + 'v440|' /* v440 : réécriture régions geo seules forcée, anciens groupés écrasés, cache stockage invalidé, tailles search réelles */ + '|' + 'v439|' /* v439 : commun pays une fois, régions geo seules, anciens groupés pays supprimés (948 Mo pub/ mesurés le 24.12 : CH régions 549 Mo + CZ 340 Mo + pays 55 Mo) */ + '|' + 'v437|' /* v437 : groupés des pays/régions retirés supprimés, couleurs Europe seulement si cochées */ + '|' + 'v425|' /* v425 : accélération OSM (filtre unique, OSRM parallèle) */ /* v420 : régions gardées (Chris), tailles groupés publiées dans pub/search.json pour choix pays/régions sans appel */ /* v417 : bouton publication manuelle Sources + lancement automatique si signature publiée différente (Chris, remplace la suppression v380) ; v415 : JSON publiés en Brotli 11 (recherche arrêts, start, pays, listes) ; v414 : tout Adresses & lieux, tout Europe, horaires de la semaine courante ET calendrier dans le groupé ; moteur base/commun séparé en Range, aucune duplication du moteur dans les régions */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
+  const sigOf = (heads) => 'v447|' /* v447 : déjà installé sauté par fichier, aucun repassage */ + '|' + 'v444|' /* v444 : garde couleurs pays dans le commun */ + '|' + 'v441|' /* v441 : suppression groupés vérifiée par relecture, signature non enregistrée si reste */ + '|' + 'v440|' /* v440 : réécriture régions geo seules forcée, anciens groupés écrasés, cache stockage invalidé, tailles search réelles */ + '|' + 'v439|' /* v439 : commun pays une fois, régions geo seules, anciens groupés pays supprimés (948 Mo pub/ mesurés le 24.12 : CH régions 549 Mo + CZ 340 Mo + pays 55 Mo) */ + '|' + 'v437|' /* v437 : groupés des pays/régions retirés supprimés, couleurs Europe seulement si cochées */ + '|' + 'v425|' /* v425 : accélération OSM (filtre unique, OSRM parallèle) */ /* v420 : régions gardées (Chris), tailles groupés publiées dans pub/search.json pour choix pays/régions sans appel */ /* v417 : bouton publication manuelle Sources + lancement automatique si signature publiée différente (Chris, remplace la suppression v380) ; v415 : JSON publiés en Brotli 11 (recherche arrêts, start, pays, listes) ; v414 : tout Adresses & lieux, tout Europe, horaires de la semaine courante ET calendrier dans le groupé ; moteur base/commun séparé en Range, aucune duplication du moteur dans les régions */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
   let heads = await poolP(headKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 : pool empreintes 16 */
   let sig = sigOf(heads);
   if ((await env.CFG.get('pub_sig')) === sig) {
@@ -189,6 +203,14 @@ export async function publishPub(env) {
   let stopsIncomplete = false;
   try {
     const srcs = cfg.filter((f) => f.kind === 'static' && st[f.id]?.search);
+    /* v447 : entrées recherche inchangées (head de chaque source) = groupé
+       arrêts déjà installé, aucun fichier source relu. */
+    const searchHeads = await poolP(srcs, 16, async (f) => f.id + '=' + (await headTag(env, `idx/${f.id}/search.json`)));
+    const stopsInputSig = await sha256Hex(new TextEncoder().encode(searchHeads.join('|')));
+    const stopsHead = await env.BUCKET.head('pub/stops.json').catch(() => null);
+    if (stopsHead?.httpMetadata?.contentEncoding === 'br' && (await env.CFG.get('stops_input_sig').catch(() => null)) === stopsInputSig) {
+      console.log('publication : recherche arrêts groupée déjà installée, sources non relues');
+    } else {
     const parts = new Array(srcs.length);
     await poolP(srcs.map((f, i) => [f, i]), 8, async ([f, i]) => {
       const o = await env.BUCKET.get(`idx/${f.id}/search.json`).catch(() => null);
@@ -210,6 +232,8 @@ export async function publishPub(env) {
         if (p.enc === 'br') await env.CFG.put('stops_hash', hash).catch(() => {});
         console.log(`publication : recherche arrêts groupée ${parts.length} source(s), ${parts.reduce((a, x) => a + x.s.length, 0)} arrêts, ${p.b.length} octets ${p.enc === 'br' ? 'Brotli 11' : 'gzip (repli Worker)'}`);
       }
+      if (!stopsIncomplete) await env.CFG.put('stops_input_sig', stopsInputSig).catch(() => {}); /* v447 */
+    }
     }
   } catch (e) { stopsIncomplete = true; console.warn('publication : recherche arrêts groupée : ' + e.message); }
   // Ancien fichier groupé : ses entrées géographiques sont reprises si leur relecture échoue
@@ -217,7 +241,7 @@ export async function publishPub(env) {
   let prevFiles = {};
   try { const po = await env.BUCKET.get('pub/start.json'); if (po) prevFiles = (await gunzipJson(po)).files || {}; } catch {}
   const gset = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const files = { 'pub/feeds.json': feedsArr, 'pub/search.json': searchArr, 'pub/settings.json': { showMapBtn: gset.showMapBtn !== false, at: Date.now() } }; /* v336 : réglage global bouton Carte, lu par chaque utilisateur dans le groupé */
+  const prevSet = prevFiles['pub/settings.json']; const files = { 'pub/feeds.json': feedsArr, 'pub/search.json': searchArr, 'pub/settings.json': { showMapBtn: gset.showMapBtn !== false, at: prevSet && (prevSet.showMapBtn !== false) === (gset.showMapBtn !== false) && prevSet.at ? prevSet.at : Date.now() } }; /* v447 : date stable si réglage inchangé, contenu identique sautable */ /* v336 : réglage global bouton Carte, lu par chaque utilisateur dans le groupé */
   const readJson = async (k) => { const o = await env.BUCKET.get(k).catch(() => null); return o ? gunzipJson(o).catch(() => null) : null; };
   for (const f of statics) { /* v381 : meta déjà lus, aucune relecture */
     const meta = metaById.get(f.id);
@@ -239,11 +263,11 @@ export async function publishPub(env) {
       if (v) files[k] = v;
     })); // v411 : geo/EU/colors.json n'est plus lu séparément par le téléphone, il est filtré par pays dans chaque groupé ci-dessous
   }
-  lap('groupé préparé'); const bundle = JSON.stringify({ v: 1, at: Date.now(), files });
-  await Promise.all([ /* v415 : listes et démarrage groupé en Brotli 11 (gzip repli Worker) */
-    putJson(env, 'pub/feeds.json', feeds),
-    putJson(env, 'pub/search.json', search),
-    putJson(env, 'pub/start.json', bundle),
+  lap('groupé préparé'); const bundle = JSON.stringify({ v: 1, at: files['pub/settings.json'].at, files }); /* v447 */
+  await Promise.all([ /* v447 : déjà installé à l'identique = sauté */
+    putJsonIfChanged(env, 'pub/feeds.json', feeds),
+    putJsonIfChanged(env, 'pub/search.json', search),
+    putJsonIfChanged(env, 'pub/start.json', bundle),
   ]);
   /* v314 : un fichier groupé par pays, lu en une demande par le téléphone pour les seuls pays
      de ses parcours enregistrés (meta des sources du pays, manifeste, listes filtrées).
@@ -260,9 +284,9 @@ export async function publishPub(env) {
     if (files['geo/index.json']) { const gc = files['geo/index.json'].countries || {}; cf['geo/index.json'] = { countries: { [cc]: gc[cc], ...(gc.EU ? { EU: gc.EU } : {}) } }; } /* v411 : entrée Europe (types préparés) dans le groupé, aucun appel en plus */
     if (files[`geo/${cc}/manifest.json`]) cf[`geo/${cc}/manifest.json`] = files[`geo/${cc}/manifest.json`];
     cf['pub/settings.json'] = files['pub/settings.json'];
-    const plain = JSON.stringify({ v: 1, cc, at: Date.now(), files: cf });
+    const plain = JSON.stringify({ v: 1, cc, at: files['pub/settings.json'].at, files: cf }); /* v447 */
     countryPlain.set(cc, new TextEncoder().encode(plain));
-    await putJson(env, `pub/country/${cc}.json`, plain); /* v415 : Brotli 11 */
+    await putJsonIfChanged(env, `pub/country/${cc}.json`, plain); /* v447 */
   });
   /* v315 : un seul fichier régional par région, sections avec index d'offsets en tête.
      Contient le groupé pays, le moteur adresses régional (adresses, tracés OSM, marche),
@@ -376,16 +400,28 @@ export async function publishPub(env) {
     const mapOnCc = files['pub/settings.json']?.showMapBtn !== false;
     const pfOnCc = mapOnCc && (geoIndex?.countries?.[cc]?.types || []).includes('pfaedle'); /* v439 : pfaedle décoché = ni index ni packs embarqués */
     const packKeys = pfOnCc ? Object.keys(regs).flatMap((rk) => idsCc.map((id) => `geo/${cc}/pfaedle/${id}/reg/${rk}.br`)) : [];
-    const packHeads = await poolP(packKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 */
-    const binSig = ['v444' /* v444 : réécriture forcée, garde base couleurs */ , 'v441' /* v441 : réécriture forcée */ , 'v440' /* v440 : réécriture forcée, aucun ancien groupé région gardé par signature */ , 'v439' /* v439 : réécriture sans duplication */ , 'v437' /* v437 : réécriture des groupés sans sections retirées (couleurs Europe, types décochés) */ , 'v416' /* v416 : force réécriture des groupés région/pays — ceux en ligne dataient d'avant v409 (2 sections, sans horaires/calendrier/couleurs Europe), d'où moteur en 2 Range et régions en double sur la capture du 23.12 20 h 28 */, cc, cfg.filter((f) => String(f.country || '').toUpperCase() === cc && f.kind === 'static').map((f) => { const ew = engWeekOf(f.id); return ew ? ew.HF + '@' + ew.k : '-'; }).join(','), headOf.get('geo/EU/colors.json') || '-', 'map:' + mapOnCc, headOf.get(`geo/${cc}/manifest.json`) || '-',
+    const binEntry0 = binSigs[cc];
+    const binSigParts = ['v444' /* v444 : réécriture forcée, garde base couleurs */ , 'v441' /* v441 : réécriture forcée */ , 'v440' /* v440 : réécriture forcée, aucun ancien groupé région gardé par signature */ , 'v439' /* v439 : réécriture sans duplication */ , 'v437' /* v437 : réécriture des groupés sans sections retirées (couleurs Europe, types décochés) */ , 'v416' /* v416 : force réécriture des groupés région/pays — ceux en ligne dataient d'avant v409 (2 sections, sans horaires/calendrier/couleurs Europe), d'où moteur en 2 Range et régions en double sur la capture du 23.12 20 h 28 */, cc, cfg.filter((f) => String(f.country || '').toUpperCase() === cc && f.kind === 'static').map((f) => { const ew = engWeekOf(f.id); return ew ? ew.HF + '@' + ew.k : '-'; }).join(','), headOf.get('geo/EU/colors.json') || '-', 'map:' + mapOnCc, headOf.get(`geo/${cc}/manifest.json`) || '-',
       ...idsCc.map((id) => headOf.get(`idx/${id}/meta.json`) || '-'),
       ...idsCc.map((id) => headOf.get(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`) || '-'),
-      JSON.stringify(Object.entries(regs).map(([rk, r]) => [rk, r.h || ''])), ...packHeads]
-      .join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + '';
-    const binEntry = binSigs[cc], binEntrySig = typeof binEntry === 'string' ? binEntry : binEntry?.s;
-    if (binEntrySig === binSig && (regsByCc[cc] || []).length >= Object.keys(regs).length
+      JSON.stringify(Object.entries(regs).map(([rk, r]) => [rk, r.h || '']))];
+    const hashParts = (a) => a.join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + '';
+    const binSigBase = hashParts(binSigParts); /* v447 : sans les head de chaque pack pfaedle */
+    const regsOk = Object.keys(regs).every((rk) => (regsByCc[cc] || []).includes(rk));
+    /* v447 : base identique (meta, manifeste, index pfaedle, régions, semaine,
+       couleurs, Carte) + commun et régions présents = saut immédiat, sans
+       head sur chaque pack ni relecture de section. */
+    if (binEntry0 && typeof binEntry0 === 'object' && binEntry0.base === binSigBase && regsOk
         && await env.BUCKET.head(`pub/country/${cc}-common.bin`).catch(() => null)) {
-      if (typeof binEntry === 'string') { binSigs[cc] = { s: binSig, regs: Object.keys(regs) }; binSigsDirty = true; } /* v384 : migration format, régions connues pour le contrôle sans manifeste */
+      console.log(`publication : ${cc} déjà installé, groupés sautés immédiatement`);
+      continue;
+    }
+    const packHeads = await poolP(packKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 */
+    const binSig = hashParts([...binSigParts, ...packHeads]);
+    const binEntry = binSigs[cc], binEntrySig = typeof binEntry === 'string' ? binEntry : binEntry?.s;
+    if (binEntrySig === binSig && regsOk
+        && await env.BUCKET.head(`pub/country/${cc}-common.bin`).catch(() => null)) {
+      binSigs[cc] = { s: binSig, base: binSigBase, regs: Object.keys(regs) }; binSigsDirty = true; /* v447 : prochain passage sans head packs */
       console.log(`publication : ${cc} inchangé, fichiers région/pays non réécrits`);
       continue;
     }
@@ -441,7 +477,7 @@ export async function publishPub(env) {
     if (!Object.keys(common).length) { incomplete = true; console.warn(`publication : commun pays ${cc} non écrit (aucune section)`); continue; }
     const n = await writeBin(`pub/country/${cc}-common.bin`, cc, null, common); (binSizes[cc] = binSizes[cc] || { r: {} }).c = n; /* v440 */
     console.log(`publication : pub/country/${cc}-common.bin ${n} octets, ${Object.keys(regs).length} régions geo seules`);
-    if (!ccIncomplete) { binSigs[cc] = { s: binSig, regs: Object.keys(regs) }; binSigsDirty = true;
+    if (!ccIncomplete) { binSigs[cc] = { s: binSig, base: binSigBase, regs: Object.keys(regs) }; /* v447 */ binSigsDirty = true;
       regsByCc[cc] = [...new Set([...(regsByCc[cc] || []), ...Object.keys(regs)])].sort();
     }
   }
@@ -474,11 +510,12 @@ export async function publishPub(env) {
      cache d'affichage du stockage invalidé : la capture du 24.12 13 h 22 montrait
      encore 887 Mo de régions alors que le run #578 venait de les réécrire. */
   try { for (const x of searchArr) { const cc = String(x.c || '').toUpperCase(); if (binSizes[cc]) x.bin = binSizes[cc]; if (regsByCc[cc]) x.regs = regsByCc[cc]; }
-    await putJson(env, 'pub/search.json', JSON.stringify(searchArr)); } catch (e) { incomplete = true; console.warn('publication : tailles search non réécrites : ' + e.message); }
+    await putJsonIfChanged(env, 'pub/search.json', JSON.stringify(searchArr)); /* v447 */ } catch (e) { incomplete = true; console.warn('publication : tailles search non réécrites : ' + e.message); }
   await env.BUCKET.delete('cfg/storage_cache').catch(() => {}); /* v440 */
   lap('fichiers région/pays terminés'); if (binSigsDirty) { sig = sigOf(heads); await env.CFG.put('pub_bin_sigs', JSON.stringify(binSigs)).catch(() => {}); } /* v384 : signature recalculée une fois, après tous les pays */
   if (incomplete || stopsIncomplete || !combineOk) console.warn('publication incomplète : signature non enregistrée, réessai à la prochaine publication');
   else await env.CFG.put('pub_sig', sig);
+  await flushPubHashes(env); /* v447 */
   return true;
 }
 
