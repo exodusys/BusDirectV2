@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00430'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00431'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -3824,7 +3824,7 @@ function drawApproachStops(trip,p,ft,show){
     trip.stops.slice(0,bi).forEach(st=>{
       if(vKm!=null&&st.km!=null&&st.km<vKm-0.02) return;           
       const k=st.name+'@'+st.lon.toFixed(5); keep.add(k);
-      if(apprMks.has(k)){ const el=apprMks.get(k).getElement(), sm=el.querySelector('small'); if(sm) sm.innerHTML=st.cancelled?'<span class="late">Arrêt supprimé</span>':`${st.a?hm(st.a):''} ${delayTag(st.a,st.sa,trip.rt)}`; el.classList.toggle('cancel',!!st.cancelled); return }    
+      if(apprMks.has(k)){ const el=apprMks.get(k).getElement(), sm=el.querySelector('small'), h=st.cancelled?'<span class="late">Arrêt supprimé</span>':`${st.a?hm(st.a):''} ${delayTag(st.a,st.sa,trip.rt)}`; if(sm&&sm._h!==h){ sm.innerHTML=h; sm._h=h } el.classList.toggle('cancel',!!st.cancelled); return } /* v431 : pas de réécriture DOM si inchangé */    
       const el=document.createElement('div'); el.className='appr-stop'; el.style.setProperty('--c',col);
       el._st=st; el._rt=trip.rt; if(st.cancelled) el.classList.add('cancel'); const addT=st.added?' <span class="ontime">remplacement</span>':''; el.innerHTML=`<i></i><span>${esc(st.name)}<small>${st.cancelled?'<span class="late">Arrêt supprimé</span>':`${st.a?hm(st.a):''} ${delayTag(st.a,st.sa,trip.rt)}${addT}`}</small></span>`;
       apprMks.set(k,new maplibregl.Marker({element:el,anchor:'left',offset:[-6,0],subpixelPositioning:true}).setLngLat((()=>{const q=sidePos(trip.coords,st);return q?[q.lon,q.lat]:[st.lon,st.lat]})()).addTo(mlMap));
@@ -3833,30 +3833,49 @@ function drawApproachStops(trip,p,ft,show){
   for(const [k,m] of apprMks) if(!keep.has(k)){ m.remove(); apprMks.delete(k) }
 }
  
-let apprIb=null, apprIbKey='';
-function updateApproachLive(){ /* v422 : avant, setData à chaque image (60/s) = retuilement permanent, cause principale des saccades */
-  const nowMs=Date.now(); if(nowMs-(updateApproachLive._t||0)<250) return; if(vehKm!=null&&updateApproachLive._km!=null&&Math.abs(vehKm-updateApproachLive._km)<0.005&&nowMs-(updateApproachLive._t||0)<2000) return; updateApproachLive._t=nowMs; updateApproachLive._km=vehKm;
-  const src=mlMap?.getSource('approach'); if(!src||!vehState?.trip?.cum||vehKm==null||!mapIt) return;
-  const ft=activeLeg(mapIt), trip=vehState.trip; if(!ft||Date.now()>=+new Date(ft.startTime)+30000){ src.setData({type:'FeatureCollection',features:[]}); return }
-  const ep=ft._lineStart||[ft.from.lon,ft.from.lat], key=ft.tripId+'|'+ft.from.name+'|'+ep[0].toFixed(5)+','+ep[1].toFixed(5); if(key!==apprIbKey){ apprIbKey=key; apprIb=nearestIdx(trip.coords,ep) }
-  const kb=trip.cum[apprIb]; if(vehKm>=kb){ src.setData({type:'FeatureCollection',features:[]}); return }
-  const cum=trip.cum; let lo=0,hi=cum.length-1; while(hi-lo>1){const m=(lo+hi)>>1; if(cum[m]<=vehKm) lo=m; else hi=m}
-  const line=[pointAtKm(trip,vehKm),...trip.coords.slice(lo+1,apprIb+1),ep];
-  src.setData({type:'Feature',properties:{color:lineColor(ft)[0]},geometry:{type:'LineString',coordinates:line}});
-}
-function drawApproach(trip,p,ft){ // trait tillé : du véhicule jusqu'à mon arrêt de montée
-  const src=mlMap.getSource('approach'); let data={type:'FeatureCollection',features:[]};
-  if(trip&&p&&ft&&Date.now()<+new Date(ft.startTime)+30000){
+let apprKey='', apprKb=0, apprTotal=0, apprProg=-1, apprColor='', apprVis=null;
+function apprGradient(color,prog){ /* v431 : géométrie fixe + dégradé de progression, aucun setData pendant l'approche (le retuilement GeoJSON 4x/s faisait saccader/clignoter le trait avant le premier arrêt, vidéo du 24.12) */
+  const p=Math.max(0.001,Math.min(0.999,prog)), m=/^#([0-9a-f]{6})$/i.exec(color||'');
+  const clear=m?`rgba(${parseInt(m[1].slice(0,2),16)},${parseInt(m[1].slice(2,4),16)},${parseInt(m[1].slice(4,6),16)},0)`:'rgba(0,0,0,0)';
+  return ['interpolate',['linear'],['line-progress'],0,clear,Math.max(0,p-0.0006),clear,Math.min(1,p+0.0006),color,1,color]; }
+function apprSetProg(color,prog,force){
+  if(!mlMap?.getLayer('approach')) return;
+  const vis=prog<1?'visible':'none';
+  if(vis!==apprVis){ apprVis=vis; mlMap.setLayoutProperty('approach','visibility',vis) }
+  if(vis==='none'){ apprProg=-1; return }
+  if(!force&&color===apprColor&&Math.abs(prog-apprProg)<0.0004) return; /* ~1 m sur 2,5 km : fluide sans repeindre à chaque image */
+  apprColor=color; apprProg=prog; mlMap.setPaintProperty('approach','line-gradient',apprGradient(color,prog)); }
+function updateApproachLive(){
+  if(!mlMap?.getLayer('approach')||!vehState?.trip?.cum||vehKm==null||!mapIt||!apprKb) return;
+  const ft=activeLeg(mapIt); if(!ft) return;
+  if(Date.now()>=+new Date(ft.startTime)+30000){ apprSetProg(apprColor||'#e30613',1); return }
+  apprSetProg(lineColor(ft)[0],vehKm>=apprKb?1:vehKm/(apprTotal||apprKb)); }
+function drawApproach(trip,p,ft){ // trait d'approche : du véhicule jusqu'à mon arrêt de montée, géométrie posée une fois par course
+  let show=false;
+  if(trip?.coords?.length>1&&p&&ft&&Date.now()<+new Date(ft.startTime)+30000){
     const ep=ft._lineStart||[ft.from.lon,ft.from.lat], iv=nearestIdx(trip.coords,p), ib=nearestIdx(trip.coords,ep);
-    if(iv<ib){const line=[p,...trip.coords.slice(iv+1,ib+1),ep];
-      data={type:'Feature',properties:{color:lineColor(ft)[0]},geometry:{type:'LineString',coordinates:line}}}
+    if(iv<ib){
+      show=true;
+      const color=lineColor(ft)[0], key=(ft.tripId||'')+'|'+ft.from.name+'|'+ep[0].toFixed(5)+','+ep[1].toFixed(5)+'|'+ib+'|'+trip.coords.length;
+      const src=mlMap.getSource('approach');
+      if(key!==apprKey||!src||!mlMap.getLayer('approach')){ /* seul setData : nouvelle course, nouvel arrêt de montée ou style rechargé */
+        apprKey=key; apprProg=-1; apprVis=null;
+        const line=[...trip.coords.slice(0,ib+1),ep];
+        if(trip.cum){ apprKb=trip.cum[ib]; apprTotal=apprKb+kmDist(trip.coords[ib],ep) }
+        else { apprTotal=0; for(let i=1;i<line.length;i++) apprTotal+=kmDist(line[i-1],line[i]); apprKb=apprTotal }
+        const data={type:'Feature',properties:{},geometry:{type:'LineString',coordinates:line}};
+        if(src) src.setData(data);
+        else mlMap.addSource('approach',{type:'geojson',lineMetrics:true,data});
+        if(!mlMap.getLayer('approach')) mlMap.addLayer({id:'approach',type:'line',source:'approach',paint:{'line-color':color,'line-gradient':apprGradient(color,0),'line-width':4,'line-opacity':.9},layout:{'line-cap':'round','line-join':'round'}},mlMap.getLayer('stops-minor')?'stops-minor':undefined);
+      }
+      const prog=apprKb&&vehKm!=null&&vehKmTrip===trip?(vehKm>=apprKb?1:vehKm/(apprTotal||apprKb)):(trip.cum&&apprTotal?trip.cum[iv]/apprTotal:iv/Math.max(1,ib));
+      apprSetProg(color,prog);
+    }
   }
-  drawApproachStops(trip,p,ft,data.type==='Feature');
-  if(src) src.setData(data);
-  else{ mlMap.addSource('approach',{type:'geojson',data});
-    mlMap.addLayer({id:'approach',type:'line',source:'approach',paint:{'line-color':['coalesce',['get','color'],'#e30613'],'line-width':4,'line-opacity':.9},layout:{'line-cap':'round'}},mlMap.getLayer('stops-minor')?'stops-minor':undefined) }
+  if(!show){ apprKb=0; apprTotal=0; if(mlMap.getLayer('approach')) apprSetProg(apprColor||'#e30613',1) }
+  drawApproachStops(trip,p,ft,show);
 }
- 
+
 let vehState=null, vehShown=null, vehRaf=null, lastApproach=0;
 let vehLastT=0, vehKm=null, vehKmTrip=null, liveFix={at:0,until:0};
 
