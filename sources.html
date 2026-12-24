@@ -216,7 +216,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <div class="card" style="display:block">
       <b>Pays à inclure</b>
       <div class="meta">Par défaut : les pays de tes sources GTFS installées. Les gros pays (Allemagne, France, Italie…) prennent chacun 30 à 90 min de préparation et plusieurs centaines de Mo dans R2.</div>
-      <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="sm" id="geoFeeds">Pays de mes sources</button><button class="sm" id="geoNone">Aucun</button><input id="geoQ" placeholder="Filtrer les pays…" style="flex:1;min-width:120px"></div>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="sm" id="geoFeeds">Pays de mes sources</button><button class="sm" id="geoNone">Aucun</button><button id="cleanDesel" style="border-color:#ef4444;color:#ef4444">🧹 Nettoyage complet des désélectionnés (Adresses &amp; lieux)</button><input id="geoQ" placeholder="Filtrer les pays…" style="flex:1;min-width:120px"></div>
       <div id="geoCC"></div>
       <div class="row" style="flex-wrap:wrap"><button class="pri" id="geoRun">💾 Préparer tous les pays cochés</button><button id="geoStop" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter</button></div>
       <div class="meta" id="geoMsg" style="margin-top:6px;white-space:pre-wrap"></div>
@@ -1366,7 +1366,7 @@ function ghRunsHTML(runs){
    si la signature publiée diffère de BD_PUB_VER (à bumper avec publish.js et
    admin.js). Zéro appel inutile : si cet appareil a déjà vu la publication à
    jour pour cette version, aucun contrôle réseau à l'ouverture. */
-const BD_PUB_VER='v437'; /* v438 : aligné sur publish.js/admin.js (oublié en v437 : aucun lancement automatique, 700 Mo de groupés orphelins restés sur R2) */
+const BD_PUB_VER='v439'; /* v439 : aligné publish.js/admin.js, groupés sans duplication */ /* v438 : aligné sur publish.js/admin.js (oublié en v437 : aucun lancement automatique, 700 Mo de groupés orphelins restés sur R2) */
 let pubTimer=null, pubStopping=false;
 /* v426 (Chris) : bouton « Arrêter la publication ». Il n'est actif que si un
    run GitHub ne contient QUE le job publication actif (publication seule, ou
@@ -1414,6 +1414,28 @@ function pubWatch(){ /* suit le run jusqu'à signature à jour, lectures espacé
   };
   pubTimer=setTimeout(tick,10000);
 }
+
+/* v439 (Chris) : nettoyage complet des désélectionnés, confirmation chiffrée
+   (aperçu serveur) avant toute suppression. Cochés/installés gardés. */
+async function cleanDeselected(b){
+  b.disabled=true; const old=b.textContent; b.textContent='Calcul du nettoyage…';
+  try{
+    const r=await fetch(LS('wurl')+'/storage/clean-deselected',{cache:'no-store'}), j=await r.json();
+    if(!r.ok) throw new Error(j.error||r.status);
+    if(!j.deleted){ alert('Rien à nettoyer : aucun fichier désélectionné ou orphelin sur R2.'); return }
+    const lines=Object.entries(j.cats||{}).sort((a,b2)=>b2[1].bytes-a[1].bytes)
+      .map(([c,v])=>'• '+c+' : '+fmtMo(v.bytes)+' ('+v.n+' fichier'+(v.n>1?'s':'')+')').join('\\n');
+    if(!confirm('Nettoyage complet de tout ce qui est désélectionné ?\\n\\n'+lines+'\\n\\nTotal : '+fmtMo(j.bytes)+' ('+j.deleted+' fichiers) supprimés de R2.\\n\\nDomaine Adresses & lieux seulement : aucun fichier GTFS, index horaires ni temps réel touché. Gardés : pays et types cochés ('+(j.kept?.geo||[]).join(', ')+') et leurs groupés nécessaires.\\nLes types décochés à l’intérieur du moteur d’un pays coché partent par « Mettre à jour » du pays.\\nUne publication suivra pour réécrire les groupés sans les sections retirées.')) return;
+    b.textContent='Nettoyage en cours…';
+    const r2=await fetch(LS('wurl')+'/storage/clean-deselected',{method:'POST',headers:auth()}), j2=await r2.json();
+    if(!r2.ok) throw new Error(j2.error||r2.status);
+    log('🧹 Nettoyage complet : '+j2.deleted+' fichier(s), '+fmtMo(j2.bytes)+' libérés. Publication : '+j2.publication+'.');
+    alert('Nettoyage terminé : '+fmtMo(j2.bytes)+' libérés ('+j2.deleted+' fichiers). Publication '+j2.publication+' : relis le stockage après sa fin.');
+    loadStorage(true); setTimeout(loadGithub,3000);
+  }catch(e){ alert('Nettoyage impossible : '+e.message) }
+  finally{ b.disabled=false; b.textContent=old }
+}
+$('cleanDesel').onclick=e=>cleanDeselected(e.currentTarget);
 { const b=$('pubRun'); if(b)b.onclick=async()=>{
   if(!confirm('Lancer la publication maintenant ?\n\nElle réécrit les fichiers groupés lus par les téléphones et supprime de R2 les groupés des pays/régions décochés dans Adresses & lieux, sans réindexer les horaires ni les adresses.\n\nLa suppression des anciens groupés se fait à la fin du run : attends sa fin avant de relire le stockage.'))return;
   pubPaint('🚀 Lancement de la publication…',true);

@@ -116,7 +116,7 @@ export async function publishPub(env) {
     } while (cursor);
   } catch (e) { console.warn('publication : liste des régions impossible : ' + e.message); }
   try { let cursor; do { const l = await env.BUCKET.list({ prefix: 'pub/country/', cursor, limit: 1000 });
-    for (const o of l.objects || []) { pubKeys.push(o.key); const m = /^pub\/country\/([A-Z]{2})\.bin$/.exec(o.key);
+    for (const o of l.objects || []) { pubKeys.push(o.key); const m = /^pub\/country\/([A-Z]{2})-common\.bin$/.exec(o.key); /* v439 */
       if (m) (binSizes[m[1]] = binSizes[m[1]] || { r: {} }).c = o.size || 0; }
     cursor = l.truncated ? l.cursor : null; } while (cursor); } catch {}
   const feeds = JSON.stringify(feedsArr);
@@ -129,7 +129,7 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sigOf = (heads) => 'v437|' /* v437 : groupés des pays/régions retirés supprimés, couleurs Europe seulement si cochées */ + '|' + 'v425|' /* v425 : accélération OSM (filtre unique, OSRM parallèle) */ /* v420 : régions gardées (Chris), tailles groupés publiées dans pub/search.json pour choix pays/régions sans appel */ /* v417 : bouton publication manuelle Sources + lancement automatique si signature publiée différente (Chris, remplace la suppression v380) ; v415 : JSON publiés en Brotli 11 (recherche arrêts, start, pays, listes) ; v414 : tout Adresses & lieux, tout Europe, horaires de la semaine courante ET calendrier dans le groupé ; moteur base/commun séparé en Range, aucune duplication du moteur dans les régions */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
+  const sigOf = (heads) => 'v439|' /* v439 : commun pays une fois, régions geo seules, anciens groupés pays supprimés (948 Mo pub/ mesurés le 24.12 : CH régions 549 Mo + CZ 340 Mo + pays 55 Mo) */ + '|' + 'v437|' /* v437 : groupés des pays/régions retirés supprimés, couleurs Europe seulement si cochées */ + '|' + 'v425|' /* v425 : accélération OSM (filtre unique, OSRM parallèle) */ /* v420 : régions gardées (Chris), tailles groupés publiées dans pub/search.json pour choix pays/régions sans appel */ /* v417 : bouton publication manuelle Sources + lancement automatique si signature publiée différente (Chris, remplace la suppression v380) ; v415 : JSON publiés en Brotli 11 (recherche arrêts, start, pays, listes) ; v414 : tout Adresses & lieux, tout Europe, horaires de la semaine courante ET calendrier dans le groupé ; moteur base/commun séparé en Range, aucune duplication du moteur dans les régions */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
   let heads = await poolP(headKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 : pool empreintes 16 */
   let sig = sigOf(heads);
   if ((await env.CFG.get('pub_sig')) === sig) {
@@ -144,7 +144,7 @@ export async function publishPub(env) {
     await poolP(ccsCheck, 8, async (cc) => {
       const entry = binSigs0[cc], expected = entry && typeof entry === 'object' ? entry.regs || [] : null;
       if (expected) { const have = new Set(regsByCc[cc] || []); for (const rk of expected) if (!have.has(rk)) missing++; }
-      if ((expected?.length || (regsByCc[cc] || []).length) && !(await env.BUCKET.head(`pub/country/${cc}.bin`).catch(() => null))) missing++;
+      if (!(await env.BUCKET.head(`pub/country/${cc}-common.bin`).catch(() => null))) missing++; /* v439 : commun pays toujours attendu */
     });
     if (!(await env.BUCKET.head('pub/stops.json').catch(() => null))) missing++;
     if (!missing) { await pp(100, 'Publication : rien de modifié'); console.log('publication : rien de modifié, aucun meta ni manifeste relu, aucun fichier réécrit'); return false; }
@@ -371,20 +371,20 @@ export async function publishPub(env) {
         catch (e) { ok = false; console.warn(`publication : section horaires ${id} ${name} illisible : ${e.message}`); } } }
     return { sections: out, bytes, ok }; };
   for (const cc of ccs) {
-    const man = files[`geo/${cc}/manifest.json`]; const regs = man?.engine?.reg || {};
-    if (!Object.keys(regs).length) continue;
+    const man = files[`geo/${cc}/manifest.json`]; const regs = man?.engine?.reg || {}; /* v439 : commun écrit même sans régions geo (pays GTFS, Adresses décochées) */
     const idsCc = cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id);
     const mapOnCc = files['pub/settings.json']?.showMapBtn !== false;
-    const packKeys = mapOnCc ? Object.keys(regs).flatMap((rk) => idsCc.map((id) => `geo/${cc}/pfaedle/${id}/reg/${rk}.br`)) : [];
+    const pfOnCc = mapOnCc && (geoIndex?.countries?.[cc]?.types || []).includes('pfaedle'); /* v439 : pfaedle décoché = ni index ni packs embarqués */
+    const packKeys = pfOnCc ? Object.keys(regs).flatMap((rk) => idsCc.map((id) => `geo/${cc}/pfaedle/${id}/reg/${rk}.br`)) : [];
     const packHeads = await poolP(packKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 */
-    const binSig = ['v437' /* v437 : réécriture des groupés sans sections retirées (couleurs Europe, types décochés) */ , 'v416' /* v416 : force réécriture des groupés région/pays — ceux en ligne dataient d'avant v409 (2 sections, sans horaires/calendrier/couleurs Europe), d'où moteur en 2 Range et régions en double sur la capture du 23.12 20 h 28 */, cc, cfg.filter((f) => String(f.country || '').toUpperCase() === cc && f.kind === 'static').map((f) => { const ew = engWeekOf(f.id); return ew ? ew.HF + '@' + ew.k : '-'; }).join(','), headOf.get('geo/EU/colors.json') || '-', 'map:' + mapOnCc, headOf.get(`geo/${cc}/manifest.json`) || '-',
+    const binSig = ['v439' /* v439 : réécriture sans duplication */ , 'v437' /* v437 : réécriture des groupés sans sections retirées (couleurs Europe, types décochés) */ , 'v416' /* v416 : force réécriture des groupés région/pays — ceux en ligne dataient d'avant v409 (2 sections, sans horaires/calendrier/couleurs Europe), d'où moteur en 2 Range et régions en double sur la capture du 23.12 20 h 28 */, cc, cfg.filter((f) => String(f.country || '').toUpperCase() === cc && f.kind === 'static').map((f) => { const ew = engWeekOf(f.id); return ew ? ew.HF + '@' + ew.k : '-'; }).join(','), headOf.get('geo/EU/colors.json') || '-', 'map:' + mapOnCc, headOf.get(`geo/${cc}/manifest.json`) || '-',
       ...idsCc.map((id) => headOf.get(`idx/${id}/meta.json`) || '-'),
       ...idsCc.map((id) => headOf.get(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`) || '-'),
       JSON.stringify(Object.entries(regs).map(([rk, r]) => [rk, r.h || ''])), ...packHeads]
       .join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + '';
     const binEntry = binSigs[cc], binEntrySig = typeof binEntry === 'string' ? binEntry : binEntry?.s;
     if (binEntrySig === binSig && (regsByCc[cc] || []).length >= Object.keys(regs).length
-        && await env.BUCKET.head(`pub/country/${cc}.bin`).catch(() => null)) {
+        && await env.BUCKET.head(`pub/country/${cc}-common.bin`).catch(() => null)) {
       if (typeof binEntry === 'string') { binSigs[cc] = { s: binSig, regs: Object.keys(regs) }; binSigsDirty = true; } /* v384 : migration format, régions connues pour le contrôle sans manifeste */
       console.log(`publication : ${cc} inchangé, fichiers région/pays non réécrits`);
       continue;
@@ -396,11 +396,11 @@ export async function publishPub(env) {
     const engFull = await engSections(cc);
     const engRegional = engFull;
     if (!engFull.ok) incomplete = true;
-    console.log(`publication : ${cc} horaires semaine + calendrier ${engFull.bytes} octets, duplication régionale estimée ${engFull.bytes * Object.keys(regs).length} octets, moteur base/commun séparé Range`);
+    console.log(`publication : ${cc} horaires semaine + calendrier ${engFull.bytes} octets dans le commun pays seul (v439, aucune duplication régionale), moteur base/commun séparé Range`);
     if (countryBytes) common[`pub/country/${cc}.json`] = countryBytes;
     { const es = await euColorsSection(cc); if (es) common[es[0]] = es[1]; } /* v411 : couleurs Europe du pays dans le même appel groupé */
     const mapOn = files['pub/settings.json']?.showMapBtn !== false; /* v347 : carte désactivée = ni chemins à pied ni tracés dans le fichier téléchargé */
-    if (mapOn)     for (const id of ids) { const b = await readSection(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`); if (b) common[`geo/${cc}/pfaedle/${id}/shapes-index.json.br`] = b; }
+    if (pfOnCc) for (const id of ids) { const b = await readSection(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`); if (b) common[`geo/${cc}/pfaedle/${id}/shapes-index.json.br`] = b; }
     /* v409 : moteur de base du pays dans le groupé (avant : relu séparément à chaque
        ouverture de carte/recherche, un des 22 appels adresses de la capture du 23.12) */
     /* v410 : base du pays toujours dans le groupé (lieux, adresses, POI, couleurs
@@ -409,43 +409,34 @@ export async function publishPub(env) {
     if (man?.engine?.h) { const b = await readSection(`geo/${cc}/o/${man.engine.h}.bin`), mo = man.engine.off?.main;
       if (b && mapOn) common[`geo/${cc}/o/${man.engine.h}.bin`] = b;
       else if (b && mo) common[`geo/${cc}/o/${man.engine.h}.bin#${mo[0]}-${mo[1]}`] = b.subarray(mo[0], mo[0] + mo[1]); }
-    const countrySections = { ...common, ...engFull.sections }; /* v414 : fichier pays = horaires semaine + calendrier, moteur séparé */
-    Object.assign(common, engRegional.sections); /* v414 : fichiers régionaux = horaires semaine + calendrier */
+    Object.assign(common, engFull.sections); /* v439 : semaine + calendrier dans le commun pays, une seule fois */
     let ccIncomplete = false;
-    /* v381 : régions écrites en parallèle (4), sections lues une seule fois (secCache) */
-    await poolP(Object.entries(regs), 8, async ([rk, r]) => { /* v414 : horaires+calendrier ~2,1 Mo, écriture 8 à la fois */
-      const sections = { ...common };
+    /* v439 (Chris 24.12 13 h 14 : « Nettoie Groupés région/pays (pub/) 948 Mo ») :
+       mesuré sur R2, les groupés attendus CH/CZ faisaient 549 + 340 Mo de régions
+       + 55 Mo de pays, parce que chaque région dupliquait le commun (semaine,
+       calendrier, listes) et ses 8 voisines geo. Nouveau format : commun pays
+       une fois (pub/country/<cc>-common.bin), chaque région ne contient que son
+       moteur geo et son pack pfaedle. Le téléphone lit commun + régions des
+       parcours sauvegardés, puis une région geo seule par région traversée hors
+       parcours. Stockage pub/ attendu : commun CH/CZ + geo CH ~17 Mo + CZ ~35 Mo
+       + listes/recherche, soit de l'ordre de 65 Mo au lieu de 948. */
+    await poolP(Object.entries(regs), 8, async ([rk, r]) => {
+      const sections = {};
       const add = async (key, into) => { const b = await readSection(key); if (b) into[key] = b; };
       const addEng = async (ent, into) => { if (!ent?.h) return; const b = await readSection(`geo/${cc}/o/${ent.h}.bin`); if (!b) return;
         if (mapOn) into[`geo/${cc}/o/${ent.h}.bin`] = b;
         else if (ent.off?.main) into[`geo/${cc}/o/${ent.h}.bin#${ent.off.main[0]}-${ent.off.main[1]}`] = b.subarray(ent.off.main[0], ent.off.main[0] + ent.off.main[1]); };
-      await addEng(r, sections); await addEng(r, countrySections); /* v410 : moteur régional toujours groupé */
-      if (mapOn) for (const id of ids) { await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, sections); await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, countrySections); }
-      /* v409 (Chris : « réunis tous les appels à des tracés OSM, pfaedle et marche à
-         pied en un seul appel sur R2 », capture 28 appels dont 22 adresses) : le fichier
-         régional embarque aussi les 8 régions voisines (moteur geo = tracés OSM +
-         marche, packs pfaedle). Un parcours local traverse ces régions : avant, chaque
-         région traversée = un appel Range/pack séparé. Maintenant : 1 seul appel, le
-         fichier régional, gardé selon la durée Sources. Genève 92_12 mesurée le
-         2026-12-23 : région seule 489 293 octets, avec voisines ~1,75 Mo de moteurs
-         geo, contre 13 323 923 octets pour le fichier pays entier. */
-      { const [la, lo] = rk.split('_').map(Number); /* v410 : voisines toujours (recherche/position), pfaedle seulement si carte */
-        for (let dla = -1; dla <= 1; dla++) for (let dlo = -1; dlo <= 1; dlo++) {
-          if (!dla && !dlo) continue; const nk = (la + dla) + '_' + (lo + dlo), nr = regs[nk]; if (!nr) continue;
-          await addEng(nr, sections);
-          if (mapOn) for (const id of ids) await add(`geo/${cc}/pfaedle/${id}/reg/${nk}.br`, sections);
-        } }
-      for (const cc2 of euNeighborCcs(rk)) { if (cc2 === cc) continue; const es = await euColorsSection(cc2); if (es) sections[es[0]] = es[1]; } /* v411 : couleurs des pays voisins de la région, même appel */
-      if (Object.keys(sections).length < (mapOn ? 2 : 1)) { ccIncomplete = true; console.warn(`publication : région ${cc}_${rk} non écrite (sections insuffisantes)`); return; }
+      await addEng(r, sections);
+      if (pfOnCc) for (const id of ids) await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, sections);
+      for (const cc2 of euNeighborCcs(rk)) { if (cc2 === cc) continue; const es = await euColorsSection(cc2); if (es) sections[es[0]] = es[1]; } /* couleurs voisines, quelques Ko */
+      if (!Object.keys(sections).length) { ccIncomplete = true; console.warn(`publication : région ${cc}_${rk} non écrite (aucune section geo)`); return; }
       await writeBin(`pub/region/${cc}_${rk}.bin`, cc, rk, sections);
     });
     if (ccIncomplete) incomplete = true;
-    if (Object.keys(countrySections).length < (mapOn ? 2 : 1)) { incomplete = true; console.warn(`publication : fichier pays ${cc} non écrit (sections insuffisantes)`); continue; }
-    const n = await writeBin(`pub/country/${cc}.bin`, cc, null, countrySections);
-    console.log(`publication : pub/country/${cc}.bin ${n} octets, ${Object.keys(regs).length} régions`);
-    if (!ccIncomplete) { binSigs[cc] = { s: binSig, regs: Object.keys(regs) }; binSigsDirty = true; /* v384 : régions attendues gardées */
-      /* v381 : les régions viennent d'être écrites, la signature enregistrée doit
-         déjà les compter, sinon la publication suivante republie pour rien. */
+    if (!Object.keys(common).length) { incomplete = true; console.warn(`publication : commun pays ${cc} non écrit (aucune section)`); continue; }
+    const n = await writeBin(`pub/country/${cc}-common.bin`, cc, null, common);
+    console.log(`publication : pub/country/${cc}-common.bin ${n} octets, ${Object.keys(regs).length} régions geo seules`);
+    if (!ccIncomplete) { binSigs[cc] = { s: binSig, regs: Object.keys(regs) }; binSigsDirty = true;
       regsByCc[cc] = [...new Set([...(regsByCc[cc] || []), ...Object.keys(regs)])].sort();
     }
   }
@@ -457,11 +448,11 @@ export async function publishPub(env) {
      Index geo illisible = aucune suppression (protection). */
   if (geoIndex?.countries) {
     const expected = new Set();
-    for (const cc of ccs) { expected.add(`pub/country/${cc}.json`);
+    for (const cc of ccs) { expected.add(`pub/country/${cc}.json`); expected.add(`pub/country/${cc}-common.bin`); /* v439 : ancien pub/country/<cc>.bin jamais attendu, supprimé */
       const regs = files[`geo/${cc}/manifest.json`]?.engine?.reg || {};
       const manKnown = !!files[`geo/${cc}/manifest.json`] || !geoIndex.countries[cc];
-      if (manKnown && Object.keys(regs).length) { expected.add(`pub/country/${cc}.bin`); for (const rk of Object.keys(regs)) expected.add(`pub/region/${cc}_${rk}.bin`); }
-      else if (!manKnown) { for (const k of pubKeys) if (k.startsWith(`pub/region/${cc}_`) || k === `pub/country/${cc}.bin`) expected.add(k); } /* manifeste illisible : on garde, publication incomplète déjà signalée */ }
+      if (manKnown) { for (const rk of Object.keys(regs)) expected.add(`pub/region/${cc}_${rk}.bin`); }
+      else { for (const k of pubKeys) if (k.startsWith(`pub/region/${cc}_`)) expected.add(k); } /* manifeste illisible : on garde les régions, publication incomplète déjà signalée */ }
     const stale = pubKeys.filter((k) => !expected.has(k));
     if (stale.length) { for (let i = 0; i < stale.length; i += 1000) await env.BUCKET.delete(stale.slice(i, i + 1000)).catch((e) => { incomplete = true; console.warn('publication : suppression groupés retirés : ' + e.message); });
       console.log(`publication : ${stale.length} groupé(s) de pays/régions retirés supprimés de R2`);

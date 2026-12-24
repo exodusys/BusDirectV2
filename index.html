@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00438'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00439'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -337,7 +337,7 @@ async function bdRegionLoad(){
     if(!pts.length) return null;
     const sig=pts.map(p=>p.lat.toFixed(3)+','+p.lon.toFixed(3)).sort().join(';');
     let byCc=null, searchList=null, binSizes={}; /* v420 : tailles groupés publiées, choix pays/régions sans appel */
-    try{ const m=JSON.parse(localStorage.getItem('bd_country_targets')||'null'); if(m&&m.sig===sig&&m.v===420){ byCc=m.byCc; binSizes=m.binSizes||{} } }catch{} /* v351 : ancienne correspondance par bbox fausse, jetée */
+    try{ const m=JSON.parse(localStorage.getItem('bd_country_targets')||'null'); if(m&&m.sig===sig&&m.v===439){ byCc=m.byCc; binSizes=m.binSizes||{} } }catch{} /* v351 : ancienne correspondance par bbox fausse, jetée */
     if(!byCc){
       const list=await bdFullList('pub/search.json'); if(!list) return null; /* v435 : idem */
       searchList=list; byCc={}; for(const x of list||[]) if(x.c&&x.bin) binSizes[String(x.c).toUpperCase()]=x.bin;
@@ -348,7 +348,7 @@ async function bdRegionLoad(){
           if(ok){ const cc=String(x.c).toUpperCase();
             (byCc[cc]=byCc[cc]||[]); if(!byCc[cc].includes(rk)) byCc[cc].push(rk); } } }
       if(!Object.keys(byCc).length) return null;
-      try{ localStorage.setItem('bd_country_targets',JSON.stringify({sig,byCc,binSizes,v:420})) }catch{}
+      try{ localStorage.setItem('bd_country_targets',JSON.stringify({sig,byCc,binSizes,v:439})) }catch{}
     }
     const sections=new Map(), files={}; let absorbAt=0;
     const absorb=async buf=>{
@@ -388,49 +388,27 @@ async function bdRegionLoad(){
       clearAbsentFromSearch(await bdFullList('pub/search.json').catch(()=>null)); } /* v435 : idem */
     const markAbsent=k=>{ absent[k]=Date.now(); try{ localStorage.setItem('bd_region_absent',JSON.stringify(absent)) }catch{} };
     for(const [cc,rks] of Object.entries(byCc)){
-      /* v420 (Chris : « garde les régions », gros pays) : un fichier par région des
-         parcours seulement, voisines embarquées. Fichier pays entier seulement s'il
-         est plus léger que la somme des fichiers régionaux concernés (tailles
-         publiées dans pub/search.json, aucun appel pour décider). Sans tailles
-         connues : régions. Genève seule : 1 région + 1 Range moteur = 2 appels froid.
-         Plusieurs régions : appels = régions concernées + moteur. */
-      const bs=binSizes[cc]||{}; const sumRegs=rks.reduce((a,rk)=>a+(+(bs.r||{})[rk]||0),0);
-      const useCountry=rks.length>1&&bs.c>0&&sumRegs>0&&bs.c<sumRegs;
-      const keys=useCountry?['pub/country/'+cc+'.bin']:rks.map(rk=>'pub/region/'+cc+'_'+rk+'.bin');
-      let doneRegions=0;
-      for(const k of keys){
-        let done=false;
-        for(let essai=0;essai<2;essai++){ const r=await r2fetchDirect(k).catch(()=>null);
+      /* v439 (Chris : « Nettoie Groupés région/pays (pub/) 948 Mo ») : commun pays
+         une fois (listes, semaine, calendrier, couleurs, base geo) + régions geo
+         seules des parcours sauvegardés. Avant, chaque région dupliquait le commun
+         et ses voisines : 948 Mo sur R2 pour CH/CZ. Genève froid : commun + région
+         + Range moteur = 3 appels (2 avant), téléchargement comparable, stockage
+         R2 divisé par plus de dix. Région traversée hors parcours : son fichier
+         geo seul, un appel, comme avant. Repli ancien format si le commun est
+         absent (publication pas encore faite) : région complète ou pays entier. */
+      const fetchBin=async k=>{ const r=await r2fetchDirect(k).catch(()=>null);
         if(r&&r.status===404) markAbsent(k);
-        if(r&&r.ok){ const avant=new Set(sections.keys()); if(await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false)){
-          const neuf=[...sections.keys()].filter(x=>!avant.has(x));
-          const complet=neuf.some(x=>/^geo\/EU\/colors-[A-Z]{2}\.json\.(br|gz)$/.test(x))||neuf.some(x=>/^idx\/[^/]+\/o\/[0-9a-f]+\.json#\d+-\d+$/.test(x));
-          /* v427 : groupé en cache d'avant l'indexation pfaedle (ligne 8 droite le 24.12 à 03 h 11,
-             groupé republié à 02 h 57 avec les sections, ancien gardé selon la durée Sources) :
-             si l'index geo embarqué annonce pfaedle pour ce pays mais qu'aucune section pfaedle
-             n'est dans le fichier, ou si le fichier est plus vieux que l'indexation geo, il est
-             périmé : oublié et relu une fois, sans attendre l'expiration du cache. */
-          const geoCc=files['geo/index.json']?.countries?.[cc], pfAttendu=Array.isArray(geoCc?.types)&&geoCc.types.includes('pfaedle')&&bdMapOn();
-          /* l'ancien groupé embarque aussi l'ancien index geo (types sans pfaedle) : l'absence de
-             section pfaedle carte activée suffit à soupçonner un cache d'avant indexation, relecture
-             au plus une fois par heure si le pays n'a vraiment pas pfaedle coché */
-          const pfAbsent=bdMapOn()&&![...sections.keys()].some(x=>x.startsWith('geo/'+cc+'/pfaedle/')&&x.endsWith('shapes-index.json.br'));
-          const geoAt=geoCc?.at?Date.parse(geoCc.at):0, perime=(pfAbsent&&pfAttendu)||(geoAt&&absorbAt&&absorbAt<geoAt-60e3);
-          const marque='bd_grouped_old_'+k;
-          if((!complet||pfAbsent||perime)&&essai===0&&(perime||Date.now()-(+localStorage.getItem(marque)||0)>3600e3)){ try{ localStorage.setItem(marque,String(Date.now())) }catch{}
-            for(const x of neuf) sections.delete(x); bdPubMemo.delete(k);
-            await window.bdForgetR2(R2_PUBLIC+'/'+k).catch(()=>{}); continue }
-          done=true; break } } }
-        if(done) doneRegions++; }
-      if(!useCountry&&doneRegions<rks.length){ /* région absente/illisible : repli fichier pays, 1 appel, seulement dans ce cas */
-        const k='pub/country/'+cc+'.bin'; const r=await r2fetchDirect(k).catch(()=>null);
-        if(r&&r.status===404) markAbsent(k);
-        if(r&&r.ok) await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false); }
+        if(r&&r.ok&&await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false)) return true;
+        return false };
+      let done=await fetchBin('pub/country/'+cc+'-common.bin');
+      if(done){ for(const rk of rks) await fetchBin('pub/region/'+cc+'_'+rk+'.bin'); }
+      else { let doneRegions=0;
+        for(const rk of rks) if(await fetchBin('pub/region/'+cc+'_'+rk+'.bin')) doneRegions++;
+        if(doneRegions<rks.length) await fetchBin('pub/country/'+cc+'.bin'); }
     }
     if(!sections.size) return null;
     window.bdGroupedCover=window.bdGroupedCover||new Set();
-    for(const [cc,rks] of Object.entries(byCc)) for(const rk of rks){ const [a,b2]=rk.split('_').map(Number);
-      for(let da=-1;da<=1;da++) for(let db=-1;db<=1;db++) window.bdGroupedCover.add(cc+'_'+(a+da)+'_'+(b2+db)); } /* v416 : voisines embarquées depuis v409 */
+    for(const [cc,rks] of Object.entries(byCc)) for(const rk of rks) window.bdGroupedCover.add(cc+'_'+rk); /* v439 : voisines non embarquées, région traversée lue geo seule à la demande */
     bdRegion={sections}; window.bdRegionSections=sections;
     if(Object.keys(files).length){ bdStart={v:1,at:files.__at||0,files}; bdMapApply(files,bdStart.at) } /* v388 : réglage Carte connu avant le premier calcul, sinon tracés téléchargés malgré carte désactivée */
     return bdStart;

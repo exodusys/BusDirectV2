@@ -197,7 +197,7 @@
      Garde anti-boucle : cfg/pub_launch garde la version déjà lancée en
      automatique ; tant que la signature n'a pas rattrapé, on ne relance pas.
      Le bouton manuel, lui, peut toujours relancer. */
-  const PUB_VER = 'v437'; /* v438 : aligné sur la signature publish.js v437 (oublié en v437, resté v425 : le lancement automatique ne partait jamais, les groupés orphelins n'étaient pas supprimés) */
+  const PUB_VER = 'v439'; /* v439 : groupés sans duplication (commun pays séparé, régions geo seules) + nettoyage complet des désélectionnés */ /* v438 : aligné sur la signature publish.js v437 (oublié en v437, resté v425 : le lancement automatique ne partait jamais, les groupés orphelins n'étaient pas supprimés) */
   async function publicationState() {
     const sig = (await CFG.get('pub_sig').catch(() => null)) || '';
     const published = (sig.match(/^v\d+/) || [null])[0];
@@ -454,6 +454,62 @@
       const out = { total, count, by, detail, per, perN, split, partial: false, free: 10e9, available: Math.max(0, 10e9 - total), at: Date.now() };
       await B.put('cfg/storage_cache', JSON.stringify(out)).catch(() => {});
       return json(out);
+    }
+
+  /* v439 (Chris : « Nettoyage complet de tout ce qui est désélectionné ») :
+     aperçu chiffré puis suppression, seulement sur son action confirmée.
+     Désélectionné = pays Adresses & lieux décoché, type pfaedle/couleurs Europe
+     décoché, groupés orphelins et ancien groupé pays
+     entier. Domaine Adresses & lieux seulement : aucun GTFS/index/temps réel touché. Pays/types cochés gardés.
+     Les types à l'intérieur du moteur geo d'un pays coché (lieux, adresses,
+     POI, tracés, marche) n'ont pas de fichier propre : ils partent par
+     « Mettre à jour » du pays, pas par ce bouton. */
+  async function cleanDeselected(dry) {
+    const cfg = await getConfig(), geoCfg = JSON.parse((await CFG.get('geo')) || '{}');
+    const sel = new Set((geoCfg.countries || []).map((c) => String(c).toUpperCase()));
+    const types = geoCfg.types || {};
+    const feedCcs = new Set(cfg.map((f) => String(f.country || '').toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)));
+    const installed = new Set(cfg.map((f) => f.id));
+    let geoIndex = null;
+    try { const o = await B.get('geo/index.json'); if (o) { const m = await import('./publish.js'); geoIndex = await m.gunzipJson(o).catch(() => null); } } catch {}
+    if (!geoIndex?.countries) throw new Error('index Adresses & lieux illisible : rien supprimé');
+    const regsOf = (cc) => new Set(geoIndex.countries[cc]?.regs || []);
+    const cats = {}, doomed = [];
+    const add = (cat, o) => { doomed.push(o.key); const c = cats[cat] ||= { n: 0, bytes: 0 }; c.n++; c.bytes += o.size || 0; };
+    let cursor;
+    do { const l = await B.list({ limit: 1000, cursor }); cursor = l.truncated ? l.cursor : null;
+      for (const o of l.objects) { const k = o.key; let m;
+        if ((m = /^geo\/([A-Z]{2})\//.exec(k))) { const cc = m[1];
+          if (cc === 'EU') { if (!sel.has('EU') || !(types.EU || []).includes('colors')) { if (k === 'geo/EU/colors.json' || !sel.has('EU')) add('Couleurs / données Europe désélectionnées', o); } }
+          else if (!sel.has(cc)) add('Adresses & lieux des pays décochés', o);
+          else if (k.startsWith(`geo/${cc}/pfaedle/`) && !(types[cc] || []).includes('pfaedle')) add('Tracés pfaedle décochés', o);
+        } else if ((m = /^pub\/region\/([A-Z]{2})_(-?\d+_-?\d+)\.bin$/.exec(k))) {
+          if (!sel.has(m[1]) || !regsOf(m[1]).has(m[2])) add('Groupés régions désélectionnés / orphelins', o);
+        } else if ((m = /^pub\/country\/([A-Z]{2})(-common)?\.(bin|json)$/.exec(k))) {
+          if (m[3] === 'bin' && !m[2]) add('Anciens groupés pays entiers (format v439)', o);
+          else if (!feedCcs.has(m[1]) && !sel.has(m[1])) add('Groupés pays désélectionnés', o);
+        } } } while (cursor);
+    const bytes = doomed.length ? Object.values(cats).reduce((a, c) => a + c.bytes, 0) : 0;
+    if (dry) return { dry: true, deleted: doomed.length, bytes, cats,
+      kept: { geo: [...sel], feeds: [...feedCcs] } };
+    if (doomed.length) await B.delete(doomed);
+    /* index geo aligné sur la sélection, sinon la publication recréerait les groupés retirés */
+    let idxChanged = false;
+    for (const cc of Object.keys(geoIndex.countries)) {
+      if (cc === 'EU') { if (!sel.has('EU')) { delete geoIndex.countries.EU; idxChanged = true; }
+        else if (!(types.EU || []).includes('colors') && (geoIndex.countries.EU.types || []).includes('colors')) {
+          geoIndex.countries.EU.types = geoIndex.countries.EU.types.filter((t) => t !== 'colors'); geoIndex.countries.EU.colors = 0; idxChanged = true; } }
+      else if (!sel.has(cc)) { delete geoIndex.countries[cc]; idxChanged = true; }
+      else if (!(types[cc] || []).includes('pfaedle') && (geoIndex.countries[cc].types || []).includes('pfaedle')) {
+        geoIndex.countries[cc].types = geoIndex.countries[cc].types.filter((t) => t !== 'pfaedle'); idxChanged = true; } }
+    if (idxChanged) await B.put('geo/index.json', JSON.stringify(geoIndex), { httpMetadata: { contentType: 'application/json' } });
+    await B.delete('cfg/storage_cache').catch(() => {});
+    let publication = null;
+    try { await dispatch('busdirect-publication'); publication = 'lancée'; } catch (e) { publication = e.message; }
+    return { deleted: doomed.length, bytes, cats, publication };
+  }
+    if (p === '/storage/clean-deselected') { /* v439 */
+      try { return json(await cleanDeselected(method !== 'POST')); } catch (e) { return err(e.message, 502); }
     }
     if (p === '/storage/clean' && method === 'POST') {
       const H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Object.values(v)), F = (h) => String(h).split('@')[0].replace(/~.*$/, '');
