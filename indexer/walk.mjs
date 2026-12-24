@@ -31,13 +31,13 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
   if (!pbf || !existsSync(pbf)) throw new Error('carte OpenStreetMap absente');
   const f = `/tmp/walk-${cc}.osm.pbf`;
   prog(5, 'chemins à pied : filtrage de la carte');
-  await run('osmium', ['tags-filter', pbf, `w/highway=${HW}`, 'w/railway=platform', 'w/public_transport=platform', 'n/highway=elevator', '-R', '-f', 'pbf,compress=lz4', '-o', f, '--overwrite']); /* v425 : sortie lz4, étiquettes des nœuds référencés retirées */
+  await run('osmium', ['tags-filter', pbf, `w/highway=${HW}`, 'w/railway=platform', 'w/public_transport=platform', 'n/highway=elevator', '-t', '-f', 'pbf,compress=lz4', '-o', f, '--overwrite']); /* v430 : -t retire les étiquettes des nœuds référencés ; v425 avait mis -R (--omit-referenced) qui SUPPRIME ces nœuds : les chemins perdaient leur géométrie, Suisse publiée avec 3 tronçons à pied le 24.12 à 04 h 02 */
   prog(25, 'chemins à pied : lecture');
-  const ways = [], elev = [], use = new Map(), K = (a, b) => (a + 9e6) * 4e7 + (b + 1.8e7); let n = 0;
+  const ways = [], elev = [], use = new Map(), K = (a, b) => (a + 9e6) * 4e7 + (b + 1.8e7); let n = 0, seen = 0; /* v430 : seen = tronçons exportés par osmium, avant tout filtre */
   const ch = spawn('osmium', ['export', f, '-f', 'geojsonseq', '--geometry-types=linestring,point', '-x', 'print_record_separator=false', '-o', '-'], { stdio: ['ignore', 'pipe', 'inherit'] });
   for await (const line of createInterface({ input: ch.stdout })) {
     if (!line) continue; let ft; try { ft = JSON.parse(line); } catch { continue; }
-    const p = ft.properties || {}, g = ft.geometry?.coordinates;
+    const p = ft.properties || {}, g = ft.geometry?.coordinates; if (ft.geometry?.type !== 'Point') seen++; /* v430 */
     if (ft.geometry?.type === 'Point') { if (p.highway === 'elevator' && g) elev.push([Math.round(g[1] * 5e4), Math.round(g[0] * 5e4)]); continue; }
     if (!g || g.length < 2) continue;
     if (/^(no|private)$/.test(p.foot || '') || /^(private|no)$/.test(p.access || '')) continue;
@@ -47,13 +47,19 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
     ways.push([c, pts]);
     if (++n % 200000 === 0) prog(25 + Math.min(30, n / 200000), `chemins à pied : ${n.toLocaleString('fr-CH')} tronçons lus`);
   }
-  await new Promise((r) => ch.on('close', r));
+  const expCode = await new Promise((r) => ch.on('close', r)); /* v430 : échec d'export nommé, plus lu comme un réseau vide */
   rmSync(f, { force: true });
+  if (expCode !== 0) throw new Error(`chemins à pied : osmium export code ${expCode}`);
+  console.log(`${cc} : chemins à pied — ${seen} tronçons exportés, ${ways.length} avec géométrie, ${elev.length} ascenseurs`); /* v430 : preuve dans le journal */
+  if (seen > 100 && ways.length < seen / 2) throw new Error(`chemins à pied : géométrie absente (${ways.length}/${seen} tronçons utilisables), ancien moteur conservé`); /* v430 : garde anti -R et assimilés */
   // zones utiles : seulement les chemins à moins d'environ 500 m d'un arrêt
   { const stops = (await stopsP) || [], near = new Set();
     // cases de 0,0025° (≈ 280 m × 190 m) : arrêt ± 2 cases → chemins à environ 500 m d'un arrêt au plus
     for (const [lo, la] of stops) { const a = Math.floor(la * 400), b = Math.floor(lo * 400); for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) near.add((a + i) * 1000000 + (b + j)); }
-    if (near.size) { let k = 0; for (const w of ways) if (w[1].some(([a, b]) => near.has(Math.floor(a / 125) * 1000000 + Math.floor(b / 125)))) ways[k++] = w; ways.length = k; } }
+    if (near.size) { const beforeNear = ways.length; let k = 0; for (const w of ways) if (w[1].some(([a, b]) => near.has(Math.floor(a / 125) * 1000000 + Math.floor(b / 125)))) ways[k++] = w; ways.length = k;
+      console.log(`${cc} : chemins à pied — ${ways.length}/${beforeNear} tronçons à moins d'environ 500 m d'un arrêt (${stops.length} arrêts)`); /* v430 */
+      if (beforeNear > 10000 && ways.length < beforeNear / 1000) throw new Error(`chemins à pied : presque rien près des arrêts (${ways.length}/${beforeNear}), ancien moteur conservé`);
+      if (stops.length > 1000 && ways.length < 1000) throw new Error(`chemins à pied : ${ways.length} tronçons pour ${stops.length} arrêts, ancien moteur conservé`); } } /* v430 : filtre quasi vide ou export tronqué = échec, pas un succès (petits pays : seuil arrêts) */
   for (const [, pts] of ways) for (const [a, b] of pts) { const k = K(a, b); use.set(k, (use.get(k) || 0) + 1); }
   // tronçons OSM bout à bout (même classe, point commun à 2 tronçons seulement) réunis en un seul : points de jonction et en-têtes en moins
   { const ends = new Map(), dead = new Uint8Array(ways.length), add = (k, i) => (ends.get(k) || ends.set(k, []).get(k)).push(i); let merged = 0;
@@ -86,7 +92,7 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
   const sec = encWalk(ways, elev);
   await removeWalk(B, cc).catch(() => {}); // anciennes zones séparées
   console.log(`${cc} : chemins à pied — ${ways.length} tronçons, ${before} → ${after} points, ${elev.length} ascenseurs, section ${(sec.length / 1e6).toFixed(1)} Mo avant compression`);
-  return { tiles: ways.length, written: 0, bytes: 0, sec, ways, elev };
+  return { tiles: ways.length, read: seen, written: 0, bytes: 0, sec, ways, elev }; /* v430 : read pour la garde par type dans geo.mjs */
 }
 export async function removeWalk(B, cc) {
   const pre = `geo/${cc}/walk/`; const keys = []; let cur;

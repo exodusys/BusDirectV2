@@ -148,7 +148,7 @@ const pbfP = new Map(); /* v424 : un seul téléchargement partagé, lancé tôt
 async function pbf(cc, f) { if (existsSync(f)) return; if (!pbfP.has(cc)) pbfP.set(cc, download(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`, f)); try { await pbfP.get(cc); } finally { pbfP.delete(cc); } }
 /* v424 : empreinte des entrées du pays (extrait Geofabrik, swisstopo, types, format,
    meta GTFS si tracés) — pays inchangé = aucun retraitement (sauf bouton pays explicite) */
-const GEO_FMT = 'v425';
+const GEO_FMT = 'v430'; /* v430 : empreinte bumpée, la collecte corrigée (-t) ne doit pas être sautée comme « inchangée » */
 async function headSig(url) { try { const h = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': 'BusDirect-indexer' }, signal: AbortSignal.timeout(20000), redirect: 'follow' });
   return h.ok ? (h.headers.get('etag') || '') + '|' + (h.headers.get('last-modified') || '') + '|' + (h.headers.get('content-length') || '') : ''; } catch { return ''; } }
 async function countryFp(B, env, cc, types) { const parts = [GEO_FMT, [...types].sort().join(',')];
@@ -161,8 +161,11 @@ async function countryFp(B, env, cc, types) { const parts = [GEO_FMT, [...types]
 const STOP_TAGS = (t) => t.highway === 'bus_stop' || ['platform', 'stop_position', 'station'].includes(t.public_transport) || ['station', 'halt', 'tram_stop'].includes(t.railway) || t.amenity === 'ferry_terminal' || t.aerialway === 'station';
 /* v425 : UN seul filtrage osmium de l'extrait complet pour lieux/POI/adresses/arrêts
    ET couleurs (relations route) — avant, osm() et osmColors() relisaient chacun tout
-   l'extrait du pays en parallèle. -R retire les étiquettes des objets seulement
-   référencés (membres des relations) ; sortie lz4, plus rapide à écrire et relire. */
+   l'extrait du pays en parallèle. -t retire les étiquettes des objets seulement
+   référencés (membres des relations) ; sortie lz4, plus rapide à écrire et relire.
+   v430 : v425 avait mis -R (--omit-referenced) au lieu de -t : les nœuds des
+   chemins et membres des relations étaient supprimés, géométries perdues
+   (marche Suisse 3 tronçons, lieux/POI/adresses en chemins ou relations aussi). */
 const filtP = new Map();
 function osmFilters(withAddr) { const filters = [];
   if (TYPES.has('places')) filters.push('nwr/place=city,town,village,suburb,quarter,neighbourhood,hamlet,locality');
@@ -177,20 +180,20 @@ async function filtered(cc, withAddr) { const g = `/tmp/geo-${cc}-f.osm.pbf`, fi
     PROG.base = 20; PROG.span = 30; await pbf(cc, f);
     PROG(52, 'filtrage OpenStreetMap (une seule passe)');
     const t0 = Date.now();
-    await run('osmium', ['tags-filter', f, ...filters, '-R', '-f', 'pbf,compress=lz4', '-o', g, '--overwrite']);
+    await run('osmium', ['tags-filter', f, ...filters, '-t', '-f', 'pbf,compress=lz4', '-o', g, '--overwrite']); /* v430 : -t, jamais -R (voir ci-dessus) */
     console.log(`${cc} : filtrage OSM unique en ${Math.round((Date.now() - t0) / 1000)} s (${filters.length} filtres, lieux/POI/adresses/couleurs)`); return g; })());
   try { return await filtP.get(cc); } catch (e) { filtP.delete(cc); throw e; } /* v429 : échec non gardé en cache, un nouvel essai reste possible */ }
 async function osm(cc, withAddr) {
   if (!osmFilters(withAddr).some((f) => !f.startsWith('r/route'))) return; /* v425 : couleurs seules = pas d'export lieux/POI */
   const g = await filtered(cc, withAddr); if (!g) return;
   PROG(62, 'lecture des lieux, POI et arrêts');
-  let na = 0, np = 0, nr = 0;
+  let na = 0, np = 0, nr = 0, tagged = 0, noGeom = 0; /* v430 : garde géométrie par collecte */
   for await (let line of lines('osmium', ['export', g, '-f', 'geojsonseq', '-i', 'sparse_file_array,/tmp/geo-nodes', '--overwrite', '-x', 'print_record_separator=false'])) {
     if (line.charCodeAt(0) === 30) line = line.slice(1);
     if (!line) continue;
     let ft; try { ft = JSON.parse(line); } catch { continue; }
     if (++nr % 50000 === 0) PROG(Math.min(84, 62 + Math.log10(nr) * 3), `lecture OpenStreetMap (${nr.toLocaleString('fr-CH')} éléments)`);
-    const t = ft.properties || {}; if (t.type === 'route' || !Object.keys(t).length) continue; /* v425 : relations couleurs et membres référencés, pas des lieux */ const c = centroid(ft.geometry); if (!c) continue;
+    const t = ft.properties || {}; if (t.type === 'route' || !Object.keys(t).length) continue; /* v425 : relations couleurs et membres référencés, pas des lieux */ tagged++; const c = centroid(ft.geometry); if (!c) { noGeom++; continue; } /* v430 */
     const [lo, la] = c;
     if (withAddr && TYPES.has('addr') && t['addr:housenumber'] && (t['addr:street'] || t['addr:place'])) {
       addAddr(cc, t['addr:street'] || t['addr:place'], t['addr:housenumber'], [t['addr:postcode'], t['addr:city'] || t['addr:place'] || ''].filter(Boolean).join(' '), la, lo); na++;
@@ -203,7 +206,8 @@ async function osm(cc, withAddr) {
       addPlace(cc, name, [String(kind).replace(/_/g, ' '), t['addr:city'] || ''].filter(Boolean).join(' · '), la, lo, t.aeroway ? 6 : 2, 'o'); np++;
     }
   }
-  console.log(`${cc} : ${na} adresses et ${np} lieux / POI / arrêts (OpenStreetMap)`);
+  console.log(`${cc} : ${na} adresses et ${np} lieux / POI / arrêts (OpenStreetMap), ${noGeom}/${tagged} éléments sans géométrie`); /* v430 */
+  if (tagged > 1000 && noGeom > tagged / 2) throw new Error(`collecte OSM : géométrie absente pour ${noGeom}/${tagged} éléments, ancien moteur conservé`); /* v430 : un filtrage qui perd les nœuds échoue visiblement, par type coché */
 }
 // Couleurs des lignes : relations OSM type=route (ref, réseau, exploitant, couleur) — lues en OPL, sans géométrie
 async function osmColors(cc) {
@@ -565,6 +569,14 @@ export async function main(B) {
       const drop = [['places', cnt0.p, prev.places], ['addr', streets.size, prev.streets], ['poi', cnt0.o, prev.poi], ['stops', cnt0.s, prev.stops], ['colors', colors, prev.colors], ['shapes', shapes?.segs || 0, prev.shapes], ['walk', walk?.tiles || 0, prev.walk]]
         .filter(([t, n, old]) => TYPES.has(t) && old > 0 && n < old / 2 && !failed.has(t));
       if (drop.length) { drop.forEach(([t]) => failed.add(t)); const m = 'résultat incomplet : ' + drop.map(([t, n, old]) => `${t} ${n} contre ${old} avant`).join(', '); console.error(cc + ' : ' + m); st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + m; }
+      /* v430 : garde par type coché, indépendante du compteur publié (qui peut
+         lui-même être le résultat quasi vide, marche Suisse 3 le 24.12) :
+         tracés OSRM au moins la moitié des tronçons lus, marche au moins
+         1/1000 des tronçons exportés. Zéro et chute > moitié par type
+         ci-dessus couvrent lieux/adresses/POI/arrêts/couleurs. */
+      const ratio = [['shapes', shapes?.segs || 0, shapes?.total || 0, 2], ['walk', walk?.tiles || 0, walk?.read || 0, 1000]]
+        .filter(([t, n, tot, div]) => TYPES.has(t) && tot > 1000 && n < tot / div && !failed.has(t));
+      if (ratio.length) { ratio.forEach(([t]) => failed.add(t)); const m = 'résultat quasi vide : ' + ratio.map(([t, n, tot]) => `${t} ${n}/${tot}`).join(', '); console.error(cc + ' : ' + m); st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + m; }
       if (pfaedle?.fails?.length) { failed.add('pfaedle'); st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + 'pfaedle incomplet : ' + pfaedle.fails.join(' ; '); }
       if (failed.size) { const m = 'ancien moteur conservé, relance « Mettre à jour »'; console.error(`${cc} : échec (${[...failed].join(', ')}), ${m}`);
         st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + m;
