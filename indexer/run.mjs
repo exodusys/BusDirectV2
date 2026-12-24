@@ -10,17 +10,19 @@ async function tracked(raw) {
   const CACHE = 'cfg/storage_cache';
   let dirty = true, closed = false;
   const snapshot = () => {
-    const by = { gtfs: 0, index: 0, geo: 0, rt: 0, config: 0, autre: 0 }, per = {}, perN = {}; let total = 0, count = 0;
+    const by = { gtfs: 0, index: 0, geo: 0, rt: 0, config: 0, pub: 0, autre: 0 }, per = {}, perN = {}, detail = {}; let total = 0, count = 0; /* v437 : pub/ détaillé */
     for (const [k, sz] of sizes) {
       if (k === CACHE) continue;
       total += sz; count++;
       const id = k.startsWith('gtfs/') ? k.slice(5).replace(/\.zip$/, '') : k.startsWith('idx/') ? k.split('/')[1] : null;
-      by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('geo/') ? 'geo' : k.startsWith('rt/') ? 'rt' : k.startsWith('cfg/') ? 'config' : 'autre'] += sz;
+      by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('geo/') ? 'geo' : k.startsWith('rt/') ? 'rt' : k.startsWith('cfg/') ? 'config' : k.startsWith('pub/') ? 'pub' : 'autre'] += sz;
+      const dk = k.startsWith('pub/region/') ? 'pub/region (groupés régions)' : k.startsWith('pub/country/') ? 'pub/country (groupés pays)' : k.startsWith('pub/') ? 'pub/ (listes, recherche arrêts)' : k.split('/')[0] + '/';
+      if (dk.startsWith('pub/') || !['gtfs/','idx/','geo/','rt/','cfg/'].includes(dk)) { const d = detail[dk] ||= { b: 0, n: 0 }; d.b += sz; d.n++; }
       if (id) per[id] = (per[id] || 0) + sz;
       if (k.startsWith('idx/')) perN[id] = (perN[id] || 0) + 1;
     }
     const FREE = 10e9;
-    return { total, count, by, per, perN, free: FREE, available: Math.max(0, FREE - total), at: Date.now(), exact: true, live: !closed };
+    return { total, count, by, detail, per, perN, free: FREE, available: Math.max(0, FREE - total), at: Date.now(), exact: true, live: !closed };
   };
   const flush = async () => { if (!dirty) return; dirty = false; try { await raw.put(CACHE, JSON.stringify(snapshot())); } catch (e) { dirty = true; } };
   const timer = setInterval(flush, 30000); /* v384 : mesure du stockage publiée toutes les 30 s (snapshot O(n) + écriture R2), finale à la fermeture */
