@@ -197,7 +197,7 @@
      Garde anti-boucle : cfg/pub_launch garde la version déjà lancée en
      automatique ; tant que la signature n'a pas rattrapé, on ne relance pas.
      Le bouton manuel, lui, peut toujours relancer. */
-  const PUB_VER = 'v420';
+  const PUB_VER = 'v423';
   async function publicationState() {
     const sig = (await CFG.get('pub_sig').catch(() => null)) || '';
     const published = (sig.match(/^v\d+/) || [null])[0];
@@ -342,7 +342,7 @@
       const cfg = JSON.parse(c || '{}');
       const feedCC = [...new Set((await getConfig()).map((f) => String(f.country || '').toUpperCase()).filter(Boolean))];
       return json({ europeColors: !!cfg.europeColors, auto: cfg.auto ?? 7, countries: cfg.countries || null,
-        types: cfg.types || {}, feedCountries: feedCC, status: JSON.parse(st || 'null'),
+        types: cfg.types || {}, remove: cfg.remove || {}, feedCountries: feedCC, status: JSON.parse(st || 'null'),
         index: ixo ? await gunzipJson(ixo).catch(() => ({ countries: {} })) : { countries: {} } });
     }
     if (p === '/geo' && method === 'PUT') {
@@ -353,8 +353,10 @@
       const countries = [...new Set((b.countries || []).map((c) => String(c).toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))];
       const types = {}; for (const [c, t] of Object.entries(b.types || {})) if (/^[A-Z]{2}$/.test(c))
         types[c] = (t || []).filter((x) => ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'pfaedle', 'walk', 'near'].includes(x));
-      await CFG.put('geo', JSON.stringify({ ...prevCfg, countries, types }));
-      return json({ ok: true, countries, types });
+      const remove = {}; for (const [c, t] of Object.entries(b.remove || prevCfg.remove || {})) if (/^[A-Z]{2}$/.test(c))
+        remove[c] = (t || []).filter((x) => x === 'pfaedle' && !(types[c] || []).includes(x)); /* v423 : suppression pfaedle seulement si décochage explicite */
+      await CFG.put('geo', JSON.stringify({ ...prevCfg, countries, types, remove }));
+      return json({ ok: true, countries, types, remove });
     }
     if (p === '/geo/run' && method === 'POST') {
       const b = await body();

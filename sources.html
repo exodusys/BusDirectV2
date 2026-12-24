@@ -1193,7 +1193,7 @@ $('useSave').onclick=async()=>{ const r=await fetch(LS('wurl')+'/usage/cfg',{met
 // ---------- Onglet « Adresses & lieux » ----------
 const GEO_CC={EU:'Europe',CH:'Suisse',LI:'Liechtenstein',FR:'France',DE:'Allemagne',IT:'Italie',AT:'Autriche',BE:'Belgique',NL:'Pays-Bas',LU:'Luxembourg',ES:'Espagne',PT:'Portugal',GB:'Royaume-Uni',IE:'Irlande',DK:'Danemark',SE:'Suède',NO:'Norvège',FI:'Finlande',PL:'Pologne',CZ:'Tchéquie',SK:'Slovaquie',HU:'Hongrie',SI:'Slovénie',HR:'Croatie',RO:'Roumanie',BG:'Bulgarie',GR:'Grèce',EE:'Estonie',LV:'Lettonie',LT:'Lituanie',RS:'Serbie',BA:'Bosnie-Herzégovine',ME:'Monténégro',MK:'Macédoine du Nord',AL:'Albanie',XK:'Kosovo',UA:'Ukraine',MD:'Moldavie',IS:'Islande',MT:'Malte',CY:'Chypre',AD:'Andorre',MC:'Monaco'};
 const flagOf=cc=>String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65));
-let gTimer=null, geoSel=null, geoData=null, geoTypes={}, geoLaunch=0;
+let gTimer=null, geoSel=null, geoData=null, geoTypes={}, geoRemove={}, geoLaunch=0; /* v423 : décochage explicite pfaedle */
 const geoPct=st=>!st||!st.countries?.length?0:Math.min(100,Math.round((st.done.length+(st.current&&!st.done.includes(st.current)?(st.cpct||0)/100:0))/st.countries.length*100));
 const GEO_T=[['places','🏙️ Lieux'],['addr','🏠 Adresses'],['poi','📍 POI'],['colors','🎨 Couleurs des lignes'],['shapes','🛣️ Tracés des lignes (suivent la route)'],['pfaedle','〰️ Tracés pfaedle (shapes.txt Brotli 11)'],['walk','<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true" style="vertical-align:-3px"><circle cx="13.5" cy="4" r="2"/><path d="M13 7.5c-1.2 0-2 .5-2.6 1.4L8 13l1.7 1 2-3.2.8 3.4L10 21h2.2l2-5 1.6 2.2V21H18v-3.8l-2.3-3.1-.6-2.8 1 1.5 3 1v-2l-2.2-.8-1.6-2.5c-.5-.7-1.3-1-2.3-1z"/></svg> Chemins à pied (trottoirs, passages, gares)'],['near','📍 Adresse de ma position (utilise les Adresses du pays)']], GEO_DEF=['places','addr','poi','colors'];
 const typesOf=c=>(geoTypes[c]||(c==='EU'?['colors']:GEO_DEF)).filter(t=>GEO_T.some(g=>g[0]===t)); /* v397 : Europe = toutes les cases, comme un pays (agrégat des 42 pays, préparé par morceaux reprenables) */
@@ -1221,7 +1221,7 @@ async function loadGeo(){
   fetch(w+'/engines',{cache:'no-store'}).then(r=>r.json()).then(j=>{GENGB={}; for(const e of j.engines||[]) if(e.kind==='geo') GENGB[e.id]=e.b||0; renderGeoCC()}).catch(()=>{});
   try{
     const j=geoData=await (await fetch(w+'/geo',{cache:'no-store'})).json(); setTimeout(geoEUpaint,0);
-    if(!geoSel){ geoSel=new Set(j.countries||j.feedCountries||[]); geoTypes={...(j.types||{})} }
+    if(!geoSel){ geoSel=new Set(j.countries||j.feedCountries||[]); geoTypes={...(j.types||{})}; geoRemove={...(j.remove||{})} }
     const st=j.status, ix=j.index?.countries||{}, run=st&&st.running&&Date.now()-new Date(st.beat||st.startedAt)<20*60e3;
     const on=Object.keys(ix), tot=on.reduce((n,c)=>n+(ix[c].bytes||0),0);
     $('geoState').innerHTML=`<b>État</b>
@@ -1243,7 +1243,7 @@ function renderGeoCC(){
     .sort((a,b)=>(!!ix[b[0]]-!!ix[a[0]])||(geoSel.has(b[0])-geoSel.has(a[0]))||(feed.has(b[0])-feed.has(a[0]))||a[1].localeCompare(b[1],'fr'))
     .map(([c,n])=>{ const x=ix[c], busy=run&&st.current===c, queued=run&&st.countries.includes(c)&&!st.done.includes(c)&&!busy, err=st?.errors?.[c];
       const state=busy?`<span class="st-wait">⏳ ${st.cpct||0} % · ${esc(st.cstep||st.step.replace(c+' : ',''))}</span><div class="pbar"><i style="width:${st.cpct||0}%"></i></div>`:queued?'<span class="st-wait">en attente</span>':err?`<span class="st-err">⚠️ ${esc(err)}</span>`
-        :x?`<span class="st-ok">● en ligne</span> · ${[x.places!=null&&(x.types||GEO_DEF).includes('places')?x.places.toLocaleString('fr-CH')+' lieux':'',x.streets?x.streets.toLocaleString('fr-CH')+' rues':'',x.poi?x.poi.toLocaleString('fr-CH')+' POI':'',x.stops?x.stops.toLocaleString('fr-CH')+' arrêts':'',x.colors?x.colors.toLocaleString('fr-CH')+' couleurs de lignes':'',x.shapes?x.shapes.toLocaleString('fr-CH')+' tronçons tracés':'',x.walk?x.walk.toLocaleString('fr-CH')+' tronçons de chemins à pied':''].filter(Boolean).join(' · ')} · ${fmtDate(x.at)} · ${esc(x.source||'')}${x.types&&typesOf(c).some(t=>!x.types.includes(t))?' · <span class="st-wait">choix modifié : appuie sur Mettre à jour</span>':''}`
+        :x?`<span class="st-ok">● en ligne</span> · ${[x.places!=null&&(x.types||GEO_DEF).includes('places')?x.places.toLocaleString('fr-CH')+' lieux':'',x.streets?x.streets.toLocaleString('fr-CH')+' rues':'',x.poi?x.poi.toLocaleString('fr-CH')+' POI':'',x.stops?x.stops.toLocaleString('fr-CH')+' arrêts':'',x.colors?x.colors.toLocaleString('fr-CH')+' couleurs de lignes':'',x.shapes?x.shapes.toLocaleString('fr-CH')+' tronçons tracés':'',x.walk?x.walk.toLocaleString('fr-CH')+' tronçons de chemins à pied':''].filter(Boolean).join(' · ')} · ${fmtDate(x.at)} · ${esc(x.source||'')}${x.types&&typesOf(c).some(t=>!x.types.includes(t))?' · <span class="st-wait">choix modifié : appuie sur Mettre à jour</span>':''}${feed.has(c)&&!(x.types||[]).includes('pfaedle')&&!(x.types||[]).includes('shapes')?' · <span class="st-err">⚠️ aucun tracé pfaedle/OSM publié : carte en lignes droites, coche Tracés pfaedle puis Mettre à jour</span>':''}`
         :geoSel.has(c)?'<span class="st-wait">pas encore préparé</span>':'non inclus';
       const chip=busy?`<span class="st-wait">⏳ ${st.cpct||0} %</span>`:queued?'<span class="st-wait">en attente</span>':err?'<span class="st-err">⚠️</span>':x?'<span class="st-ok">●</span>':geoSel.has(c)?'<span class="st-wait">○</span>':'', open=geoOpen.has(c);
       return `<div class="geo-row${open?' open':''}"><div class="geo-h"><input type="checkbox" data-cc="${c}" ${geoSel.has(c)?'checked':''}><span class="geo-n" data-open="${c}"><b>${flagOf(c)} ${n}</b>${(()=>{const tot=x&&x.sizes?Object.values(x.sizes).reduce((a,v)=>a+(+v||0),0):0;return tot?' <small class="meta">'+fmtMo2(tot)+'</small>':''})()}${GENGB[c]?' <small class="meta">⚡ '+fmtSize(GENGB[c])+'</small>':''}${feed.has(c)?' <small class="meta">GTFS</small>':''}<span class="geo-chip">${chip} <i>${typesOf(c).length}/${GEO_T.length}</i> ${open?'▾':'▸'}</span></span></div>
@@ -1253,11 +1253,11 @@ function renderGeoCC(){
         ${geoCostTable(c)}<div class="acts"><button class="sm" data-run="${c}">${x?'🔄 Mettre à jour':'⬇️ Préparer'}</button>${x?`<button class="sm" data-rm="${c}">🗑️ Retirer</button>`:''}</div>`:''}</div>` }).join('');
   $('geoCC').querySelectorAll('[data-open]').forEach(e=>e.onclick=()=>{ const c=e.dataset.open; geoOpen.has(c)?geoOpen.delete(c):geoOpen.add(c); renderGeoCC() });
   $('geoCC').querySelectorAll('input[data-cc]').forEach(i=>i.onchange=()=>{ i.checked?geoSel.add(i.dataset.cc):geoSel.delete(i.dataset.cc); renderGeoCC(); saveGeoCfg() });
-  $('geoCC').querySelectorAll('[data-t]').forEach(i=>i.onchange=()=>{ const c=i.dataset.c, t=new Set(typesOf(c)); i.checked?t.add(i.dataset.t):t.delete(i.dataset.t); if(i.dataset.t==='near'&&i.checked)t.add('addr'); if(i.dataset.t==='addr'&&!i.checked)t.delete('near'); /* v396 : near lit le moteur adresses, aucun fichier propre */ geoTypes[c]=GEO_T.map(x=>x[0]).filter(x=>t.has(x)); if(geoTypes[c].length) geoSel.add(c); renderGeoCC(); saveGeoCfg() });
+  $('geoCC').querySelectorAll('[data-t]').forEach(i=>i.onchange=()=>{ const c=i.dataset.c, t=new Set(typesOf(c)); i.checked?t.add(i.dataset.t):t.delete(i.dataset.t); if(i.dataset.t==='near'&&i.checked)t.add('addr'); if(i.dataset.t==='addr'&&!i.checked)t.delete('near'); /* v396 : near lit le moteur adresses, aucun fichier propre */ geoTypes[c]=GEO_T.map(x=>x[0]).filter(x=>t.has(x)); if(i.dataset.t==='pfaedle'){ const rm=new Set(geoRemove[c]||[]); i.checked?rm.delete('pfaedle'):rm.add('pfaedle'); geoRemove[c]=[...rm] } if(geoTypes[c].length) geoSel.add(c); renderGeoCC(); saveGeoCfg() });
   $('geoCC').querySelectorAll('[data-run]').forEach(b=>b.onclick=()=>{ geoSel.add(b.dataset.run); geoGo([b.dataset.run]) });
   $('geoCC').querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{ if(!confirm('Retirer '+GEO_CC[b.dataset.rm]+' de la base d’adresses ?'))return; geoSel.delete(b.dataset.rm); fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}).catch(()=>{}).finally(()=>geoGo([])) });
 }
-async function saveGeoCfg(){ try{ return await fetch(LS('wurl')+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({countries:[...geoSel],types:geoTypes})}) }catch(e){ return {ok:false,status:e.message} } }
+async function saveGeoCfg(){ try{ return await fetch(LS('wurl')+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({countries:[...geoSel],types:geoTypes,remove:geoRemove})}) }catch(e){ return {ok:false,status:e.message} } }
 let geoBusy=false;
 async function cleanOld(b){ if(!confirm('Supprimer maintenant tous les anciens fichiers moteur (gardés pour l’étalement et plus utilisés) ?\nLes téléphones qui utilisent encore l’ancienne version passeront au nouveau moteur au prochain chargement.')) return;
   b.disabled=true; b.textContent='Suppression…'; try{ const r=await fetch(LS('wurl')+'/storage/clean',{method:'POST',headers:auth()}), j=await r.json(); if(!r.ok) throw new Error(j.error||r.status);
@@ -1364,7 +1364,7 @@ function ghRunsHTML(runs){
    si la signature publiée diffère de BD_PUB_VER (à bumper avec publish.js et
    admin.js). Zéro appel inutile : si cet appareil a déjà vu la publication à
    jour pour cette version, aucun contrôle réseau à l'ouverture. */
-const BD_PUB_VER='v420';
+const BD_PUB_VER='v423';
 let pubTimer=null;
 function pubPaint(txt,busy){ const el=$('pubState'),b=$('pubRun'); if(el)el.textContent=txt; if(b)b.disabled=!!busy }
 async function pubCheck(auto){
