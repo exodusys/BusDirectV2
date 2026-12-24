@@ -216,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00467'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00468'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -3970,7 +3970,15 @@ function drawApproach(trip,p,ft){ // trait d'approche : du véhicule jusqu'à mo
   if(ft?.tripId&&tripCache[ft.tripId]) trip=tripCache[ft.tripId]; /* v433 : toujours la course la plus récente (l'animation gardait l'ancienne, partiellement droite, et redessinait l'approche droite entre deux updateVehicle) */
   let show=false;
   if(trip?.coords?.length>1&&p&&ft&&Date.now()<+new Date(ft.startTime)+30000){
-    const ep=ft._lineStart||[ft.from.lon,ft.from.lat], iv=nearestIdx(trip.coords,p), ib=nearestIdx(trip.coords,ep);
+    const ep=ft._lineStart||[ft.from.lon,ft.from.lat], iv=nearestIdx(trip.coords,p);
+    /* v468 (Sierne 24.12) : ib cherché autour du passage de l'arrêt de montée dans la course, pas
+       le point globalement le plus proche : un giratoire/boucle repasse près de l'arrêt sur une autre
+       branche, et l'approche coupait alors le rond-point en diagonale jusqu'au quai. */
+    let ib=nearestIdx(trip.coords,ep);
+    { const bi=trip.stops?.findIndex(x=>x.name===ft.from.name);
+      if(bi>=0&&trip.cum&&trip.stops[bi].km!=null){ let bd=Infinity;
+        for(let i=0;i<trip.coords.length;i++){ if(Math.abs(trip.cum[i]-trip.stops[bi].km)>0.35) continue;
+          const d=kmDist(trip.coords[i],ep); if(d<bd){bd=d;ib=i} } } }
     if(iv<ib){
       show=true;
       const color=lineColor(ft)[0], sg=trip.coords[0], sm=trip.coords[ib>>1]||sg, se=trip.coords[ib]||sg,

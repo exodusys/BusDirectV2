@@ -497,9 +497,27 @@ async function legShape(env, I, tr, r, B, i0, i1) {
   const st = tr[4], S = (j) => B.s[st[j][0]];
   // tracé de la source s'il est détaillé (il suit le vrai parcours du bus, ex. TPG) ; sinon celui posé sur la route / les voies
   const pf = await pfaedleShape(env, I, tr, B, i0, i1).catch(() => null);
-  if (pf && pf.length >= 2) { const pf2 = sanitizeGeom(pf, st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])); /* v442 */ mem.shSrc = 'pfaedle shapes.txt (' + pf2.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : pfaedle ' + pf2.length + ' pts'); return pf2; }
+  const pts = st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]]);
+  if (pf && pf.length >= 2) { const pf2 = sanitizeGeom(pf, pts); /* v442 */
+    /* v468 (Sierne 24.12 : approche verte coupant le giratoire, marche bleue suivant les chemins) :
+       un tracé pfaedle grossier (longues cordes dans les virages, simplification ancienne) ne doit pas
+       écraser la géométrie OSM déjà téléchargée dans le groupé si celle-ci suit le même itinéraire en
+       plus fin. Aucun appel R2 ajouté : geoShape lit les sections déjà là. Garde-fous : même longueur
+       à 25 % près et points pfaedle à moins de 40 m du tracé OSM, sinon pfaedle (itinéraire réel) gagne. */
+    const dm468 = (p, q) => Math.hypot((p[0] - q[0]) * Math.cos(q[1] * Math.PI / 180), p[1] - q[1]) * 111320;
+    const stats468 = (c) => { let L = 0, mx = 0; for (let i = 1; i < c.length; i++) { const d = dm468(c[i - 1], c[i]); L += d; if (d > mx) mx = d; } return { L, mx }; };
+    const sp = stats468(pf2);
+    if (sp.mx > 45) { const g0 = await geoShape(env, I, r[2], pts).catch(() => null);
+      if (g0 && g0.length > pf2.length) { const sg = stats468(g0);
+        const near468 = (p, c) => { let bd = Infinity; for (let i = 1; i < c.length; i++) { const A = c[i - 1], Bx = c[i], vx = Bx[0] - A[0], vy = Bx[1] - A[1], L2 = vx * vx + vy * vy || 1e-12;
+          const t = Math.max(0, Math.min(1, ((p[0] - A[0]) * vx + (p[1] - A[1]) * vy) / L2)); bd = Math.min(bd, dm468(p, [A[0] + vx * t, A[1] + vy * t])); } return bd; };
+        if (sg.mx < sp.mx / 2 && Math.abs(sg.L - sp.L) <= Math.max(150, sp.L * 0.25) && pf2.every((p) => near468(p, g0) < 40)) {
+          mem.shSrc = 'OSM fin (' + g0.length + ' pts, pfaedle grossier ' + Math.round(sp.mx) + ' m)';
+          if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : OSM fin ' + g0.length + ' pts (pfaedle corde ' + Math.round(sp.mx) + ' m)');
+          return g0; } } }
+    mem.shSrc = 'pfaedle shapes.txt (' + pf2.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : pfaedle ' + pf2.length + ' pts'); return pf2; }
   mem.shHit = 0; mem.shMiss = 0;
-  const g = await geoShape(env, I, r[2], st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])).catch(() => null);
+  const g = await geoShape(env, I, r[2], pts).catch(() => null);
   if (g && g.length >= 2) { mem.shSrc = 'OSRM (' + g.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : OSM ' + g.length + ' pts'); return g; }
   const src = tr[5] >= 0 ? await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]])).catch(() => null) : null;
   const src2 = src ? sanitizeGeom(src, st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])) : src; /* v442 */
