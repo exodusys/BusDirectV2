@@ -14,12 +14,23 @@ export function routerFor(cc, pbf) {
     // carte OpenStreetMap : celle déjà téléchargée pour les adresses, sinon téléchargement en 8 connexions
     if (!(pbf && existsSync(pbf)) && !existsSync(`${D}/map.osm.pbf`)) { mkdirSync(D, { recursive: true });
       await download(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`, `${D}/map.osm.pbf`); } /* v429 : échec nommé, plus de préparation OSRM sur carte absente/tronquée */
-    const ok = await new Promise((res) => {
-      const ch = spawn('bash', [fileURLToPath(new URL('./osrm.sh', import.meta.url)), cc, GEOFABRIK[cc], String(pc), String(pr), pbf || '', String(pf)], { stdio: 'inherit' });
-      ch.on('exit', (c) => res(c === 0)); ch.on('error', () => res(false));
+    /* v450 : sortie gardée (dernières lignes) pour nommer la cause dans l'erreur visible,
+       au lieu du générique « OSRM indisponible » de la capture Andorre du 24.12. */
+    const run = await new Promise((res) => {
+      const ch = spawn('bash', [fileURLToPath(new URL('./osrm.sh', import.meta.url)), cc, GEOFABRIK[cc], String(pc), String(pr), pbf || '', String(pf)], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let tail = ''; const keep = (d) => { process.stdout.write(d); tail = (tail + d).slice(-4000); };
+      ch.stdout.on('data', keep); ch.stderr.on('data', keep);
+      ch.on('exit', (c) => res({ c, tail })); ch.on('error', (e) => res({ c: -1, tail: tail + e.message }));
     });
-    if (!ok) { console.error(`OSRM ${cc} : préparation impossible, tracés en ligne droite`); return null; }
-    return { car: `http://127.0.0.1:${pc}`, rail: `http://127.0.0.1:${pr}`, free: `http://127.0.0.1:${pf}` };
+    if (run.c !== 0) { up.delete(cc); /* échec non gardé en cache : un nouvel appel retente */
+      const why = run.tail.split('\n').map((x) => x.trim()).filter((x) => /ERREUR|indisponible|arrêté|refusé/i.test(x)).slice(-2).join(' ; ');
+      throw new Error(`OSRM indisponible pour ${cc} (profil bus, code ${run.c})${why ? ' : ' + why : ''}`); }
+    /* v450 : rail/libre optionnels (petit pays sans voies ferrées) — marqueurs posés par osrm.sh */
+    const rail = existsSync(`${D}/rail.unavailable`) ? null : `http://127.0.0.1:${pr}`;
+    const free = existsSync(`${D}/free.unavailable`) ? null : `http://127.0.0.1:${pf}`;
+    if (!rail) console.log(`${cc} : OSRM rail indisponible, tracés bus seuls (erreur si des tronçons ferroviaires existent)`);
+    if (!free) console.log(`${cc} : OSRM libre indisponible, tracés bus sans repli libre`);
+    return { car: `http://127.0.0.1:${pc}`, rail, free };
   })();
   up.set(cc, p); return p;
 }
@@ -139,9 +150,14 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   if (!segs.size) throw new Error(feeds.length ? 'aucune course lue' + (DIAG.length ? ' (' + DIAG.slice(0, 3).join(' ; ') + ')' : ' : attends la fin de l’indexation de l’horaire puis relance « Mettre à jour »') : 'aucun horaire GTFS installé pour ce pays');
   console.log(`${cc} : tracés — ${pats.size} parcours et ${segs.size} tronçons lus dans le moteur GTFS`); /* v429 : preuve dans le journal, 0 = échec nommé ci-dessus */
   prog(25, `tracés : préparation des cartes routières et ferroviaires`);
-  const srv = await routerFor(cc, pbf); if (!srv) throw new Error('OSRM indisponible');
+  const srv = await routerFor(cc, pbf); if (!srv) throw new Error(`OSRM indisponible pour ${cc} (aucun extrait Geofabrik)`);
+  /* v450 : rail indisponible accepté seulement si aucun tronçon ferroviaire à tracer
+     (Andorre : bus seuls) ; sinon échec nommé, ancien moteur conservé par geo.mjs. */
+  const railSegs = [...segs.values()].filter(([k]) => k === 'R').length;
+  if (!srv.rail && railSegs) throw new Error(`OSRM rail indisponible pour ${cc} alors que ${railSegs} tronçons ferroviaires sont à tracer`);
+  if (!srv.rail) console.log(`${cc} : aucun tronçon ferroviaire, tracés bus seuls`);
   // test : Genève → Lausanne sur les voies (diagnostic dans le journal)
-  { const t = await fetch(`${srv.rail}/route/v1/driving/6.1424,46.2104;6.6291,46.5167?overview=false`, { signal: AbortSignal.timeout(30000) }).then((r) => r.text()).catch((e) => 'erreur ' + e.message);
+  if (srv.rail) { const t = await fetch(`${srv.rail}/route/v1/driving/6.1424,46.2104;6.6291,46.5167?overview=false`, { signal: AbortSignal.timeout(30000) }).then((r) => r.text()).catch((e) => 'erreur ' + e.message);
     console.log(`${cc} : test rail Genève → Lausanne : ${String(t).slice(0, 300)}`); }
   // 1) Parcours entiers (tous les arrêts d'une course comme étapes, sans demi-tour aux arrêts) : chaque tronçon suit la route
   //    dans le bon sens, sans boucle autour d'un giratoire ni aller-retour. Un tronçon partagé garde le tracé du 1er parcours (ordre fixe).

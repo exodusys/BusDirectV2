@@ -27,30 +27,50 @@ build() { # $1 dossier, $2 profil, $3 option d'environnement
   docker run --rm -v "$D/$1:/data" "$IMG" osrm-partition /data/map.osrm &&
   docker run --rm -v "$D/$1:/data" "$IMG" osrm-customize /data/map.osrm
 }
+# v450 : un échec transitoire (docker, mémoire, petit extrait) est retenté une fois, graphe partiel nettoyé.
+build_retry() { # $1 dossier, $2 profil, $3 option d'environnement, $4 libellé
+  if build "$1" "$2" "${3:-}"; then return 0; fi
+  echo "OSRM $CC : profil $4 en échec, nouvel essai après nettoyage du graphe partiel" >&2
+  rm -f "$D/$1"/map.osrm "$D/$1"/map.osrm.* 2>/dev/null || true
+  sleep 2
+  build "$1" "$2" "${3:-}"
+}
 # copie « libre » du profil bus : sens uniques ignorés (pour repérer les voies de bus à contresens absentes d'OpenStreetMap)
 rm -rf "$D/free/prof" && cp -r "$D/car/prof" "$D/free/prof"
 # v425 : les 3 profils (bus, libre, rail) se construisent en parallèle au lieu d'en série
 # (extract+partition+customize chacun) ; gros extraits (> 1,5 Go) en série pour la mémoire du runner
+# v450 : bus essentiel ; libre et rail optionnels. Un petit pays sans voies ferrées (Andorre,
+# Malte, Chypre, Islande...) ne doit pas perdre ses tracés bus parce que le graphe rail est vide.
 SZ=$(stat -c%s "$D/map.osm.pbf" 2>/dev/null || echo 0)
+rm -f "$D/free.unavailable" "$D/rail.unavailable"
 if [ "$SZ" -gt 1500000000 ]; then
-  build car "$CARP" || { echo "ERREUR : profil bus refusé par OSRM" >&2; exit 1; }
-  build free /data/prof/bus.lua BD_FREE=1 || { echo "ERREUR : profil bus (sans sens uniques) refusé par OSRM" >&2; exit 1; }
-  build rail /data/rail.lua || { echo "ERREUR : profil rail refusé par OSRM" >&2; exit 1; }
+  CAR_OK=0; build_retry car "$CARP" "" bus || CAR_OK=$?
+  FREE_OK=0; build_retry free /data/prof/bus.lua BD_FREE=1 libre || FREE_OK=$?
+  RAIL_OK=0; build_retry rail /data/rail.lua "" rail || RAIL_OK=$?
 else
-  build car "$CARP" & P1=$!
-  build free /data/prof/bus.lua BD_FREE=1 & P2=$!
-  build rail /data/rail.lua & P3=$!
-  OK=1; wait $P1 || OK=0; wait $P2 || OK=0; wait $P3 || OK=0
-  [ "$OK" = 1 ] || { echo "ERREUR : préparation OSRM refusée (bus/libre/rail)" >&2; exit 1; }
+  build_retry car "$CARP" "" bus & P1=$!
+  build_retry free /data/prof/bus.lua BD_FREE=1 libre & P2=$!
+  build_retry rail /data/rail.lua "" rail & P3=$!
+  CAR_OK=0; FREE_OK=0; RAIL_OK=0
+  wait $P1 || CAR_OK=$?; wait $P2 || FREE_OK=$?; wait $P3 || RAIL_OK=$?
 fi
+[ "$CAR_OK" = 0 ] || { echo "ERREUR : profil bus refusé par OSRM après nouvel essai" >&2; exit 1; }
+[ "$FREE_OK" = 0 ] || { echo "OSRM $CC : profil libre indisponible après nouvel essai, tracés bus sans repli libre" >&2; touch "$D/free.unavailable"; }
+[ "$RAIL_OK" = 0 ] || { echo "OSRM $CC : profil rail indisponible après nouvel essai (aucune voie ferrée dans l'extrait ?), tracés bus seuls" >&2; touch "$D/rail.unavailable"; }
 docker rm -f "osrm-car-$CC" "osrm-rail-$CC" "osrm-free-$CC" >/dev/null 2>&1 || true
-docker run -d --name "osrm-car-$CC" -p "$PCAR:5000" -v "$D/car:/data" "$IMG" osrm-routed --algorithm mld --threads "$(nproc)" --max-viaroute-size 2000 /data/map.osrm >/dev/null
-docker run -d --name "osrm-rail-$CC" -p "$PRAIL:5000" -v "$D/rail:/data" "$IMG" osrm-routed --algorithm mld --threads "$(nproc)" --max-viaroute-size 2000 /data/map.osrm >/dev/null
-docker run -d --name "osrm-free-$CC" -p "$PFREE:5000" -v "$D/free:/data" "$IMG" osrm-routed --algorithm mld --threads "$(nproc)" --max-viaroute-size 2000 /data/map.osrm >/dev/null
-for p in "$PCAR" "$PRAIL" "$PFREE"; do
+docker run -d --name "osrm-car-$CC" -p "$PCAR:5000" -v "$D/car:/data" "$IMG" osrm-routed --algorithm mld --threads "$(nproc)" --max-viaroute-size 2000 /data/map.osrm >/dev/null || { echo "ERREUR : serveur OSRM bus impossible à démarrer" >&2; exit 1; }
+[ -f "$D/rail.unavailable" ] || docker run -d --name "osrm-rail-$CC" -p "$PRAIL:5000" -v "$D/rail:/data" "$IMG" osrm-routed --algorithm mld --threads "$(nproc)" --max-viaroute-size 2000 /data/map.osrm >/dev/null || { echo "OSRM $CC : serveur rail impossible à démarrer, tracés bus seuls" >&2; touch "$D/rail.unavailable"; }
+[ -f "$D/free.unavailable" ] || docker run -d --name "osrm-free-$CC" -p "$PFREE:5000" -v "$D/free:/data" "$IMG" osrm-routed --algorithm mld --threads "$(nproc)" --max-viaroute-size 2000 /data/map.osrm >/dev/null || { echo "OSRM $CC : serveur libre impossible à démarrer, tracés bus sans repli libre" >&2; touch "$D/free.unavailable"; }
+# Santé : conteneur mort = échec immédiat (avant : 120 s d'attente par port, puis « prêt » quand même).
+check_server() { # $1 nom conteneur, $2 port, $3 libellé
   for i in $(seq 120); do
-    c=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$p/route/v1/driving/7.0,46.0;7.001,46.001" || true)
-    [ "$c" != "000" ] && break; sleep 1
+    [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || echo false)" = "true" ] || { echo "OSRM $CC : serveur $3 arrêté au démarrage" >&2; docker logs --tail 20 "$1" >&2 2>/dev/null || true; return 1; }
+    c=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$2/route/v1/driving/7.0,46.0;7.001,46.001" || true)
+    [ "$c" != "000" ] && return 0; sleep 1
   done
-done
-echo "OSRM $CC prêt (routes :$PCAR, rail :$PRAIL)"
+  echo "OSRM $CC : serveur $3 sans réponse après 120 s" >&2; return 1
+}
+check_server "osrm-car-$CC" "$PCAR" bus || exit 1
+if [ ! -f "$D/rail.unavailable" ]; then check_server "osrm-rail-$CC" "$PRAIL" rail || touch "$D/rail.unavailable"; fi
+if [ ! -f "$D/free.unavailable" ]; then check_server "osrm-free-$CC" "$PFREE" libre || touch "$D/free.unavailable"; fi
+echo "OSRM $CC prêt (bus :$PCAR$([ -f "$D/rail.unavailable" ] && echo ', rail indisponible' || echo ", rail :$PRAIL")$([ -f "$D/free.unavailable" ] && echo ', libre indisponible'))"

@@ -653,7 +653,7 @@ export async function main(B) {
         .filter(([t, n, tot, div]) => TYPES.has(t) && tot > 1000 && n < tot / div && !failed.has(t));
       if (ratio.length) { ratio.forEach(([t]) => failed.add(t)); const m = 'résultat quasi vide : ' + ratio.map(([t, n, tot]) => `${t} ${n}/${tot}`).join(', '); console.error(cc + ' : ' + m); st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + m; }
       if (pfaedle?.fails?.length) { failed.add('pfaedle'); st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + 'pfaedle incomplet : ' + pfaedle.fails.join(' ; '); }
-      if (failed.size) { const m = 'ancien moteur conservé, relance « Mettre à jour »'; console.error(`${cc} : échec (${[...failed].join(', ')}), ${m}`);
+      if (failed.size) { const m = (prev.eng ? 'ancien moteur conservé' : 'rien écrit (pas encore de moteur pour ce pays)') + ', relance « Mettre à jour »'; /* v450 : Andorre sans moteur, l'ancien message disait « conservé » à tort */ console.error(`${cc} : échec (${[...failed].join(', ')}), ${m}`);
         st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + m;
         streets.clear(); places.clear(); filtP.delete(cc); if (existsSync(`/tmp/geo-${cc}-f.osm.pbf`)) rmSync(`/tmp/geo-${cc}-f.osm.pbf`);
         continue; }
