@@ -13,7 +13,7 @@ export function routerFor(cc, pbf) {
     const pc = nextPort++, pr = nextPort++, pf = nextPort++, D = `/tmp/osrm-${cc}`;
     // carte OpenStreetMap : celle déjà téléchargée pour les adresses, sinon téléchargement en 8 connexions
     if (!(pbf && existsSync(pbf)) && !existsSync(`${D}/map.osm.pbf`)) { mkdirSync(D, { recursive: true });
-      try { await download(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`, `${D}/map.osm.pbf`); } catch (e) { console.error('téléchargement OSRM : ' + e.message); } }
+      await download(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`, `${D}/map.osm.pbf`); } /* v429 : échec nommé, plus de préparation OSRM sur carte absente/tronquée */
     const ok = await new Promise((res) => {
       const ch = spawn('bash', [fileURLToPath(new URL('./osrm.sh', import.meta.url)), cc, GEOFABRIK[cc], String(pc), String(pr), pbf || '', String(pf)], { stdio: 'inherit' });
       ch.on('exit', (c) => res(c === 0)); ch.on('error', () => res(false));
@@ -67,15 +67,15 @@ async function engineShapes(B, f, meta, segs, pats, prog) {
       const all = new Uint8Array(await o.arrayBuffer()), part = async ([a, l]) => decA(P.enc === 'gzip' ? gunzip : brotliDecompress, all.subarray(a, a + l));
       const base = JSON.parse(new TextDecoder().decode(await part(P.b))), S = base.s.la.map((la, i) => [la, base.s.lo[i]]);
       const blob = (u) => { let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = u[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
-        if (get() !== 4) return; const nS = get(), R = get(), nTr = get(); get();
+        const ver = get(); if (ver !== 4 && ver !== 5) { DIAG.push(`${f.id}/${HF} : version moteur ${ver} non lue par les tracés`); return; } const nS = get(), R = get(), nTr = get(); get(); /* v429 : moteur format 5 (v376) — le lecteur n'acceptait que 4 et rendait 0 course en silence (capture 24.12 03 h 42, « aucune course lue », moteur geo écrasé à 3 Ko) */
         const nst = new Int32Array(R), ntr = new Int32Array(R); let nRS = 0, nTM = 0; for (let r = 0; r < R; r++) { nst[r] = get(); ntr[r] = get(); nRS += nst[r]; nTM += nst[r] * ntr[r] * 2; }
         const rStops = new Int32Array(nRS); { let pp = 0; for (let i = 0; i < nRS; i++) rStops[i] = pp += gz(); }
-        for (let i = 0; i < nTr; i++) gz(); for (let i = 0; i < nTr; i++) get(); for (let i = 0; i < nTM; i++) get(); let nTx = 0; for (let i = 0; i < nS; i++) nTx += get(); for (let i = 0; i < nTx; i++) { get(); get(); }
+        for (let i = 0; i < nTr; i++) gz(); if (ver === 5) q += Math.ceil(nTr / 4); else for (let i = 0; i < nTr; i++) get(); /* v429 : format 5, décalage jour sur 2 bits/course */ for (let i = 0; i < nTM; i++) get(); let nTx = 0; for (let i = 0; i < nS; i++) nTx += get(); for (let i = 0; i < nTx; i++) { get(); get(); }
         const nd = get(); for (let k = 0; k < nd; k++) { get(); const c = get(); for (let i = 0; i < c; i++) get(); }
         const L = get(), X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L))), rc = X.t.r, rb = Buffer.from(rc.b, 'base64'), RC = rc.w === 2 ? new Uint16Array(rb.buffer, rb.byteOffset, rb.length >> 1) : new Uint32Array(rb.buffer, rb.byteOffset, rb.length >> 2);
         let off = 0, ft = 0;
         for (let r = 0; r < R; r++) { const k = kindOf((base.r[RC[ft]] || [])[2]); const st = rStops.subarray(off, off + nst[r]); off += nst[r]; ft += ntr[r]; if (!k) continue;
-          const pp = [...st].map((g) => S[g]).filter(Boolean).map((A) => [A[1], A[0]]);
+          const pp = [...st].map((g) => S[g]).filter((A) => A && (A[0] || A[1])).map((A) => [A[1], A[0]]); /* v429 : arrêts hors base (0,0) écartés */
           if (pp.length > 1) { const pkey = k + pp.map((q2) => q2[0].toFixed(5) + ',' + q2[1].toFixed(5)).join(';'); if (!pats.has(pkey)) pats.set(pkey, [k, pp]); }
           for (let j = 0; j + 1 < pp.length; j++) { const a = pp[j], b = pp[j + 1], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b]); } } };
       try { blob(await part(P.g)); const seenW = new Set(); for (const w of P.w) { const u = await part(w); const { createHash } = await import('node:crypto'); const wh = createHash('sha1').update(u).digest('hex'); if (seenW.has(wh)) continue; seenW.add(wh); /* v425 : semaines identiques (mêmes parcours) parsées une seule fois */ let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = u[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; };
@@ -91,18 +91,18 @@ async function engineShapes(B, f, meta, segs, pats, prog) {
     let q = 0; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
     if (meta.rtv !== 2) { DIAG.push(`${f.id} : moteur rtv ${meta.rtv}`); return; }
     try {
-    const ver = get(); if (ver !== 4) { DIAG.push(`${f.id}/${h} : version ${ver} (octets ${[...u.slice(0, 4)].join(',')})`); continue; } const nS = get(), R = get(), nTr = get(), nT2 = get();
+    const ver = get(); if (ver !== 4 && ver !== 5) { /* v429 : format 5 accepté */ DIAG.push(`${f.id}/${h} : version ${ver} (octets ${[...u.slice(0, 4)].join(',')})`); continue; } const nS = get(), R = get(), nTr = get(), nT2 = get();
     const nst = new Int32Array(R), ntr = new Int32Array(R); let nRS = 0, nTM = 0; for (let r = 0; r < R; r++) { nst[r] = get(); ntr[r] = get(); nRS += nst[r]; nTM += nst[r] * ntr[r] * 2; }
     const rStops = new Int32Array(nRS); { let p = 0; for (let i = 0; i < nRS; i++) rStops[i] = p += gz(); }
     const firstTrip = new Int32Array(R); { let o2 = 0; for (let r = 0; r < R; r++) { firstTrip[r] = o2; o2 += ntr[r]; } }
     const tTi = new Int32Array(nTr); { let p = 0; for (let i = 0; i < nTr; i++) tTi[i] = p += gz(); }
-    for (let i = 0; i < nTr; i++) get(); for (let i = 0; i < nTM; i++) get(); let nTx = 0; for (let i = 0; i < nS; i++) nTx += get(); for (let i = 0; i < nTx; i++) { get(); get(); } // moteur découpé : seulement les correspondances des arrêts de la région (pas nT2)
+    if (ver === 5) q += Math.ceil(nTr / 4); else for (let i = 0; i < nTr; i++) get(); /* v429 */ for (let i = 0; i < nTM; i++) get(); let nTx = 0; for (let i = 0; i < nS; i++) nTx += get(); for (let i = 0; i < nTx; i++) { get(); get(); } // moteur découpé : seulement les correspondances des arrêts de la région (pas nT2)
     const nd = get(); for (let k = 0; k < nd; k++) { get(); const c = get(); for (let i = 0; i < c; i++) get(); }
     const L = get(); let X = JSON.parse(new TextDecoder().decode(u.subarray(q, q + L)));
     let S, Tr; if (X.v === 2) { S = X.s.la.map((la, i) => [la, X.s.lo[i]]); Tr = X.t.r; } else { S = X.s.map((s) => [s[2], s[3]]); Tr = X.t.map((t) => t[1]); }
     let off = 0;
     for (let r = 0; r < R; r++) { const k = kindOf((X.r[Tr[firstTrip[r]]] || [])[2]); const st = rStops.subarray(off, off + nst[r]); off += nst[r]; if (!k) continue;
-      const pp = [...st].map((g) => S[g]).filter(Boolean).map((A) => [A[1], A[0]]);
+      const pp = [...st].map((g) => S[g]).filter((A) => A && (A[0] || A[1])).map((A) => [A[1], A[0]]); /* v429 */
       if (pp.length > 1) { const pkey = k + pp.map((q2) => q2[0].toFixed(5) + ',' + q2[1].toFixed(5)).join(';'); if (!pats.has(pkey)) pats.set(pkey, [k, pp]); }
       for (let j = 0; j + 1 < pp.length; j++) { const a = pp[j], b = pp[j + 1], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b]); } }
     prog(20, `tracés : parcours lus dans le moteur ${f.name || f.id}`);
@@ -137,6 +137,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
       if (++n % 50 === 0) prog(5 + (n / names.length) * 20, `tracés : lecture des courses ${f.name || f.id} (${n}/${names.length})`); } }));
   }
   if (!segs.size) throw new Error(feeds.length ? 'aucune course lue' + (DIAG.length ? ' (' + DIAG.slice(0, 3).join(' ; ') + ')' : ' : attends la fin de l’indexation de l’horaire puis relance « Mettre à jour »') : 'aucun horaire GTFS installé pour ce pays');
+  console.log(`${cc} : tracés — ${pats.size} parcours et ${segs.size} tronçons lus dans le moteur GTFS`); /* v429 : preuve dans le journal, 0 = échec nommé ci-dessus */
   prog(25, `tracés : préparation des cartes routières et ferroviaires`);
   const srv = await routerFor(cc, pbf); if (!srv) throw new Error('OSRM indisponible');
   // test : Genève → Lausanne sur les voies (diagnostic dans le journal)
@@ -205,13 +206,12 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   console.log(`${cc} : ${twin} tronçons retour identiques à l'aller (non stockés)`);
   rows.sort((x, y) => x[0] - y[0]);
   const sec = encShapes(rows);
-  // anciens paquets séparés : supprimés
-  { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); }
+  /* v429 : anciens paquets sh/ supprimés par geo.mjs après écriture réussie du moteur */
   console.log(`${cc} : ${ok}/${list.length} tronçons tracés (OSRM)`);
   { const n = { C: [0, 0], R: [0, 0] }; for (const [key, [k]] of segs) { n[k][1]++; if (best.has(key)) n[k][0]++; }
     console.log(`${cc} : bus ${n.C[0]}/${n.C[1]}, trains ${n.R[0]}/${n.R[1]} tronçons tracés`); }
   const stops = []; for (const [, a, b] of segs.values()) stops.push(a, b); // arrêts (pour ne garder que les chemins à pied utiles)
-  return { segs: ok, bytes: 0, sec, stops, rows };
+  return { segs: ok, total: list.length, bytes: 0, sec, stops, rows }; /* v429 : total pour le journal/contrôles */
 }
 
 // Section « tracés » du moteur (lignes : [empreinte, arrêt de départ, points])

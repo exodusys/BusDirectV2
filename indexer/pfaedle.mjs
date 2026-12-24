@@ -147,6 +147,7 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
     // parcours enregistrés, donc compresser tronçon par tronçon gaspillait la répétition des
     // coordonnées entre tronçons (Genève mesurée le 2026-12-20 : 3,15 Mo en membres séparés,
     // 0,15 Mo en un seul membre sur les mêmes tracés). index : [longueur brute, région, offset brut].
+    if (!cp.segments.length || !cp.seqs) { fails.push(`${f.id} : aucun tronçon pfaedle produit, anciens tracés conservés`); console.error(`pfaedle ${f.id} : 0 tronçon, rien écrit`); return; } /* v429 : jamais un index vide par-dessus les bons tracés */
     const index = {}, packs = {}; let rawLen = 0;
     for (const [nid, txt, first] of cp.segments) { const b = Buffer.from(txt);
       const rk = Math.floor(first[1] * 2) + '_' + Math.floor(first[0] * 2);
@@ -171,5 +172,5 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
   await Promise.all([...Array(Math.min(2, feeds.length || 1))].map(async () => { while (fi < feeds.length) await oneFeed(feeds[fi++]); }));
   if (!feeds.length) throw new Error('aucun horaire GTFS installé pour ce pays'); if (!count) throw new Error(fails.join(' ; ') || 'aucun tracé produit');
   if (fails.length) console.error('pfaedle, sources en échec : ' + fails.join(' ; '));
-  return { bytes, count };
+  return { bytes, count, fails }; /* v429 : échecs partiels remontés, geo refuse alors d'écraser le moteur */
 }

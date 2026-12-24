@@ -4,7 +4,7 @@
 // Résultat : geo/manifest.json + geo/o/<empreinte>.json (un fichier par début de mot de 3 lettres).
 // L'app télécharge seulement le fichier correspondant au mot tapé : recherche instantanée, sans serveur externe.
 import { spawn, execFileSync } from 'node:child_process';
-import { createWriteStream, existsSync, rmSync, statSync } from 'node:fs';
+import { createWriteStream, existsSync, renameSync, rmSync, statSync } from 'node:fs'; /* v429 : renameSync, téléchargement atomique */
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -55,8 +55,22 @@ const gzipA = async (b) => { const u = typeof b === 'string' ? Buffer.from(b) : 
 const stall = (ms = 60000) => { const ac = new AbortController(); let t = null;
   const arm = () => { clearTimeout(t); t = setTimeout(() => ac.abort(new Error('délai dépassé : ' + Math.round(ms / 1000) + ' s sans données')), ms); };
   arm(); return { signal: ac.signal, arm, stop: () => clearTimeout(t) }; };
-// Téléchargement rapide : 8 connexions en parallèle sur des morceaux de 32 Mo (si le serveur l'accepte)
+/* v429 : téléchargement atomique + reprise. Le fichier n'apparaît sous son nom final
+   qu'une fois complet (écrit en .part puis renommé) : un échec réseau (capture
+   24.12 03 h 45, Geofabrik ECONNREFUSED) ne laisse plus un extrait tronqué que
+   pbf() prenait ensuite pour bon (existsSync) et qui produisait un moteur quasi
+   vide écrasant l'ancien. 3 essais espacés (15 s, 30 s) en plus des réessais par
+   morceau ; taille finale vérifiée contre l'en-tête quand elle est connue. */
 export async function download(url, file) {
+  const part = file + '.part';
+  for (let t = 0; ; t++) { try { await downloadTry(url, part); renameSync(part, file); return; }
+    catch (e) { rmSync(part, { force: true }); const why = e.cause?.code || e.cause?.message || '';
+      console.error(`téléchargement ${url} : ${e.message}${why ? ' (' + why + ')' : ''} — essai ${t + 1}/3`);
+      if (t >= 2 || (e.status >= 400 && e.status < 500 && e.status !== 429)) throw new Error(`téléchargement impossible (${new URL(url).host}) : ${e.message}${why ? ' — ' + why : ''}`);
+      await new Promise((r) => setTimeout(r, 15000 * (t + 1))); } }
+}
+// Téléchargement rapide : 8 connexions en parallèle sur des morceaux de 8 Mo (si le serveur l'accepte)
+async function downloadTry(url, file) {
   const UA = { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' };
   const h = await fetch(url, { method: 'HEAD', headers: UA, redirect: 'follow', signal: AbortSignal.timeout(30000) }).catch(() => null); /* v384 */
   const size = +(h?.headers.get('content-length') || 0);
@@ -73,25 +87,22 @@ export async function download(url, file) {
           if (off !== b + 1) throw new Error('morceau incomplet'); break;
         } catch (e) { if (t >= 4) throw e; await new Promise((r) => setTimeout(r, 2000 * (t + 1))); } finally { st.stop(); } } } }));
     } finally { await fh.close(); }
+    if (statSync(file).size !== size) throw new Error(`téléchargement incomplet : ${statSync(file).size} / ${size} octets`); /* v429 */
     return;
   }
-  return downloadOne(url, file);
-}
-async function downloadOne(url, file) { // jusqu'à 5 essais (coupure réseau : « fetch failed »)
-  for (let t = 0; ; t++) { try { return await downloadOnce(url, file); }
-    catch (e) { const why = e.cause?.code || e.cause?.message || ''; console.error(`téléchargement ${url} : ${e.message}${why ? ' (' + why + ')' : ''} — essai ${t + 1}/5`);
-      if (t >= 4) throw new Error(`téléchargement impossible (${new URL(url).host}) : ${e.message}${why ? ' — ' + why : ''}`); await new Promise((r) => setTimeout(r, 5000 * (t + 1))); } }
+  return downloadOnce(url, file); /* v429 : reprise dans download() */
 }
 async function downloadOnce(url, file) {
   if (existsSync(file)) rmSync(file);
   const st = stall(); /* v384 */
   try {
   const r = await fetch(url, { headers: { 'User-Agent': 'BusDirect-indexer (github.com/exodusys/BusDirectV2)' }, signal: st.signal });
-  if (!r.ok) throw new Error(url + ' : HTTP ' + r.status);
+  if (!r.ok) { const e = new Error(url + ' : HTTP ' + r.status); e.status = r.status; throw e; } /* v429 */
   const total = +r.headers.get('content-length') || 0, base = PROG.base ?? 0, span = PROG.span ?? 30; let got = 0, lastP = 0;
   const counter = new TransformStream({ transform(chunk, ctl) { st.arm(); got += chunk.length;
     if (total && Date.now() - lastP > 3000) { lastP = Date.now(); PROG(base + (got / total) * span, `téléchargement ${Math.round(got / 1e6)} / ${Math.round(total / 1e6)} Mo`); } ctl.enqueue(chunk); } });
   await pipeline(Readable.fromWeb(r.body.pipeThrough(counter)), createWriteStream(file));
+  if (total && got !== total) throw new Error(`téléchargement incomplet : ${got} / ${total} octets`); /* v429 */
   } finally { st.stop(); }
   console.log(`↓ ${url} (${Math.round(statSync(file).size / 1e6)} Mo)`);
 }
@@ -168,7 +179,7 @@ async function filtered(cc, withAddr) { const g = `/tmp/geo-${cc}-f.osm.pbf`, fi
     const t0 = Date.now();
     await run('osmium', ['tags-filter', f, ...filters, '-R', '-f', 'pbf,compress=lz4', '-o', g, '--overwrite']);
     console.log(`${cc} : filtrage OSM unique en ${Math.round((Date.now() - t0) / 1000)} s (${filters.length} filtres, lieux/POI/adresses/couleurs)`); return g; })());
-  try { return await filtP.get(cc); } finally { /* gardé jusqu'à la fin de la collecte, supprimé dans main */ } }
+  try { return await filtP.get(cc); } catch (e) { filtP.delete(cc); throw e; } /* v429 : échec non gardé en cache, un nouvel essai reste possible */ }
 async function osm(cc, withAddr) {
   if (!osmFilters(withAddr).some((f) => !f.startsWith('r/route'))) return; /* v425 : couleurs seules = pas d'export lieux/POI */
   const g = await filtered(cc, withAddr); if (!g) return;
@@ -251,7 +262,7 @@ function centroid(geo) { /* v425 : itératif, aucune fermeture récursive par é
 async function removePrefix(B, pre) { const keys = []; let cur;
   do { const l = await B.list({ prefix: pre, cursor: cur, limit: 1000 }); l.objects.forEach((o) => keys.push(o.key)); cur = l.truncated ? l.cursor : null; } while (cur);
   await deleteKeys(B, keys).catch(() => {}); } /* v384 : lots en parallèle */
-async function writeCountry(B, cc) {
+async function writeCountry(B, cc, prev = {}) { /* v429 : prev = entrée geo/index.json actuelle, garde anti-écrasement */
   /* v384 : shards morts supprimés. Les petits fichiers par clé de 3 lettres ne sont
      plus écrits depuis le moteur unique (jobs toujours vide, manifeste shards:{}),
      mais chaque rue/lieu était encore dupliqué dans les listes par clé. On ne
@@ -364,6 +375,16 @@ async function writeCountry(B, cc) {
   const bp = await bpP;
   const reg = {}; let total = bp.b, nAll = base.n;
   for (const [k, v, n] of regOut) { reg[k] = v; total += v.b; nAll += n; }
+  /* v429 : jamais publier un moteur quasi vide par-dessus un moteur sain (capture
+     24.12 03 h 42 : tracés en échec, moteur suisse réécrit à 3 209 octets, walk
+     2 tuiles, ancien moteur et ses fichiers supprimés). Si les types cochés
+     couvrent ceux déjà publiés et que la taille chute de plus de moitié, on
+     refuse AVANT le manifeste et avant toute suppression : l'ancien manifeste
+     et ses fichiers restent en place, les nouveaux fichiers orphelins sont
+     balayés par cleanOrphans. Décocher des types reste possible (chute voulue). */
+  const prevTypes = (prev.types || []).filter((t) => t !== 'pfaedle');
+  if (prev.eng > 100000 && total < prev.eng / 2 && prevTypes.every((t) => TYPES.has(t)))
+    throw new Error(`moteur quasi vide (${total} octets contre ${prev.eng} avant) : ancien moteur conservé, relance « Mettre à jour »`);
   const hE = createHash('sha1').update(bp.h + '|' + Object.entries(reg).map(([k, v]) => k + ':' + v.h).join(',')).digest('hex').slice(0, 16);
   let hist = [], oldAt = null; try { const mo = await B.get(`geo/${cc}/manifest.json`); if (mo) { const { gunzip } = await import('node:zlib'); let u = new Uint8Array(await mo.arrayBuffer()); if (u[0] === 0x1f && u[1] === 0x8b) u = await new Promise((res, rej) => gunzip(u, (e, b) => (e ? rej(e) : res(b)))); /* v384 */ const om = JSON.parse(new TextDecoder().decode(u)); hist = om.engine?.hist || []; if (om.engine?.hv === hE) oldAt = om.engine.at; } } catch {}
   const how = process.env.GITHUB_EVENT_NAME === 'schedule' ? 'auto' : 'manuel';
@@ -514,33 +535,53 @@ export async function main(B) {
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
         try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); shapeRows = shapes?.rows || null; }
         catch (e) { console.error(`${cc} tracés : ${e.message}`); st.errors[cc] = 'tracés : ' + e.message; failed.add('shapes'); }
-      } else { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); } })();
+      } /* v429 : anciens paquets sh/ supprimés seulement après écriture réussie (plus bas) */ })();
       const walkP = (async () => { const W = await import('./walk.mjs');
         if (TYPES.has('walk')) {
           const stopsP = shapesP.then(() => { const s = [...walkStops]; for (const p of places.values()) if (p[6] === 's') s.push([p[3], p[2]]); if (shapes?.stops) for (const x of shapes.stops) s.push(x); return s; });
           try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopsP); walkData = walk ? { ways: walk.ways, elev: walk.elev } : null; }
           catch (e) { console.error(`${cc} chemins à pied : ${e.message}`); st.errors[cc] = 'chemins à pied : ' + e.message; failed.add('walk'); } }
-        else await W.removeWalk(B, cc).catch(() => {}); })();
+        /* v429 : anciennes zones walk/ supprimées seulement après écriture réussie */ })();
       let pfaedle = null;
       if (TYPES.has('pfaedle')) { try { const { buildPfaedle } = await import('./pfaedle.mjs');
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
         await pbf(cc, `/tmp/geo-${cc}.osm.pbf`); // carte OSM téléchargée même si pfaedle est le seul type coché
         pfaedle = await buildPfaedle(B, feeds, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w)); }
         catch (e) { console.error(`${cc} pfaedle : ${e.message}`); st.errors[cc] = 'pfaedle : ' + e.message; failed.add('pfaedle'); } }
-      else if (((cfg.remove || {})[cc] || []).includes('pfaedle')) await removePrefix(B, `geo/${cc}/pfaedle/`).catch(() => {}); /* v423 : suppression seulement sur décochage explicite ; une indexation partielle (marche seule, capture ligne 20 du 24.12) ne doit plus effacer les tracés publiés */
+      /* v429 : suppression pfaedle (décochage explicite v423) différée après écriture réussie */
       await Promise.all([shapesP, walkP]);
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
-      PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
-      const wc = await writeCountry(B, cc);
-      /* v396 : un type coché qui produit 0 est une erreur visible, jamais un succès silencieux */
-      const zero = [['places', wc.places], ['addr', wc.streets], ['poi', wc.poi], ['colors', colors], ['shapes', shapes?.segs || 0], ['walk', walk?.tiles || 0], ['pfaedle', pfaedle?.count || 0]].filter(([t, n]) => TYPES.has(t) && !n && !failed.has(t)).map(([t]) => t);
+      /* v429 : contrôles AVANT toute écriture. Avant, writeCountry tournait même
+         avec un type en échec : le moteur était réécrit sans tracés/marche et les
+         anciens fichiers supprimés (Suisse 3 209 octets le 24.12 à 03 h 40).
+         Maintenant : type coché en échec, à 0 (v396) ou en chute de plus de
+         moitié par rapport au publié = rien n'est écrasé, l'ancien moteur et
+         l'entrée d'index restent, erreur visible, reprise au prochain lancement
+         (empreinte fp non enregistrée). */
+      const prev = index.countries[cc] || {}, cnt0 = { p: 0, o: 0, s: 0 };
+      for (const p of places.values()) cnt0[p[6]]++;
+      const zero = [['places', cnt0.p], ['addr', streets.size], ['poi', cnt0.o], ['stops', cnt0.s], ['colors', colors], ['shapes', shapes?.segs || 0], ['walk', walk?.tiles || 0], ['pfaedle', pfaedle?.count || 0]].filter(([t, n]) => TYPES.has(t) && !n && !failed.has(t)).map(([t]) => t);
       if (zero.length) { zero.forEach((t) => failed.add(t)); const m = 'aucun résultat pour : ' + zero.join(', ') + (zero.some((t) => t === 'shapes' || t === 'pfaedle') ? ' (horaire GTFS du pays installé ?)' : ''); console.error(cc + ' : ' + m); st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + m; }
+      const drop = [['places', cnt0.p, prev.places], ['addr', streets.size, prev.streets], ['poi', cnt0.o, prev.poi], ['stops', cnt0.s, prev.stops], ['colors', colors, prev.colors], ['shapes', shapes?.segs || 0, prev.shapes], ['walk', walk?.tiles || 0, prev.walk]]
+        .filter(([t, n, old]) => TYPES.has(t) && old > 0 && n < old / 2 && !failed.has(t));
+      if (drop.length) { drop.forEach(([t]) => failed.add(t)); const m = 'résultat incomplet : ' + drop.map(([t, n, old]) => `${t} ${n} contre ${old} avant`).join(', '); console.error(cc + ' : ' + m); st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + m; }
+      if (pfaedle?.fails?.length) { failed.add('pfaedle'); st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + 'pfaedle incomplet : ' + pfaedle.fails.join(' ; '); }
+      if (failed.size) { const m = 'ancien moteur conservé, relance « Mettre à jour »'; console.error(`${cc} : échec (${[...failed].join(', ')}), ${m}`);
+        st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + m;
+        streets.clear(); places.clear(); filtP.delete(cc); if (existsSync(`/tmp/geo-${cc}-f.osm.pbf`)) rmSync(`/tmp/geo-${cc}-f.osm.pbf`);
+        continue; }
+      PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
+      const wc = await writeCountry(B, cc, prev);
       wc.types = [...TYPES].filter((t) => !failed.has(t)); const pfKeep = !TYPES.has('pfaedle') && (index.countries[cc]?.types || []).includes('pfaedle') && !((cfg.remove || {})[cc] || []).includes('pfaedle'); if (pfKeep) wc.types.push('pfaedle'); /* v423 : tracés existants conservés */
       index.countries[cc] = { ...wc, ...(euActive ? { eu: true, euSig } : {}), ...(fp && !failed.size ? { fp } : {}), colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, sizes: { ...(wc.sizes || {}), ...(colorsB ? { colors: colorsB } : {}), ...(shapes?.bytes ? { shapes: shapes.bytes } : {}), ...(pfaedle?.bytes ? { pfaedle: pfaedle.bytes } : ((TYPES.has('pfaedle') || pfKeep) && index.countries[cc]?.sizes?.pfaedle ? { pfaedle: index.countries[cc].sizes.pfaedle } : {})), ...(walk?.bytes ? { walk: walk.bytes } : {}) }, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
       await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
+      /* v429 : suppressions seulement maintenant que le nouveau moteur est publié */
+      { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); }
+      if (!TYPES.has('walk')) { const W = await import('./walk.mjs'); await W.removeWalk(B, cc).catch(() => {}); }
+      if (!TYPES.has('pfaedle') && ((cfg.remove || {})[cc] || []).includes('pfaedle')) await removePrefix(B, `geo/${cc}/pfaedle/`).catch(() => {}); /* v423 : décochage explicite seulement */
       console.log(`${cc} : indexation totale ${Math.round((Date.now() - ccT0) / 1000)} s`); /* v424 : durées par pays dans le journal du run */
       st.done.push(cc); st.cpct = 100;
-    } catch (e) { const why = e.cause?.code || e.cause?.message || ''; const msg = (st.cstep ? st.cstep + ' : ' : '') + e.message + (why ? ' (' + why + ')' : ''); console.error(`${cc} : ${msg}`, e); st.errors[cc] = msg; streets.clear(); places.clear(); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); }
+    } catch (e) { const why = e.cause?.code || e.cause?.message || ''; const msg = (st.cstep ? st.cstep + ' : ' : '') + e.message + (why ? ' (' + why + ')' : '') + (index.countries[cc]?.eng ? ' — ancien moteur conservé' : ''); /* v429 */ console.error(`${cc} : ${msg}`, e); st.errors[cc] = msg; streets.clear(); places.clear(); filtP.delete(cc); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); if (existsSync(`/tmp/geo-${cc}-f.osm.pbf`)) rmSync(`/tmp/geo-${cc}-f.osm.pbf`); }
   }
   if (euActive) { const failedCC = euCountries.filter((c) => st.errors[c]);
     index.countries.EU = { ...(index.countries.EU || {}), at: new Date().toISOString(), types: euTypes, pending: euPending, skipped: euSkipped, euDone: euCountries.filter((c) => st.done.includes(c)).length, euTotal: euCountries.length };
@@ -557,4 +598,4 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const { r2Buckets } = await import('./r2.mjs');
   main(await r2Buckets()).catch((e) => { console.error(e); process.exit(1); });
 }
-export const _test = { addAddr, addPlace, writeCountry, lv95 };
+export const _test = { addAddr, addPlace, writeCountry, lv95, setTypes: (t) => { TYPES = new Set(t); } }; /* v429 : setTypes pour tester la garde anti-écrasement */
