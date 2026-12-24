@@ -201,7 +201,7 @@
      Garde anti-boucle : cfg/pub_launch garde la version déjà lancée en
      automatique ; tant que la signature n'a pas rattrapé, on ne relance pas.
      Le bouton manuel, lui, peut toujours relancer. */
-  const PUB_VER = 'v447'; /* v447 : déjà installé sauté par fichier */ /* v444 : garde base couleurs dans le commun */ /* v441 : suppressions R2 vérifiées (statut + relecture), échecs nommés dans le journal */ /* v440 : anciens groupés régions détectés par en-tête et supprimables au bouton Nettoyage même pays coché, commun publié requis */ /* v439 : groupés sans duplication (commun pays séparé, régions geo seules) + nettoyage complet des désélectionnés */ /* v438 : aligné sur la signature publish.js v437 (oublié en v437, resté v425 : le lancement automatique ne partait jamais, les groupés orphelins n'étaient pas supprimés) */
+  const PUB_VER = 'v455'; /* v455 : bundle régions */ /* v447 : déjà installé sauté par fichier */ /* v444 : garde base couleurs dans le commun */ /* v441 : suppressions R2 vérifiées (statut + relecture), échecs nommés dans le journal */ /* v440 : anciens groupés régions détectés par en-tête et supprimables au bouton Nettoyage même pays coché, commun publié requis */ /* v439 : groupés sans duplication (commun pays séparé, régions geo seules) + nettoyage complet des désélectionnés */ /* v438 : aligné sur la signature publish.js v437 (oublié en v437, resté v425 : le lancement automatique ne partait jamais, les groupés orphelins n'étaient pas supprimés) */
   async function publicationState() {
     const sig = (await CFG.get('pub_sig').catch(() => null)) || '';
     const published = (sig.match(/^v\d+/) || [null])[0];
@@ -441,7 +441,7 @@
         total += o.size; count++;
         const k = o.key, id = k.startsWith('gtfs/') ? k.slice(5).replace(/\.zip$/, '') : k.startsWith('idx/') ? k.split('/')[1] : null;
         by[k.startsWith('gtfs/') ? 'gtfs' : k.startsWith('idx/') ? 'index' : k.startsWith('geo/') ? 'geo' : k.startsWith('rt/') ? 'rt' : k.startsWith('cfg/') ? 'config' : k.startsWith('pub/') ? 'pub' : 'autre'] += o.size;
-        const dk = k.startsWith('pub/region/') ? 'pub/region (groupés régions)' : k.startsWith('pub/country/') ? 'pub/country (groupés pays)' : k.startsWith('pub/') ? 'pub/ (listes, recherche arrêts)' : k.split('/')[0] + '/';
+        const dk = /^pub\/country\/[A-Z]{2}-regions\.bin$/.test(k) ? 'pub/country (bundle régions réunies)' : /^pub\/country\/[A-Z]{2}-common\.bin$/.test(k) ? 'pub/country (commun pays)' : k.startsWith('pub/region/') ? 'pub/region (groupés régions)' : k.startsWith('pub/country/') ? 'pub/country (listes pays)' : k === 'pub/stops.json' ? 'pub/stops (recherche arrêts)' : k.startsWith('pub/') ? 'pub/ (listes sources)' : k.split('/')[0] + '/'; /* v455 détail exact */
         if (dk.startsWith('pub/') || !['gtfs/','idx/','geo/','rt/','cfg/'].includes(dk)) { const d = detail[dk] ||= { b: 0, n: 0 }; d.b += o.size; d.n++; }
         if (id) per[id] = (per[id] || 0) + o.size;
         if (k.startsWith('idx/')) { perN[id] = (perN[id] || 0) + 1; const m = /^idx\/[^/]+\/o\/([^/]+)\.json$/.exec(k); if (m) (oF[id] ||= []).push([m[1].replace(/[~@].*$/, ''), o.size]); }
@@ -494,8 +494,8 @@
         } else if ((m = /^pub\/region\/([A-Z]{2})_(-?\d+_-?\d+)\.bin$/.exec(k))) {
           if (!sel.has(m[1]) || !regsOf(m[1]).has(m[2])) add('Groupés régions désélectionnés / orphelins', o);
           else regionCand.push([m[1], o]); /* v440 : pays coché, ancien format à vérifier par en-tête */
-        } else if ((m = /^pub\/country\/([A-Z]{2})(-common)?\.(bin|json)$/.exec(k))) {
-          if (m[2] && m[3] === 'bin') commonCcs.add(m[1]); /* v440 : nouveau format publié pour ce pays */
+        } else if ((m = /^pub\/country\/([A-Z]{2})(-common|-regions)?\.(bin|json)$/.exec(k))) { /* v455 bundle gardé si pays coché */
+          if (m[2] === '-common' && m[3] === 'bin') commonCcs.add(m[1]); /* v440 : nouveau format publié pour ce pays */
           if (m[3] === 'bin' && !m[2]) add('Anciens groupés pays entiers (format v439)', o);
           else if (!feedCcs.has(m[1]) && !sel.has(m[1])) add('Groupés pays désélectionnés', o);
         } } } while (cursor);

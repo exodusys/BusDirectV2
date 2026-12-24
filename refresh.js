@@ -542,7 +542,7 @@ export async function cleanOrphans(env, log = () => {}) {
     const ccs = [...new Set([...cfg.map((f) => String(f.country || '').toUpperCase()), ...Object.keys(geoIndex.countries)].filter((c) => /^[A-Z]{2}$/.test(c) && c !== 'EU'))];
     for (const cc of ccs) { keep.add(`pub/country/${cc}.json`);
       const regs = geoIndex.countries[cc]?.regs || [];
-      keep.add(`pub/country/${cc}-common.bin`); /* v439 : ancien groupé pays entier = orphelin */
+      keep.add(`pub/country/${cc}-common.bin`); keep.add(`pub/country/${cc}-regions.bin`); /* v455 */ /* v439 : ancien groupé pays entier = orphelin */
       for (const rk of regs) keep.add(`pub/region/${cc}_${rk}.bin`); }
   } else keepPrefix.push('pub/country/', 'pub/region/', 'geo/EU/'); /* index illisible : rien de supprimé */
   const installed = new Set(cfg.map((f) => f.id)), doomed = [];

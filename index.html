@@ -4,7 +4,7 @@
 (function(){ const K='bd_calls', KM='bd_calls_m', day=(()=>{ const d=new Date(), z=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()) })(), mon=day.slice(0,7); /* dates locales (pas UTC) */ let D,M; try{ D=JSON.parse(localStorage.getItem(K)||'null'); M=JSON.parse(localStorage.getItem(KM)||'null') }catch{} if(!D||D.day!==day) D={day,w:{},r:{}}; if(!M||M.mon!==mon) M={mon,w:{},r:{}}; const wk=(()=>{ const d=new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate()-((d.getDay()+6)%7)); const z=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()) })(); let W; try{ W=JSON.parse(localStorage.getItem('bd_calls_w')||'null') }catch{} if(!W||W.wk!==wk) W={wk,w:{},r:{}}; // semaine : du lundi au dimanche
   const S={w:{},r:{}, t0:Date.now(), list:[]}; window.bdCalls={S,D,W,M};
   const cat=(u)=>{ let x; try{ x=new URL(u,location.href) }catch{ return null } const h=x.hostname, p=decodeURIComponent(x.pathname);
-    const r2k=(k)=>k==='pub/start.json'?'Démarrage groupé (listes, index, manifestes)':k==='rt/all.pb'?'Temps réel groupé':/^idx\/[^/]+\/meta\.json/.test(k)?'Index des horaires (meta.json)':/^idx\/[^/]+\/o\//.test(k)?'Moteur des horaires':/^idx\//.test(k)?'Autres fichiers d’horaires':/^geo\/index\.json/.test(k)?'Liste des pays (adresses)':/^geo\/[^/]+\/manifest/.test(k)?'Manifeste adresses & lieux':/^geo\/[^/]+\/o\/.*\.bin/.test(k)?'Moteur adresses & lieux':/^geo\//.test(k)?'Autres fichiers adresses':/^pub\//.test(k)?'Liste des sources (pub)':/^rt\//.test(k)?'Copies temps réel':/^cfg\//.test(k)?'Configuration':k.split('/')[0]||'autre';
+    const r2k=(k)=>k==='pub/start.json'?'Démarrage groupé (listes, index, manifestes)':k==='rt/all.pb'?'Temps réel groupé':/^idx\/[^/]+\/meta\.json/.test(k)?'Index des horaires (meta.json)':/^idx\/[^/]+\/o\//.test(k)?'Moteur des horaires':/^idx\//.test(k)?'Autres fichiers d’horaires':/^geo\/index\.json/.test(k)?'Liste des pays (adresses)':/^geo\/[^/]+\/manifest/.test(k)?'Manifeste adresses & lieux':/^geo\/[^/]+\/o\/.*\.bin/.test(k)?'Moteur adresses & lieux':/^geo\//.test(k)?'Autres fichiers adresses':/^pub\/country\/[A-Z]{2}-common\.bin$/.test(k)?'Groupé pays (commun)':/^pub\/country\/[A-Z]{2}-regions\.bin$/.test(k)?'Groupé régions réunies':/^pub\/region\//.test(k)?'Groupé région':k==='pub/stops.json'?'Recherche d’arrêts (groupée)':/^pub\/(feeds|search)\.json$/.test(k)?'Liste des sources':/^pub\/country\/[A-Z]{2}\.json$/.test(k)?'Listes du pays':/^pub\//.test(k)?'Autres fichiers pub':/^rt\//.test(k)?'Copies temps réel':/^cfg\//.test(k)?'Configuration':k.split('/')[0]||'autre';
     if(/r2\.dev$/.test(h)||/r2\.cloudflarestorage/.test(h)) return ['r',r2k(p.replace(/^\//,''))];
     return null };
   const add=(u)=>{ const c=cat(u); if(!c) return; try{ S.list.push(decodeURIComponent(new URL(u,location.href).pathname.replace(/^\//,''))) }catch{} const [k,n]=c; S[k][n]=(S[k][n]||0)+1; D[k][n]=(D[k][n]||0)+1; W[k][n]=(W[k][n]||0)+1; M[k][n]=(M[k][n]||0)+1; clearTimeout(add._t); add._t=setTimeout(()=>{ try{ localStorage.setItem(K,JSON.stringify(D)); localStorage.setItem(KM,JSON.stringify(M)); localStorage.setItem('bd_calls_w',JSON.stringify(W)) }catch{} },1500) };
@@ -133,7 +133,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
    - demandes simultanées du même fichier : une seule demande réseau */
 (()=>{ const F=window.fetch.bind(window), INF=new Map(), DEFAULT_TTL=2*864e5, CN='bd-small',
   RJ=/\/(geo\/EU\/colors\.json|geo\/index\.json|geo\/[^/?]+\/manifest\.json|idx\/[^/?]+\/(meta|search)\.json|pub\/(feeds|search|start|stops)\.json)(\?|$)/, RB=/\/geo\/[A-Z]{2}\/o\/[0-9a-f]+\.bin(\?|$)/, RP=/\/geo\/[A-Z]{2}\/pfaedle\/[^/?]+\/(shapes-index\.json\.br|reg\/[0-9]+_[0-9]+\.br)(\?|$)/, /* pack régional pfaedle + son index : gardés dans le téléphone selon la durée Sources, sinon ~3,9 Mo retéléchargés à chaque ouverture (Genève mesurée le 2026-12-20) */
-  RC=/\/pub\/country\/[A-Z]{2}\.json(\?|$)/, RR=/\/pub\/(region\/[A-Z]{2}_-?[0-9]+_-?[0-9]+|country\/[A-Z]{2})\.bin(\?|$)/ /* v331 : fichier pays unique, même cache que le fichier régional */; /* v316 : groupé pays (v314) et fichier régional (v315) gardés selon la durée Sources, sinon retéléchargés à chaque ouverture. Leur 404 n'est jamais gardé (voir get) : le fichier publié par l'indexation en cours doit rester visible dès sa parution. */
+  RC=/\/pub\/country\/[A-Z]{2}\.json(\?|$)/, RR=/\/pub\/(region\/[A-Z]{2}_-?[0-9]+_-?[0-9]+|country\/[A-Z]{2}(-common)?)\.bin(\?|$)/ /* v455 : commun cacheable (le regex ne le reconnaissait pas, retéléchargé à chaque visite) */ /* v331 : fichier pays unique, même cache que le fichier régional */; /* v316 : groupé pays (v314) et fichier régional (v315) gardés selon la durée Sources, sinon retéléchargés à chaque ouverture. Leur 404 n'est jamais gardé (voir get) : le fichier publié par l'indexation en cours doit rester visible dès sa parution. */
  const norm=u=>u.replace(/([?&])t=\d+&?/,'$1').replace(/([?&])cors=1&?/,'$1').replace(/[?&]$/,'');
  window.bdForgetR2=async u=>{ const k=norm(u); INF.delete(k); try{ const c=await caches.open(CN); await c.delete(k) }catch{} }; /* v367 : oublier copie téléphone + mémoire de visite */
  window.bdReleaseVisit=()=>{ for(const k of [...INF.keys()]) if(!/\/(pub\/(stops|search|start|feeds)\.json|geo\/EU\/colors\.json)(\?|$)/.test(k)) INF.delete(k) }; /* v449 : libération RAM 3 s après calcul, mais listes/stops gardés mémoïsés pour la visite (capture 24.12 18 h 58 : stops.json 6 fois) ; le reste relu du cache téléphone compressé, 0 appel */ /* v398 : réponses gardées en RAM pendant la visite oubliées après calcul ; la copie compressée du téléphone reste, relue localement sans appel R2 */
@@ -149,7 +149,9 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
    catch(e){ if(old) return unwrap(old); throw e } }
  let prT=0; async function prune(c){ if(Date.now()-prT<60e3) return; prT=Date.now(); try{ const all=await c.keys(), ks=all.filter(q=>RB.test(q.url)), kp=all.filter(q=>RP.test(q.url)), kg=all.filter(q=>RC.test(q.url)||RR.test(q.url));  /* au plus 40 fichiers adresses, 24 fichiers pfaedle (index + packs régionaux, packs en tronçons de 60 à 130 Ko mesurés le 2026-12-20) et 12 fichiers groupés pays/régionaux (v316) */
    const trim=async(list,max)=>{ const L=await Promise.all(list.map(async q=>[q,+((await c.match(q))?.headers.get('X-BD-At')||0)])); L.sort((a,b)=>a[1]-b[1]); for(const [q] of L.slice(0,Math.max(0,list.length-max))) await c.delete(q) }; const ke=all.filter(q=>/\/idx\/[^/]+\/o\//.test(q.url)); await trim(ke,8); /* v386 : retour v373, 8 sections moteur gardées sur le téléphone (Chris) */ /* v372 : 4 sections, les 2 semaines + base, sinon retéléchargement à chaque ouverture */
-   await trim(ks,40); await trim(kp,24); await trim(kg,12) }catch{} }
+   for(const q of all) if(/\/pub\/country\/[A-Z]{2}\.bin(\?|$)/.test(q.url)) await c.delete(q); /* v455 : ancien groupé pays entier (avant v439) supprimé du téléphone, remplacé par commun+régions */
+   const ttl=phoneCacheTtl(); for(const q of kg){ const at=+((await c.match(q))?.headers.get('X-BD-At')||0); if(at&&Date.now()-at>ttl) await c.delete(q) } /* v455 : groupés périmés (durée Sources) nettoyés */
+   await trim(ks,40); await trim(kp,24); await trim(kg,24) }catch{} }
  try{ caches.open(CN).then(c=>prune(c)).catch(()=>{}) }catch{} /* v361 : purge des anciennes sections moteur dès l'ouverture */
  window.fetch=function(u,o){ try{ const url=typeof u==='string'?u:(u&&u.url)||''; const m=(o&&o.method)||(u&&u.method)||'GET';
    const hd=o&&o.headers, range=hd&&(typeof hd.get==='function'?hd.get('Range'):hd.Range||hd.range), hasRange=!!range;
@@ -214,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00450'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00455'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -336,11 +338,11 @@ async function bdRegionLoad(){
     const pts=dests.flatMap(d=>[d,d&&d.stop]).filter(x=>x&&isFinite(x.lat)&&isFinite(x.lon));
     if(!pts.length) return null;
     const sig=pts.map(p=>p.lat.toFixed(3)+','+p.lon.toFixed(3)).sort().join(';');
-    let byCc=null, searchList=null, binSizes={}; /* v420 : tailles groupés publiées, choix pays/régions sans appel */
-    try{ const m=JSON.parse(localStorage.getItem('bd_country_targets')||'null'); if(m&&m.sig===sig&&m.v===439){ byCc=m.byCc; binSizes=m.binSizes||{} } }catch{} /* v351 : ancienne correspondance par bbox fausse, jetée */
+    let byCc=null, searchList=null, binSizes={}, binOff={}; /* v455 : positions régions dans le bundle */ /* v420 : tailles groupés publiées, choix pays/régions sans appel */
+    try{ const m=JSON.parse(localStorage.getItem('bd_country_targets')||'null'); if(m&&m.sig===sig&&m.v===455){ byCc=m.byCc; binSizes=m.binSizes||{}; binOff=m.binOff||{} } }catch{} /* v351 : ancienne correspondance par bbox fausse, jetée */
     if(!byCc){
       const list=await bdFullList('pub/search.json'); if(!list) return null; /* v435 : idem */
-      searchList=list; byCc={}; for(const x of list||[]) if(x.c&&x.bin) binSizes[String(x.c).toUpperCase()]=x.bin;
+      searchList=list; byCc={}; for(const x of list||[]) if(x.c&&x.bin){ binSizes[String(x.c).toUpperCase()]=x.bin; if(x.bin.o) binOff[String(x.c).toUpperCase()]=x.bin.o }
       const hasRegs=(list||[]).some(x=>Array.isArray(x.regs)); /* v351 : voir bdCountryLoad, bbox fausses */
       for(const x of list||[]){ const b=x.bbox; if(!x.c) continue;
         for(const pt of pts){ const rk=Math.floor(pt.lat*2)+'_'+Math.floor(pt.lon*2);
@@ -348,7 +350,7 @@ async function bdRegionLoad(){
           if(ok){ const cc=String(x.c).toUpperCase();
             (byCc[cc]=byCc[cc]||[]); if(!byCc[cc].includes(rk)) byCc[cc].push(rk); } } }
       if(!Object.keys(byCc).length) return null;
-      try{ localStorage.setItem('bd_country_targets',JSON.stringify({sig,byCc,binSizes,v:439})) }catch{}
+      try{ localStorage.setItem('bd_country_targets',JSON.stringify({sig,byCc,binSizes,binOff,v:455})) }catch{}
     }
     const sections=new Map(), files={}; let absorbAt=0;
     const absorb=async buf=>{
@@ -401,7 +403,37 @@ async function bdRegionLoad(){
         if(r&&r.ok&&await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false)) return true;
         return false };
       let done=await fetchBin('pub/country/'+cc+'-common.bin');
-      if(done){ for(const rk of rks) await fetchBin('pub/region/'+cc+'_'+rk+'.bin'); }
+      if(done){ /* v455 (capture 24.12 20 h 26 : commun + 7 régions = 8 appels pub) :
+         régions concernées des parcours sauvegardés réunies en UN appel Range
+         multiple sur pub/country/<cc>-regions.bin (positions publiées dans
+         pub/search.json), seuls les octets des régions concernées voyagent,
+         aucun voisin. Chaque région reçue est gardée dans le cache téléphone
+         sous son nom habituel : visite suivante 0 appel. Si R2 ignore le
+         Range multiple (réponse 200 fichier entier), corps annulé avant
+         lecture, repli régions une par une et choix gardé pour ne pas
+         réessayer. Sans positions publiées (ancienne publication), repli
+         une par une comme avant. */
+        const offs=binOff[cc]||{}, want=rks.filter(rk=>Array.isArray(offs[rk]));
+        let bundled=false;
+        if(want.length>1&&localStorage.getItem('bd_multirange')!=='0'){
+          try{ const ranges=want.map(rk=>offs[rk]).sort((a,b)=>a[0]-b[0]);
+            const expect=ranges.reduce((t,[,l])=>t+l,0);
+            const r=await fetch(r2url('pub/country/'+cc+'-regions.bin'),{mode:'cors',credentials:'omit',headers:{Range:'bytes='+ranges.map(([o,l])=>o+'-'+(o+l-1)).join(',')}});
+            const ct=r.headers.get('Content-Type')||'';
+            if(r.status===206&&/multipart\/byteranges/i.test(ct)){
+              const buf=new Uint8Array(await r.arrayBuffer()), txt=new TextDecoder('latin1').decode(buf);
+              const bd=(/boundary="?([^";]+)"?/.exec(ct)||[])[1]; let got=0;
+              if(bd) for(const part of txt.split('--'+bd)){ const m=/Content-Range:\s*bytes\s+(\d+)-(\d+)\//i.exec(part); if(!m) continue;
+                const rk=want.find(k=>offs[k][0]===+m[1]&&offs[k][1]===+m[2]-+m[1]+1); if(!rk) continue;
+                const hs=part.indexOf('\r\n\r\n'); if(hs<0) continue;
+                const start=txt.indexOf(part)+hs+4, sec=buf.subarray(start,start+offs[rk][1]);
+                if(sec.length===offs[rk][1]&&await absorb(sec.slice()).catch(()=>false)){ got++;
+                  try{ const c=await caches.open('bd-small'); await c.put(r2url('pub/region/'+cc+'_'+rk+'.bin'),new Response(sec.slice(),{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now()),'X-BD-Whole':'1'}})) }catch{} } }
+              bundled=got===want.length; if(bundled) try{ localStorage.setItem('bd_multirange','1') }catch{} }
+            else { try{ await r.body?.cancel() }catch{} if(r.status===200) try{ localStorage.setItem('bd_multirange','0') }catch{} }
+          }catch{} }
+        if(!bundled) for(const rk of rks) await fetchBin('pub/region/'+cc+'_'+rk+'.bin');
+        else for(const rk of rks) if(!want.includes(rk)) await fetchBin('pub/region/'+cc+'_'+rk+'.bin'); }
       else { let doneRegions=0;
         for(const rk of rks) if(await fetchBin('pub/region/'+cc+'_'+rk+'.bin')) doneRegions++;
         if(doneRegions<rks.length) await fetchBin('pub/country/'+cc+'.bin'); }
@@ -1922,12 +1954,14 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
     let cf=0, nf=0, cats={horaires:0,adresses:0,autre:0}, det={}, KIND=null; const FILES=[];
     let others=[]; try{ for(const n of await caches.keys()) if(!/^bd[-_]/i.test(n)) others.push('cache « '+n+' »') }catch{}
     try{ for(const d of (await indexedDB.databases?.())||[]) others.push('base « '+d.name+' »') }catch{}
+    let cleanedOld=0, cleanedBytes=0; /* v455 : anciens groupés pays entiers supprimés avant comptage */
     try{ if(self.caches){ for(const name of (await caches.keys()).filter(n=>/^bd[-_]/i.test(n))){ const c=await caches.open(name);
+      for(const req of await c.keys()) if(/\/pub\/country\/[A-Z]{2}\.bin(\?|$)/.test(req.url)){ const r0=await c.match(req); cleanedBytes+=+(r0?.headers.get('content-length')||0); if(await c.delete(req)) cleanedOld++ }
       for(const req of await c.keys()){ const r=await c.match(req); if(!r) continue; let n=+(r.headers.get('content-length')||0); if(!n){ try{ n=(await r.clone().blob()).size }catch{} }
-        cf+=n; nf++; const u=req.url; if(/\/idx\//.test(u)) cats.horaires+=n; else if(/\/geo\//.test(u)) cats.adresses+=n; else cats.autre+=n;
+        cf+=n; nf++; const u=req.url; if(/\/idx\//.test(u)) cats.horaires+=n; else if(/\/geo\//.test(u)||/\/pub\/(region\/|country\/[A-Z]{2}-(common|regions)\.bin)/.test(u)) cats.adresses+=n; else cats.autre+=n; /* v455 : groupés commun/régions = adresses & lieux (capture 24.12 : Autres 34,9 Mo, Adresses vide) */
         // détail par type de fichier
         const m=/(idx\/[^?#]+\.json)/.exec(decodeURIComponent(u)), key=m&&m[1];
-        let ty=/\/geo\//.test(u)?'geo':/meta\.json/.test(u)?'meta':/search\.json/.test(u)?'search':/\/rt\/|realtime|\.pb/.test(u)?'rt':/feeds\.json|\/pub\//.test(u)?'pub':'idx';
+        let ty=/\/pub\/country\/[A-Z]{2}-common\.bin/.test(u)?'common':/\/pub\/country\/[A-Z]{2}-regions\.bin/.test(u)?'regions':/\/pub\/region\//.test(u)?'region':/\/pub\/stops\.json/.test(u)?'stops':/\/geo\//.test(u)?'geo':/meta\.json/.test(u)?'meta':/\/pub\/(feeds|search)\.json/.test(u)?'pub':/search\.json/.test(u)?'search':/\/rt\/|realtime|\.pb/.test(u)?'rt':/\/pub\//.test(u)?'pubother':'idx'; /* v455 : détail exact, plus tout pub en Liste des sources */
         if(ty==='idx'&&key){ try{ KIND=KIND||await (await localApi()).kindsOf(); ty=KIND.get(key)||'ancien' }catch{ ty='ancien' } }
         (det[ty]||(det[ty]={n:0,b:0})).n++; det[ty].b+=n; if(/\/idx\//.test(u)&&!/bd-range\.local/.test(u)) FILES.push({req,u,n,cache:name,at:+(r.headers.get('X-BD-At')||0),ty}) /* morceaux du fichier unique : section « 📦 » (jamais proposés à la suppression ici) */ } } } }catch{}
     let tot=null, quota=null; try{ const e=await navigator.storage?.estimate?.(); if(e){ tot=e.usage; quota=e.quota } }catch{}
@@ -1936,9 +1970,9 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
     D.innerHTML=`<b>Téléchargé de Cloudflare : ${fmtMo(cf)}</b> (${nf.toLocaleString('fr-CH')} fichiers)<br>`+
       `· Horaires (arrêts, départs, courses, calendriers) : ${fmtMo(cats.horaires)}<br>· Adresses, lieux, tracés, chemins à pied : ${fmtMo(cats.adresses)}${cats.autre?`<br>· Autres : ${fmtMo(cats.autre)}`:''}<br>`+
       `· Données gardées 90 jours (couleurs, quais…) : ${fmtMo(ls)}`+(tot!=null?`<br>Total utilisé par le site exodusys.github.io sur le téléphone : <b>${fmtMo(tot)}</b>${quota?' sur '+fmtMo(quota)+' disponibles':''}<br><span style="opacity:.75">Ce total est calculé par iOS pour tout le site (toutes tes apps sur exodusys.github.io, ex. Météo Pro) et inclut le cache web de Safari et des marges d’iOS : il ne baisse pas forcément tout de suite après « Vider ».${others.length?' Autres données présentes : '+esc(others.slice(0,6).join(', '))+'.':''}</span>`:'');
-    { const L={moteur:'⚡ Moteur rapide (horaires, arrêts, lignes, courses)',meta:'Index des sources (meta.json)',pub:'Liste des sources',search:'Recherche d’arrêts par nom',rt:'Temps réel (retards)',geo:'Tracés, adresses, chemins à pied',b:'Anciens fichiers de courses (secours)',t:'Anciens fichiers d’arrêts par zone (secours)',D:'Anciens fichiers de départs par zone (secours)',c:'Calendriers (secours)',ancien:'Restes d’anciens index (inutilisés)'};
+    { const L={moteur:'⚡ Moteur rapide (horaires, arrêts, lignes, courses)',meta:'Index des sources (meta.json)',common:'🧩 Groupé pays (commun : listes, semaine, couleurs, base adresses)',regions:'🧩 Groupé régions réunies',region:'🧩 Groupés régions (adresses, tracés, marche)',stops:'Recherche d’arrêts (groupée)',pub:'Liste des sources',pubother:'Autres fichiers pub',search:'Recherche d’arrêts par nom',rt:'Temps réel (retards)',geo:'Tracés, adresses, chemins à pied',b:'Anciens fichiers de courses (secours)',t:'Anciens fichiers d’arrêts par zone (secours)',D:'Anciens fichiers de départs par zone (secours)',c:'Calendriers (secours)',ancien:'Restes d’anciens index (inutilisés)'};
       const rows=Object.entries(det).sort((a,b)=>b[1].b-a[1].b).map(([k,v])=>`· ${L[k]||k} : ${fmtMo(v.b)} (${v.n} fichier${v.n>1?'s':''})`);
-      if(rows.length) D.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>📂 Détail des fichiers</b><br>'+rows.join('<br>')+'</div>') }
+      if(rows.length) D.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>📂 Détail des fichiers</b><br>'+rows.join('<br>')+(cleanedOld?`<br><span style="opacity:.7">${cleanedOld} ancien(s) groupé(s) pays entier(s) supprimé(s) automatiquement (${fmtMo(cleanedBytes)})</span>`:'')+'</div>') }
     // Moteur rapide : fichier utilisé aujourd'hui, période couverte et date de téléchargement dans le téléphone
     try{ const run=await localApi(), E=await (run.engineInfo?run.engineInfo():[]), c=await r2Cache(), dd=y=>{ y=String(y); return y.slice(6)+'.'+y.slice(4,6)+'.'+y.slice(0,4) };
       if(E&&E.length){ let h='<div style="margin-top:8px"><b>⚡ Moteur rapide</b>';
