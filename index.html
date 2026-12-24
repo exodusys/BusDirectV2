@@ -206,7 +206,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 <script>(function(){try{var t=localStorage.getItem('bd_tab');if(!t||t==='horaires')return;var v=document.getElementById('v-'+t),b=document.querySelector('#tabs button[data-v="'+t+'"]');if(!v||!b||b.offsetParent===null)return;document.querySelectorAll('.view').forEach(function(e){e.classList.toggle('active',e===v)});document.querySelectorAll('#tabs button').forEach(function(e){e.classList.toggle('active',e===b)});var st=document.createElement('style');st.id='bootNoAnim';st.textContent='.view{animation:none!important}';document.head.appendChild(st);addEventListener('load',function(){setTimeout(function(){st.remove()},400)})}catch(e){}})();</script>
 
 
-<div id="mapView"><div id="map"></div><div class="map-bar glass"><button class="map-btn" onclick="closeMap()">✕</button><div class="t"><span id="mapTitle"></span><small id="mapSub"></small></div><div class="map-rcol"><button type="button" class="home-btn" onclick="goHome()" aria-label="Accueil — revenir aux dalles" title="Revenir aux dalles"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9v12h5v-7h4v7h5V9"/></svg></button><button type="button" id="mapAl" class="leg-al map-al-btn" aria-label="Infos trafic" style="display:none"></button></div></div><div class="map-ctrl glass"><button class="map-btn" id="btnFollow" onclick="toggleFollowVeh()" title="Suivre le véhicule" style="display:none">🚌</button><button class="map-btn" id="btnTheme" onclick="toggleMapTheme()">🌙</button><button class="map-btn" id="btnBld" onclick="toggleBuildings()" title="Bâtiments 3D">🏢</button><button class="map-btn" id="btn3d" onclick="toggle3D()" style="font-size:13px;font-weight:800">3D</button><button class="map-btn" onclick="mapFit(true)">⤢</button></div><div class="map-steps glass" id="mapSteps"></div><div class="walk-card glass" id="walkCard"><div class="row between"><div><b id="walkTitle">Marche jusqu'à l'arrêt</b><div class="muted" id="walkInfo" style="font-size:13px"></div></div><button class="btn sm" id="walkBtn" onclick="toggleNav()">▶︎ Lancer</button></div></div></div><div id="infoView" class="info-view"><div class="info-sheet glass"><div class="info-head"><b>Informations</b><button class="map-btn" onclick="toggleInfo(false)">✕</button></div><div class="info-body"><h4>🕒 Horaires</h4><ul><li><b>Appui court sur une dalle</b> : prochains trajets depuis ta position vers cette destination.</li><li><b>Appui long puis glisser</b> d'une dalle vers une autre : trajets entre ces deux destinations. Une ligne relie les deux dalles tant que la paire est sélectionnée.</li><li><b>Date et heure</b> : le champ en haut de la liste permet de choisir un autre horaire. « Maintenant » revient à l'heure actuelle.</li><li><b>Chaque trajet</b> : ligne et direction, arrêt et quai, compte à rebours, heure de départ, durée, marche et changements, heure d'arrivée. Les retards s'affichent en orange, les déviations en cours dans un bandeau.</li><li><b>Toucher un trajet</b> pour voir le détail, l'ouvrir sur la carte ou le suivre.</li><li><b>Liste des parcours</b> : elle s'ouvre sur sa propre page, en plein écran. Pour revenir aux dalles, touche ‹ ou glisse depuis le bord gauche de l'écran vers la droite.</li><li>Quitter une liste arrête son actualisation et remet l'heure sur « Maintenant ».</li><li><b>Plus de trajets</b> : en bas de la liste, continue de faire défiler jusqu'à ce que les quatre barres s'allument.</li></ul><h4><svg class="map-ic" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M20.5 3l-.16.03L15 5.1 9 3 3.36 4.9c-.21.07-.36.25-.36.48V20.5c0 .28.22.5.5.5l.16-.03L9 18.9l6 2.1 5.64-1.9c.21-.07.36-.25.36-.48V3.5c0-.28-.22-.5-.5-.5zM15 19l-6-2.11V5l6 2.11V19z"/></svg> Carte</h4><ul><li>Parcours complet dans les couleurs des lignes, marches en pointillés bleus, arrêts avec quai ou voie.</li><li>Position du véhicule (temps réel si disponible, sinon estimée) et son trajet en tirets jusqu'à ton arrêt.</li><li><b>Marche</b> : touche le bandeau de marche pour ouvrir une marche à pied seule, avec escaliers et ascenseurs.</li><li><b>Lancer</b> : marche guidée vers l'arrêt, orientée dans ton sens de marche. Tu peux déplacer ou zoomer, la carte se recentre après 3 s.</li><li>Boutons à droite : clair/sombre, bâtiments 3D, vue 3D/2D, vue d'ensemble.</li></ul><h4>🔖 Suivis</h4><ul><li>« Suivre » enregistre un trajet. L'onglet apparaît avec une pastille indiquant le nombre de suivis. Touche un suivi pour le déplier.</li></ul><h4>🧭 Parcours</h4><ul><li>Recherche un arrêt, une adresse ou un lieu et ajoute-le à tes destinations. Pour une adresse, l'arrêt le plus proche est utilisé.</li></ul><h4>🚏 Itinéraires</h4><ul><li><b>Arrêt le plus proche</b> (activé par défaut) : pour une adresse ou un lieu, les trajets vont jusqu'à l'arrêt le plus proche, puis la marche finale jusqu'à l'adresse est ajoutée au trajet, dans la liste comme sur la carte.</li><li><b>Désactivé</b> : tous les arrêts des environs sont acceptés, avec une marche jusqu'à la destination. Plus de choix de trajets, mais l'arrivée peut se faire à un autre arrêt.</li><li>Réglage dans Paramètres › Itinéraires.</li></ul><h4>🎫 Tickets</h4><ul><li>Tickets SMS de la région où tu te trouves. L'onglet n'apparaît que si un service SMS existe dans le canton où tu te trouves, et peut aussi être masqué dans les paramètres. Vérifie toujours le tarif auprès de l'opérateur.</li><li><b>Villes prises en compte</b> :<div id="smsCities" style="margin-top:4px"></div></li></ul><h4>⚙️ Paramètres</h4><ul><li>Style arrondi ou classique, thème, couleur d'accent, effet Liquid Glass, logo, fond d'écran, carte, itinéraires, tickets, localisation et mouvement/orientation.</li></ul><h4>📡 Sources de données</h4><p class="muted" style="font-size:12px" id="srcStat"></p><div id="srcList"></div><ul><li><b>swisstopo</b> (répertoire officiel des adresses de bâtiments) : adresses en Suisse et au Liechtenstein.</li><li><b>OpenStreetMap</b> (© contributeurs OpenStreetMap, ODbL) : adresses des autres pays, lieux et POI.</li><li><b>OpenFreeMap</b> : fond de carte.</li></ul><h4>🌍 Pays et régions couverts</h4><p class="muted" style="font-size:12px">Liste mise à jour automatiquement dès qu’un fichier GTFS est installé, mis à jour ou supprimé sur Cloudflare.</p><div id="countryList"></div><p class="muted" style="font-size:12px;margin-top:12px">Sources : catalogue BusDirect</p></div></div></div><div class="toast glass" id="toast"></div>
+<div id="mapView"><div id="map"></div><div class="map-bar glass"><button class="map-btn" onclick="closeMap()">✕</button><div class="t"><span id="mapTitle"></span><small id="mapSub"></small></div><div class="map-rcol"><button type="button" class="home-btn" onclick="goHome()" aria-label="Accueil — revenir aux dalles" title="Revenir aux dalles"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9v12h5v-7h4v7h5V9"/></svg></button><button type="button" id="mapAl" class="leg-al map-al-btn" aria-label="Infos trafic" style="display:none"></button></div></div><div class="map-ctrl glass"><button class="map-btn" id="btnFollow" onclick="toggleFollowVeh()" title="Suivre le véhicule" style="display:none">🚌</button><button class="map-btn" id="btnTheme" onclick="toggleMapTheme()">🌙</button><button class="map-btn" id="btnBld" onclick="toggleBuildings()" title="Bâtiments 3D">🏢</button><button class="map-btn" id="btn3d" onclick="toggle3D()" style="font-size:13px;font-weight:800">3D</button><button class="map-btn" onclick="mapFit(true)">⤢</button></div><div class="map-steps glass" id="mapSteps"></div><div class="walk-card glass" id="walkCard"><div class="row between"><div><b id="walkTitle">Marche jusqu'à l'arrêt</b><div class="muted" id="walkInfo" style="font-size:13px"></div></div><button class="btn sm" id="walkBtn" onclick="toggleNav()">▶︎ Lancer</button></div></div></div><div id="infoView" class="info-view"><div class="info-sheet glass"><div class="info-head"><b>Informations</b><button class="map-btn" onclick="toggleInfo(false)">✕</button></div><div class="info-body"><h4>🕒 Horaires</h4><ul><li><b>Appui court sur une dalle</b> : prochains trajets depuis ta position vers cette destination.</li><li><b>Appui long puis glisser</b> d'une dalle vers une autre : trajets entre ces deux destinations. Une ligne relie les deux dalles tant que la paire est sélectionnée.</li><li><b>Date et heure</b> : le champ en haut de la liste permet de choisir un autre horaire. « Maintenant » revient à l'heure actuelle.</li><li><b>Chaque trajet</b> : ligne et direction, arrêt et quai, compte à rebours, heure de départ, durée, marche et changements, heure d'arrivée. Les retards s'affichent en orange, les déviations en cours dans un bandeau.</li><li><b>Toucher un trajet</b> pour voir le détail, l'ouvrir sur la carte ou le suivre.</li><li><b>Liste des parcours</b> : elle s'ouvre sur sa propre page, en plein écran. Pour revenir aux dalles, touche ‹ ou glisse depuis le bord gauche de l'écran vers la droite.</li><li>Quitter une liste arrête son actualisation et remet l'heure sur « Maintenant ».</li><li><b>Plus de trajets</b> : en bas de la liste, continue de faire défiler jusqu'à ce que les quatre barres s'allument.</li></ul><h4><svg class="map-ic" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M20.5 3l-.16.03L15 5.1 9 3 3.36 4.9c-.21.07-.36.25-.36.48V20.5c0 .28.22.5.5.5l.16-.03L9 18.9l6 2.1 5.64-1.9c.21-.07.36-.25.36-.48V3.5c0-.28-.22-.5-.5-.5zM15 19l-6-2.11V5l6 2.11V19z"/></svg> Carte</h4><ul><li>Parcours complet dans les couleurs des lignes, marches en pointillés bleus, arrêts avec quai ou voie.</li><li>Position du véhicule (temps réel si disponible, sinon estimée) et son trajet en tirets jusqu'à ton arrêt.</li><li><b>Marche</b> : touche le bandeau de marche pour ouvrir une marche à pied seule, avec escaliers et ascenseurs.</li><li><b>Lancer</b> : marche guidée vers l'arrêt, orientée dans ton sens de marche. Tu peux déplacer ou zoomer, la carte se recentre après 3 s. Le parcours à pied n'est recalculé selon ta position que pendant la marche lancée ; sinon, aucun recalcul et le trait de l'itinéraire reste fixe.</li><li>Boutons à droite : clair/sombre, bâtiments 3D, vue 3D/2D, vue d'ensemble.</li></ul><h4>🔖 Suivis</h4><ul><li>« Suivre » enregistre un trajet. L'onglet apparaît avec une pastille indiquant le nombre de suivis. Touche un suivi pour le déplier.</li></ul><h4>🧭 Parcours</h4><ul><li>Recherche un arrêt, une adresse ou un lieu et ajoute-le à tes destinations. Pour une adresse, l'arrêt le plus proche est utilisé.</li></ul><h4>🚏 Itinéraires</h4><ul><li><b>Arrêt le plus proche</b> (activé par défaut) : pour une adresse ou un lieu, les trajets vont jusqu'à l'arrêt le plus proche, puis la marche finale jusqu'à l'adresse est ajoutée au trajet, dans la liste comme sur la carte.</li><li><b>Désactivé</b> : tous les arrêts des environs sont acceptés, avec une marche jusqu'à la destination. Plus de choix de trajets, mais l'arrivée peut se faire à un autre arrêt.</li><li>Réglage dans Paramètres › Itinéraires.</li></ul><h4>🎫 Tickets</h4><ul><li>Tickets SMS de la région où tu te trouves. L'onglet n'apparaît que si un service SMS existe dans le canton où tu te trouves, et peut aussi être masqué dans les paramètres. Vérifie toujours le tarif auprès de l'opérateur.</li><li><b>Villes prises en compte</b> :<div id="smsCities" style="margin-top:4px"></div></li></ul><h4>⚙️ Paramètres</h4><ul><li>Style arrondi ou classique, thème, couleur d'accent, effet Liquid Glass, logo, fond d'écran, carte, itinéraires, tickets, localisation et mouvement/orientation.</li></ul><h4>📡 Sources de données</h4><p class="muted" style="font-size:12px" id="srcStat"></p><div id="srcList"></div><ul><li><b>swisstopo</b> (répertoire officiel des adresses de bâtiments) : adresses en Suisse et au Liechtenstein.</li><li><b>OpenStreetMap</b> (© contributeurs OpenStreetMap, ODbL) : adresses des autres pays, lieux et POI.</li><li><b>OpenFreeMap</b> : fond de carte.</li></ul><h4>🌍 Pays et régions couverts</h4><p class="muted" style="font-size:12px">Liste mise à jour automatiquement dès qu’un fichier GTFS est installé, mis à jour ou supprimé sur Cloudflare.</p><div id="countryList"></div><p class="muted" style="font-size:12px;margin-top:12px">Sources : catalogue BusDirect</p></div></div></div><div class="toast glass" id="toast"></div>
 
 <script>
  
@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00434'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00436'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -274,6 +274,24 @@ function bdMapOn(){ try{ return localStorage.getItem('bd_show_map_btn')!=='0' }c
    Limite honnête : sans parcours ouvert ni fichier retéléchargé, l'app garde
    l'ancien état affiché. */
 const bdHasTiles=()=>{ try{ const d=JSON.parse(localStorage.getItem('bd_dests')||'[]'); return Array.isArray(d)&&d.length>0 }catch{ return false } };
+/* v435 : listes complètes des sources installées (pub/feeds.json, pub/search.json
+   sur R2), à ne pas confondre avec les copies filtrées du fichier groupé régional
+   (pays des parcours sauvegardés seulement, CH ici). Servies filtrées à la
+   résolution d'une destination hors pays sauvegardé (Berlin-Spandau, arrêt
+   fr-83582, capture 24.12 11 h 07 : sources:1/1, index absent, arrivée aucune
+   source, chaînes:0), elles faisaient déclarer la source SNCF absente sans
+   demande et le couloir Genève→Berlin ne voyait que la Suisse : ni FR, ni DE,
+   ni les intermédiaires. Lecture directe mémoïsée par visite (cache téléphone
+   selon durée Sources via l'intercepteur), seulement quand la destination, le
+   couloir ou la recherche toutes sources l'exige : parcours local inchangé. */
+const bdFullMemo=new Map();
+async function bdFullList(k){
+  let p=bdFullMemo.get(k);
+  if(!p){ p=(async()=>{ const r=await r2fetchDirectOnce(k,true); if(!r||!r.ok) return null;
+      const j=await r.json().catch(()=>null); return Array.isArray(j)?j:null })().catch(()=>null);
+    bdFullMemo.set(k,p); p.then(v=>{ if(!v&&bdFullMemo.get(k)===p) bdFullMemo.delete(k) }); }
+  return p;
+}
 async function bdCountryLoad(){
   /* v314 : un seul fichier groupé par pays des parcours enregistrés, lu en une demande.
      La liste légère pub/search.json (zones) dit quel pays couvre les dalles. */
@@ -281,8 +299,8 @@ async function bdCountryLoad(){
     const dests=JSON.parse(localStorage.getItem('bd_dests')||'[]');
     const pts=dests.flatMap(d=>[d,d&&d.stop]).filter(x=>x&&isFinite(x.lat)&&isFinite(x.lon));
     if(!pts.length) return null;
-    const r=await r2fetchDirect('pub/search.json'); if(!r||!r.ok) return null;
-    const list=await r.json(); const ccs=new Set();
+    const list=await bdFullList('pub/search.json'); if(!list) return null; /* v435 : liste complète, pas la copie filtrée du groupé */
+    const ccs=new Set();
     /* v351 : les bbox des flux sont fausses (Allemagne : longitude -25 à 159 mesurée le
        2026-12-21, Genève « appartenait » à CH, FR, EU, DE et SE). Si la publication liste
        les régions réellement publiées (regs), seul un pays dont le fichier régional couvre
@@ -321,8 +339,8 @@ async function bdRegionLoad(){
     let byCc=null, searchList=null, binSizes={}; /* v420 : tailles groupés publiées, choix pays/régions sans appel */
     try{ const m=JSON.parse(localStorage.getItem('bd_country_targets')||'null'); if(m&&m.sig===sig&&m.v===420){ byCc=m.byCc; binSizes=m.binSizes||{} } }catch{} /* v351 : ancienne correspondance par bbox fausse, jetée */
     if(!byCc){
-      const listR=await r2fetchDirect('pub/search.json'); if(!listR||!listR.ok) return null;
-      const list=await listR.json(); searchList=list; byCc={}; for(const x of list||[]) if(x.c&&x.bin) binSizes[String(x.c).toUpperCase()]=x.bin;
+      const list=await bdFullList('pub/search.json'); if(!list) return null; /* v435 : idem */
+      searchList=list; byCc={}; for(const x of list||[]) if(x.c&&x.bin) binSizes[String(x.c).toUpperCase()]=x.bin;
       const hasRegs=(list||[]).some(x=>Array.isArray(x.regs)); /* v351 : voir bdCountryLoad, bbox fausses */
       for(const x of list||[]){ const b=x.bbox; if(!x.c) continue;
         for(const pt of pts){ const rk=Math.floor(pt.lat*2)+'_'+Math.floor(pt.lon*2);
@@ -367,8 +385,7 @@ async function bdRegionLoad(){
       if(changed) try{ localStorage.setItem('bd_region_absent',JSON.stringify(absent)) }catch{} };
     if(searchList) clearAbsentFromSearch(searchList);
     else if(Object.entries(byCc).some(([cc,rks])=>rks.some(rk=>isAbsent('pub/region/'+cc+'_'+rk+'.bin')))){ /* v420 : régions gardées */
-      const lr=await r2fetchDirect('pub/search.json').catch(()=>null);
-      if(lr&&lr.ok) clearAbsentFromSearch(await lr.json().catch(()=>null)); }
+      clearAbsentFromSearch(await bdFullList('pub/search.json').catch(()=>null)); } /* v435 : idem */
     const markAbsent=k=>{ absent[k]=Date.now(); try{ localStorage.setItem('bd_region_absent',JSON.stringify(absent)) }catch{} };
     for(const [cc,rks] of Object.entries(byCc)){
       /* v420 (Chris : « garde les régions », gros pays) : un fichier par région des
@@ -458,6 +475,8 @@ function bdStartLoad(){
 window.bdRegionReady=()=>bdStartLoad(); /* v321 : api.js (packs pfaedle voisins) attend le fichier régional avant de demander un pack au réseau */
 bdStartLoad(); if(bdHasTiles()) if(self.caches) caches.keys().then(ns=>Promise.all(ns.filter(n=>/^bd[-_]/i.test(n)).map(async n=>{ const c=await caches.open(n); for(const req of await c.keys()) if(/pub\/start\.json/.test(req.url)) await c.delete(req) }))).catch(()=>{}); /* préchargé dès l'ouverture sans dalles seulement */
 async function r2fetchNet(k){
+  if(k==='pub/search.json'){ const full=await bdFullList(k).catch(()=>null); /* v435 : recherche toutes sources et couloir longue distance : liste complète, jamais la copie CH du groupé */
+    if(full) return new Response(JSON.stringify(full),{status:200,headers:{'Content-Type':'application/json'}}); }
   if(BD_START_KEYS.test(k)){
     const b=await bdStartLoad().catch(()=>null); /* pas de délai de repli : attendre le groupé évite les lectures en double */
     const v=b&&b.files?b.files[k]:undefined;
@@ -471,9 +490,9 @@ async function r2fetchNet(k){
     if(b&&b.files&&!(k in b.files)&&/^geo\/(index\.json|[^/]+\/manifest\.json)$/.test(k))
       return new Response(null,{status:404}); /* v411 : geo et Europe dans le groupé, aucun appel geo séparé */
     const mm=/^idx\/([^/]+)\/meta\.json$/.exec(k);
-    if(mm&&b&&b.files&&!(k in b.files)){ const fl=b.files['pub/feeds.json'];
+    if(mm&&b&&b.files&&!(k in b.files)){ const fl=await bdFullList('pub/feeds.json').catch(()=>null); /* v435 : la liste du groupé ne contient que le pays des parcours sauvegardés (CH) : elle déclarait fr-83582 absente sans demande (Berlin-Spandau 24.12). La liste complète publiée fait foi, pas la copie filtrée. */
       if(Array.isArray(fl)&&fl.length&&!fl.some(f=>f&&(f.id===mm[1]||f===mm[1])))
-        return new Response(null,{status:404}); } /* v416 : source absente/ancienne (ch-otd-gtfs-2026, meta vide capture 20 h 28) : aucun appel, la liste publiée fait foi ; source installée hors groupé (Munich v391) toujours lue sur R2 */
+        return new Response(null,{status:404}); } /* v416 : source absente/ancienne (ch-otd-gtfs-2026, meta vide capture 20 h 28) : aucun appel meta, la liste publiée complète fait foi ; source installée hors groupé (Munich v391, Berlin v435) toujours lue sur R2 */
   }
   return r2fetchDirect(k);
 }
@@ -486,8 +505,8 @@ async function r2fetchDirect(k){
     return new Response(m.buf.slice(0),{status:m.status||404,headers:{'Content-Type':m.ct,'Content-Length':String(m.buf.byteLength)}}); }
   return r2fetchDirectOnce(k);
 }
-async function r2fetchDirectOnce(k){
-  if(bdStart&&bdStart.files&&bdStart.files[k]!==undefined&&(k==='pub/feeds.json'||k==='pub/search.json'||k==='geo/index.json')){ /* v349 : déjà dans le fichier régional, aucun appel R2 en plus */
+async function r2fetchDirectOnce(k,full){
+  if(!full&&bdStart&&bdStart.files&&bdStart.files[k]!==undefined&&(k==='pub/feeds.json'||k==='pub/search.json'||k==='geo/index.json')){ /* v349 : déjà dans le fichier régional, aucun appel R2 en plus ; v435 : full = liste complète directe, copie filtrée du groupé ignorée */
     return new Response(JSON.stringify(bdStart.files[k]),{status:200,headers:{'Content-Type':'application/json'}}); }
   if(window.bdRegionSections&&window.bdRegionSections.has(k)){
     const sec=window.bdRegionSections.get(k);
@@ -1110,8 +1129,9 @@ function localApi(){
          servi tel quel à api.js, la chaîne Genève→Berlin ne voyait que CH→FR
          (37 h, capture du 23 déc). r2fetchDirect est mémoïsé par visite et déjà
          lu au chargement régional : aucun appel R2 en plus dans ce cas. */
-      if(k==='pub/search.json'){ const r=await r2fetchDirect(k); if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
-        return { json:()=>r.json(), text:()=>r.text(), arrayBuffer:()=>r.arrayBuffer(), httpMetadata:{} }; }
+      if(k==='pub/search.json'){ const full=await bdFullList(k); if(!full) return null; /* v435 : couloir complet FR/DE/intermédiaires, r2fetchDirect servait la copie CH du groupé (chaînes:0 Berlin-Spandau) */
+        const txt=JSON.stringify(full);
+        return { json:async()=>JSON.parse(txt), text:async()=>txt, arrayBuffer:async()=>new TextEncoder().encode(txt).buffer, httpMetadata:{} }; }
       if(R2_IMMUTABLE(k)){ let m=MEM.get(k); if(m){ MEM.delete(k); MEM.set(k,m); const v=await m; return v?wrap(v.buf,v.meta):null }
         const p=(async()=>{ const r=await r2fetch(k); if(r.status===404) return null; if(!r.ok) throw new Error('R2 '+r.status);
           let buf=await r.arrayBuffer(), u=new Uint8Array(buf); if(u[0]===0x1f&&u[1]===0x8b) buf=await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); /* décompressé une seule fois */
@@ -1179,7 +1199,7 @@ function localApi(){
        Stockage téléphone inchangé et compressé (gzip/Brotli, durée Sources, 8 sections
        moteur) : on ne vide que la RAM, jamais Cache Storage. */
     window.bdMemStats=()=>({files:MEM.size,fileBytes:memTot,...(m.memStats?m.memStats():{})});
-    window.bdReleaseParts=()=>{ const n=memTot; MEM.clear(); MEMSZ.clear(); memTot=0; bdPubMemo.clear(); window.bdReleaseVisit&&bdReleaseVisit(); geoBinMem.clear(); m.releaseParts&&m.releaseParts(); return n };
+    window.bdReleaseParts=()=>{ const n=memTot; MEM.clear(); MEMSZ.clear(); memTot=0; bdPubMemo.clear(); bdFullMemo.clear(); window.bdReleaseVisit&&bdReleaseVisit(); geoBinMem.clear(); m.releaseParts&&m.releaseParts(); return n };
     window.bdRelease=()=>{ window.bdReleaseParts(); geoMem.eng={}; geoMem.shard.clear(); try{ walkEngMem.clear(); osmWalkCache.clear(); legWalkGeo.clear() }catch{} gtfsIdx=[]; gtfsLoaded.clear(); gtfsDone=false; gtfsLoading=null; m.releaseMem&&m.releaseMem() };
     return run;
   }).catch(e=>{ localApiP=null; throw e });
@@ -2013,7 +2033,7 @@ function clearDataCache(){
   try{ for(const k of Object.keys(stopTrackMem)) delete stopTrackMem[k] }catch{}
   
   try{ osmWalkCache.clear(); osmAreas.length=0; walkPrefetched.clear(); osmCardTried.clear(); knownStopPlatforms.clear(); legWalkGeo.clear() }catch{}
-  try{ bdStart=null; bdStartP=null; bdRegion=null; window.bdRegionSections=undefined; window.bdGroupedCover?.clear(); bdMapGroupedP.clear(); bdPubMemo.clear(); geoMem.idx=null; geoMem.man={}; geoMem.eng={}; walkEngMem.clear(); walkCCs=null }catch{} /* v434 : Vider oublie aussi groupé/sections/index en mémoire, sinon l'ancien groupé restait servi et le froid n'était jamais retesté ; retéléchargement limité au groupé des dalles + moteur (warmEngine ci-dessus) */
+  try{ bdStart=null; bdStartP=null; bdRegion=null; window.bdRegionSections=undefined; window.bdGroupedCover?.clear(); bdMapGroupedP.clear(); bdPubMemo.clear(); bdFullMemo.clear(); geoMem.idx=null; geoMem.man={}; geoMem.eng={}; walkEngMem.clear(); walkCCs=null }catch{} /* v434 : Vider oublie aussi groupé/sections/index en mémoire, sinon l'ancien groupé restait servi et le froid n'était jamais retesté ; retéléchargement limité au groupé des dalles + moteur (warmEngine ci-dessus) */
   try{ planVersion=null }catch{}
   try{ refreshColorsUI() }catch{}
   try{ if(mapIt&&$('#mapView')?.classList.contains('open')) drawItinerary(mapIt) }catch{}
@@ -3560,7 +3580,7 @@ function focusStep(i,refit){
   mapStepSel=i; markMapStep(); setMapOverview(false);
   if(l.mode==='WALK'){ mapWalk=i; focusWalk(); return }
   if(mapWalk!=null){ mapWalk=null; setRouteDim(false) }
-  navOn=false; followVeh=false; $('#btnFollow')?.classList.remove('on');
+  stopNav(); followVeh=false; $('#btnFollow')?.classList.remove('on');
   $('#mapTitle').textContent=`${l.routeShortName||''} → ${l.headsign||l.to?.name||''}`;
   $('#mapSub').textContent=`${hm(l.startTime)} ${l.from?.name||''} → ${hm(l.endTime)} ${l.to?.name||''}`;
   // zoom sur le trajet de ce transport : du quai de montée au quai de descente
@@ -3616,7 +3636,7 @@ function mapFit(user){
   const b=new maplibregl.LngLatBounds(); mapIt.legs.forEach((l,i)=>{if(mapIt._hideStartWalk&&i===0&&l.mode==='WALK')return;legCoords(l).forEach(c=>b.extend(c))});
   if(pos) b.extend([pos.lon,pos.lat]);
   if(navOn&&!user) return; // marche lancée : un recadrage automatique (redessin, rotation…) ne l'arrête plus
-  navOn=false; $('#walkBtn').textContent='▶︎ Lancer'; followVeh=false; $('#btnFollow')?.classList.remove('on');
+  stopNav(); followVeh=false; $('#btnFollow')?.classList.remove('on');
   mlMap.fitBounds(b,{padding:mapPad(16),pitch:is3D?55:0,bearing:0,duration:600});
 }
  
@@ -4052,7 +4072,7 @@ function startMeAnim(){
       const k=kmDist(meShown,meTarget)>0.3?1:0.12; meShown=[meShown[0]+(meTarget[0]-meShown[0])*k, meShown[1]+(meTarget[1]-meShown[1])*k]; meMk.setLngLat(meShown) }
     if(bearTarget!=null){ if(bearShown==null) bearShown=bearTarget; bearShown=(bearShown+angDiff(bearShown,bearTarget)*0.15+360)%360; meMk.setRotation(bearShown) }
      
-    if(meShown&&walkGeo&&walkGeo.length>1){ const sn=snapOnLine(meShown,walkGeo); if(sn.d<0.03){ const src=mlMap.getSource('walkto'); if(src&&(!tick._t||Date.now()-tick._t>160)){ tick._t=Date.now(); src.setData({type:'Feature',geometry:{type:'LineString',coordinates:[meShown,...walkGeo.slice(sn.i)]}}) } } }
+    if(navOn&&meShown&&walkGeo&&walkGeo.length>1){ const sn=snapOnLine(meShown,walkGeo); if(sn.d<0.03){ const src=mlMap.getSource('walkto'); if(src&&(!tick._t||Date.now()-tick._t>160)){ tick._t=Date.now(); src.setData({type:'Feature',geometry:{type:'LineString',coordinates:[meShown,...walkGeo.slice(sn.i)]}}) } } }
     if(navOn&&!userBusy()&&!mlMap.isEasing?.()&&meShown){ const o={center:meShown}; if(bearShown!=null) o.bearing=bearShown; mlMap.jumpTo(o) }
     meRaf=requestAnimationFrame(tick);
   };
@@ -4086,15 +4106,17 @@ async function onMyPos(force){
   placeMapSteps(); showMapSteps();    
    
   const wIdx=tg?tg.walkIdx:-1;
-  { const fl=show&&wIdx>=0&&mapWalk!==wIdx?['all',['==',['get','walk'],1],['!=',['get','idx'],wIdx]]:['==',['get','walk'],1]; ['route-walk','route-walk-casing','route-walk-arrows'].forEach(id=>{ if(mlMap.getLayer(id)) mlMap.setFilter(id,fl) }) }
-  { const v=show&&mapWalk!=null&&mapWalk===wIdx?'none':'visible'; ['walkto','walkto-casing','walkto-arrows'].forEach(id=>{ if(mlMap.getLayer(id)) mlMap.setLayoutProperty(id,'visibility',v) }) }
+  { const fl=navOn&&show&&wIdx>=0?['all',['==',['get','walk'],1],['!=',['get','idx'],wIdx]]:['==',['get','walk'],1]; ['route-walk','route-walk-casing','route-walk-arrows'].forEach(id=>{ if(mlMap.getLayer(id)) mlMap.setFilter(id,fl) }) }
+  { const v=navOn&&show?'visible':'none'; ['walkto','walkto-casing','walkto-arrows'].forEach(id=>{ if(mlMap.getLayer(id)) mlMap.setLayoutProperty(id,'visibility',v) }) }
   if(!show){ if(mlMap.getSource('walkto')) mlMap.getSource('walkto').setData({type:'FeatureCollection',features:[]}); if(navOn) stopNav(); return }
+  if(!navOn){ /* v436 : le parcours à pied n'est recalculé selon la position que si la marche est lancée (bouton rouge Lancer) ; sinon aucun recalcul, le trait statique de l'itinéraire reste affiché */
+    walkGeo=null; mlMap.getSource('walkto')?.setData({type:'FeatureCollection',features:[]}); return }
    
   { const sn=walkGeo&&walkGeo.length>1?snapOnLine(me,walkGeo):null;
     if(!walkGeo||!sn||sn.d>0.01||Date.now()-lastWalkFetch>15000){ /* itinéraire à pied rafraîchi aussi toutes les 15 s */ if(!walkFetching){ walkFetching=true; lastWalkFetch=Date.now(); const requestIt=mapIt,requestKey=walkTargetKey, tgt=boardStop;
       // affichage immédiat : trottoirs si la zone est déjà en mémoire, sinon trait droit, puis mise à jour dès que le calcul est prêt
       const q=walkRouteQuick(me,tgt); if(q&&q.length>1) walkGeo=q; else if(!walkGeo) walkGeo=[me,[tgt.lon,tgt.lat]];
-      walkRoute(me,tgt).then(g=>{ if(mapIt!==requestIt||walkTargetKey!==requestKey||!$('#mapView').classList.contains('open'))return; if(g&&g.length>1){ walkGeo=g; mlMap.getSource('walkto')?.setData({type:'Feature',geometry:{type:'LineString',coordinates:walkGeo}}) } }).catch(()=>{}).finally(()=>{ walkFetching=false }) } }
+      walkRoute(me,tgt).then(g=>{ if(!navOn||mapIt!==requestIt||walkTargetKey!==requestKey||!$('#mapView').classList.contains('open'))return; if(g&&g.length>1){ walkGeo=g; mlMap.getSource('walkto')?.setData({type:'Feature',geometry:{type:'LineString',coordinates:walkGeo}}) } }).catch(()=>{}).finally(()=>{ walkFetching=false }) } }
     else walkGeo=[me,...walkGeo.slice(sn.i)];    
   }
   if(!walkGeo||!walkGeo.length) return;
@@ -4292,7 +4314,7 @@ async function toggleNav(){
   // la marche démarre tout de suite ; la boussole est demandée ensuite, sans bloquer le bouton
   is3D=false; const b3=$('#btn3d'); if(b3) b3.textContent='3D';
   followVeh=false; $('#btnFollow')?.classList.remove('on');
-  navOn=true; $('#walkBtn').textContent='■ Arrêter';
+  navOn=true; walkGeo=null; lastWalkFetch=0; $('#walkBtn').textContent='■ Arrêter';
   if(!pos) try{ GEO.getCurrentPosition(p=>{ pos={lat:p.coords.latitude,lon:p.coords.longitude}; onMyPos(true) },()=>{},{enableHighAccuracy:true,timeout:8000}) }catch{}
   try{ onMyPos(true) }catch(e){ console.warn('marche',e) }
   if(S.settings.motionOn!==false){
@@ -4300,8 +4322,12 @@ async function toggleNav(){
     addEventListener('deviceorientationabsolute',onOrient); addEventListener('deviceorientation',onOrient) }
 }
 function stopNav(){
-  navOn=false; $('#walkBtn').textContent='▶︎ Lancer';
+  navOn=false; walkGeo=null; lastWalkFetch=0; $('#walkBtn').textContent='▶︎ Lancer';
   removeEventListener('deviceorientationabsolute',onOrient); removeEventListener('deviceorientation',onOrient); heading=null;
+  try{ if(mlMap){ mlMap.getSource('walkto')?.setData({type:'FeatureCollection',features:[]});
+    ['walkto','walkto-casing','walkto-arrows'].forEach(id=>{ if(mlMap.getLayer(id)) mlMap.setLayoutProperty(id,'visibility','none') });
+    ['route-walk','route-walk-casing','route-walk-arrows'].forEach(id=>{ if(mlMap.getLayer(id)) mlMap.setFilter(id,['==',['get','walk'],1]) }) } }catch{}
+  if(mlMap&&mapIt&&$('#mapView')?.classList.contains('open')) renderWalkCardInstant(mapIt);
   if(mlMap&&!is3D) mlMap.easeTo({pitch:0,duration:500});
 }
 
