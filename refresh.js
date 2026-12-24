@@ -163,7 +163,7 @@ export function progHub(env) {
 export const progressOf = (env, f) => /* v384 : exporté pour le banc de mesure */ async (pct, step, w, detail) => {
   if (!(await stillInstalled(env, f.id))) throw new Cancelled('source supprimée'); // arrêt immédiat
   const P = progHub(env), cur = P.items[f.id] || {};
-  await P.set(f.id, { name: f.name || f.id, state: 'running', pct: Math.max(cur.pct || 0, Math.min(99, Math.round(pct))), step, ...(detail || {}), startedAt: cur.startedAt || Date.now() });
+  await P.set(f.id, { kind: 'gtfs', country: String(f.country || '').toUpperCase(), name: f.name || f.id, state: 'running', pct: Math.max(cur.pct || 0, Math.min(99, Math.round(pct))), step, ...(w ? { written: w } : {}), ...(detail || {}), startedAt: cur.startedAt || Date.now() }); /* v445 : détail État par source/pays, taille écrite réelle */
   /* v384 : statut historique coalescé lui aussi : au plus une écriture R2 toutes
      les 10 s par source, dernière valeur seulement, hors chemin critique.
      Avant, chaque changement d'étape — donc chaque compteur dans le libellé
@@ -273,9 +273,9 @@ async function refreshInner(env, f, force) {
             try { const [u2, h2] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-GTFS-sync', Range: `bytes=${a}-${z}` }); const r2 = await fetch(u2, { headers: h2, redirect: 'follow', signal: st2.signal });
               if (r2.status !== 206) throw new Error('reprise impossible (' + r2.status + ')'); const rd2 = r2.body.getReader();
               for (;;) { const { done, value } = await rd2.read(); if (done) break; st2.arm(); out.set(value, a); a += value.length; got += value.length;
-                if (Date.now() - last > 3000) { last = Date.now(); prog(2 + Math.round((got / len) * 13), 'Téléchargement ' + Math.round(got / 1e6) + ' / ' + Math.round(len / 1e6) + ' Mo (8 connexions)').catch(() => {}); } }
+                if (Date.now() - last > 3000) { last = Date.now(); prog(2 + Math.round((got / len) * 13), 'Téléchargement ' + Math.round(got / 1e6) + ' / ' + Math.round(len / 1e6) + ' Mo (8 connexions)', null, { phase: 'téléchargement', bytes: got, totalBytes: len }).catch(() => {}); } }
             } catch (e) { if (/reprise impossible/.test(e.message)) throw e; await new Promise((ok) => setTimeout(ok, 2000 * (t + 1))); } finally { st2.stop(); } } }));
-        dl.stop(); body = Buffer.from(out.buffer); await prog(15, 'Envoi vers R2 (' + Math.round(len / 1e6) + ' Mo)');
+        dl.stop(); body = Buffer.from(out.buffer); await prog(15, 'Envoi vers R2 (' + Math.round(len / 1e6) + ' Mo)', null, { phase: 'envoi R2', bytes: len, totalBytes: len });
       } catch (e) { console.log(f.id + ' : téléchargement parallèle impossible (' + e.message + '), téléchargement simple'); body = null;
         const [u3, h3] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-GTFS-sync' }); dl.arm(); try { rAlt = await fetch(u3, { headers: h3, redirect: 'follow', signal: dl.signal }); } catch (e) { dl.stop(); throw e; } } }
     if (!body) {
@@ -304,11 +304,11 @@ async function refreshInner(env, f, force) {
       if (out && got + value.length <= out.length) out.set(value, got);
       else { if (out) { chunks = [out.subarray(0, got)]; out = null; } chunks.push(value); }
       got += value.length;
-      if (Date.now() - last > 3000) { last = Date.now(); await prog(2 + (len ? Math.round((got / len) * 13) : 7), 'Téléchargement ' + Math.round(got / 1e6) + (len ? ' / ' + Math.round(len / 1e6) : '') + ' Mo').catch((e) => { if (e instanceof Cancelled) { dl.stop(); throw e; } }); } }
+      if (Date.now() - last > 3000) { last = Date.now(); await prog(2 + (len ? Math.round((got / len) * 13) : 7), 'Téléchargement ' + Math.round(got / 1e6) + (len ? ' / ' + Math.round(len / 1e6) : '') + ' Mo', null, { phase: 'téléchargement', bytes: got, totalBytes: len || null }).catch((e) => { if (e instanceof Cancelled) { dl.stop(); throw e; } }); } }
     dl.stop();
     body = out ? Buffer.from(out.buffer, 0, got) : Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
     zipHash = hash.digest('hex');
-    await prog(15, 'Envoi vers R2 (' + Math.round(body.length / 1e6) + ' Mo)');
+    await prog(15, 'Envoi vers R2 (' + Math.round(body.length / 1e6) + ' Mo)', null, { phase: 'envoi R2', bytes: body.length, totalBytes: body.length });
     }
   }
   else { try { body = await r.arrayBuffer(); } finally { dl.stop(); } }
@@ -392,7 +392,7 @@ export async function runBatch(env, opt = {}) {
     ...feeds.filter((f) => MAX_AGE > 0 && st[f.id] && now - +new Date(st[f.id].at) > MAX_AGE).sort((a, b) => +new Date(st[a.id].at) - +new Date(st[b.id].at)).map((f) => f.id)])];
   const lot = todo.slice(0, BATCH), res = [];
   const P = progHub(env); P.phase = 'indexation'; P.startedAt = Date.now(); P.items = {};
-  for (const id of lot) P.items[id] = { name: byId.get(id)?.name || id, state: 'queued', pct: 0, step: 'En attente', phase: 'attente', updatedAt: Date.now() };
+  for (const id of lot) P.items[id] = { kind: 'gtfs', country: String(byId.get(id)?.country || '').toUpperCase(), name: byId.get(id)?.name || id, state: 'queued', pct: 0, step: 'En attente', phase: 'attente', queuedAt: Date.now(), updatedAt: Date.now() };
   if (lot.length) { P._dirty = true; await P.flush(true); }
   /* v381 : sources en parallèle, limite prudente (2 par défaut sur GitHub, 3 max).
      Les gros fichiers (> 30 Mo) restent sérialisés dans gtfs.js (heavyChain),
@@ -405,7 +405,7 @@ export async function runBatch(env, opt = {}) {
       const id = lot[next++];
       const r = await refreshOne(env, byId.get(id), !!opt.forceAll || pending.includes(id)); res.push(r); done.push(id);
       const err = /^erreur/.test(r.status || '');
-      await P.set(id, { state: err ? 'error' : 'done', pct: 100, step: r.status, phase: err ? 'erreur' : 'terminé', endedAt: Date.now() }, true);
+      await P.set(id, { state: err ? 'error' : 'done', pct: 100, step: r.status, phase: err ? 'erreur' : 'terminé', endedAt: Date.now(), error: err ? r.status : null, stops: r.stops ?? null, trips: r.trips ?? null }, true); /* v445 */
     }
   };
   await Promise.all([...Array(Math.min(PAR, lot.length || 1))].map(lane));

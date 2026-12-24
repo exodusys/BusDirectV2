@@ -1216,22 +1216,79 @@ function geoCostTable(c){ const g=c==='EU'?GEO_EU_PBF:(GEO_PBF[c]||.3), eu=c==='
   <div class="meta">Estimations ≈ sauf mention « mesuré ». Téléphone : uniquement le pays/région des parcours ou du point cherché, jamais l'Europe entière. Appels R2 d'indexation : écritures par région, quelques centaines par grand pays.</div></details>` }
 const fmtMo2=b=>!b?'0 Mo':b>1e9?(b/1e9).toFixed(2).replace('.',',')+' Go':(b/1e6).toFixed(1).replace('.',',')+' Mo';
 let GENGB={}; // taille du moteur adresses & lieux par pays
+
+/* v445 : barre État = détail réel de chaque indexation (GTFS, Adresses & lieux,
+   publication, runs GitHub), lu dans cfg/progress, geo_status, geo/index et
+   l'API GitHub via le Worker. Aucun pourcentage inventé : sans donnée du
+   producteur, l'étape est dite sans %. Rafraîchi seulement onglet Adresses
+   ouvert et tant qu'une indexation tourne. */
+const etatDur=(a,b)=>{ if(!a)return''; const ms=Math.max(0,(b?+new Date(b):Date.now())-+new Date(a)); const sec=Math.round(ms/1000); return sec<90?sec+' s':sec<5400?Math.round(sec/60)+' min':Math.floor(sec/3600)+' h '+String(Math.round(sec%3600/60)).padStart(2,'0') };
+const etatWhen=t=>t?fmtDate(t):'';
+const etatState=st=>({running:'🟡 en cours',queued:'⏳ en attente',done:'✅ terminé',error:'⚠️ erreur',completed:'✅ terminé',in_progress:'🟡 en cours',waiting:'⏳ en attente',pending:'⏳ en attente',requested:'⏳ en attente',skipped:'⏭️ sauté',failure:'⚠️ échec',cancelled:'⏹ annulé',success:'✅ terminé'}[st]||esc(st||''));
+const etatBar=(pct,state)=>pct==null?'':`<div class="pbar"><i style="width:${Math.max(0,Math.min(100,pct))}%;background:${state==='error'||state==='failure'?'#ef4444':state==='done'||state==='success'?'#22c55e':'#3b82f6'}"></i></div>`;
+const etatSize=b=>b?fmtMo2(b):'taille inconnue';
+function etatRow(title,pct,state,meta,open){ return `<details ${open?'open':''} style="margin-top:8px"><summary style="cursor:pointer">${etatState(state)} <b>${title}</b>${pct!=null?' · '+Math.round(pct)+' %':''}</summary>${etatBar(pct,state)}<div class="meta" style="margin-top:4px">${meta}</div></details>` }
+function renderEtat(){
+  const j=geoData; if(!j)return;
+  const st=j.status, ix=j.index?.countries||{}, on=Object.keys(ix);
+  const run=st&&st.running&&Date.now()-new Date(st.beat||st.startedAt)<20*60e3;
+  const tot=on.reduce((n,c)=>n+(GENGB[c]||Object.values(ix[c].sizes||{}).reduce((a,v)=>a+(+v||0),0)||ix[c].bytes||ix[c].eng||0),0);
+  const prog=window._etatProgress, items=Object.entries(prog?.items||{}).map(([id,it])=>({id,...it}));
+  const gtfs=items.filter(it=>it.id!=='__publication'), pub=items.find(it=>it.id==='__publication');
+  const feeds=window._etatFeeds||[], feedById=new Map(feeds.map(f=>[f.id,f]));
+  const geoItems=st?.items?Object.values(st.items):(st?.countries||[]).map(c=>({country:c,state:st.done?.includes(c)?'done':st.errors?.[c]?'error':st.current===c?'running':'queued',pct:st.current===c?st.cpct:st.done?.includes(c)?100:0,step:st.current===c?(st.cstep||st.step):'',types:ix[c]?.types||typesOf(c),error:st.errors?.[c]||null,startedAt:st.startedAt}));
+  const runs=window._ghRuns||[];
+  const active=run||items.some(it=>it.state==='running'||it.state==='queued')||runs.some(r=>['queued','in_progress','waiting','pending','requested'].includes(r.status));
+  let h=`<b>État — détail des indexations</b><div style="font-size:15px;margin-top:4px">${on.length?`${on.map(flagOf).join(' ')} ${on.length} pays en ligne · ${fmtMo2(tot)}`:'Aucun pays en ligne'}${active?' · 🟡 indexation en cours':''}</div>`;
+  if(geoLaunch&&Date.now()-geoLaunch<6*60e3&&!run)h+=`<div class="pbar"><i class="indet"></i></div><div class="meta">⏳ Démarrage sur GitHub Actions… (environ 1 minute)</div>`;
+  if(st&&st.running&&!run)h+='<div class="meta st-err">⚠️ Préparation Adresses interrompue (plus de nouvelles depuis 20 min) : relance le pays concerné.</div>';
+  /* Adresses & lieux : un bloc par pays, un sous-détail par type */
+  if(geoItems.length){ h+=`<div style="margin-top:12px"><b>Adresses &amp; lieux</b> <span class="meta">${run?geoPct(st)+' % · début '+etatWhen(st.startedAt)+' · depuis '+etatDur(st.startedAt):'dernier passage '+(etatWhen(st?.endedAt||st?.startedAt)||'inconnu')+(st?.startedAt&&st?.endedAt?' · durée '+etatDur(st.startedAt,st.endedAt):'')}</span></div>`;
+    for(const it of geoItems){ const c=it.country,x=ix[c]||{},types=it.types?.length?it.types:(x.types||[]);
+      const typeRows=types.map(t=>{ const label=(GEO_T.find(g=>g[0]===t)?.[1]||t).replace(/<[^>]+>/g,''); const cnt={places:x.places,addr:x.streets,poi:x.poi,colors:x.colors,shapes:x.shapes,walk:x.walk}[t];
+        const tp=it.typePct?.[t]??(it.state==='done'?100:it.state==='queued'?0:null);
+        return `<div style="margin:6px 0 0 14px">${etatState(it.state==='error'&&String(it.error||'').includes(t)?'error':it.state)} <b>${esc(label)}</b>${tp!=null?' · '+tp+' %':''} · ${etatSize(x.sizes?.[t])}${cnt!=null?' · '+Number(cnt).toLocaleString('fr-CH')+' éléments':''}${it.typeStep?.[t]?'<br><span class="meta">'+esc(it.typeStep[t])+'</span>':''}${etatBar(tp,it.state)}</div>` }).join('');
+      h+=etatRow(`${flagOf(c)} ${esc(GEO_CC[c]||c)}`,it.pct,it.state,
+        `${esc(it.step||'')}${it.size||GENGB[c]?' · '+etatSize(it.size||GENGB[c]):''}${it.startedAt?' · début '+etatWhen(it.startedAt)+' · '+(it.endedAt?'durée '+etatDur(it.startedAt,it.endedAt):'depuis '+etatDur(it.startedAt)):''}${it.updatedAt?' · nouvelle il y a '+etatDur(it.updatedAt):''}${x.at?' · en ligne depuis '+etatWhen(x.at):''}${it.error?'<br><span class="st-err">⚠️ '+esc(it.error)+'</span>':''}${typeRows}`,
+        it.state==='running'||it.state==='error'); } }
+  /* Pays en ligne sans passage récent dans geo_status */
+  const seen=new Set(geoItems.map(it=>it.country));
+  for(const c of on.filter(c=>!seen.has(c))){ const x=ix[c],types=x.types||[];
+    h+=etatRow(`${flagOf(c)} ${esc(GEO_CC[c]||c)} — en ligne`,100,'done',
+      `${etatSize(GENGB[c]||Object.values(x.sizes||{}).reduce((a,v)=>a+(+v||0),0)||x.bytes)} · publié ${etatWhen(x.at)} · ${esc(x.source||'')}`+
+      types.map(t=>`<div style="margin:6px 0 0 14px">✅ <b>${esc((GEO_T.find(g=>g[0]===t)?.[1]||t).replace(/<[^>]+>/g,''))}</b> · ${etatSize(x.sizes?.[t])}</div>`).join(''),false); }
+  /* GTFS : un bloc par source du dernier lot, sinon sources en cours/en erreur */
+  const gtfsRows=gtfs.length?gtfs:feeds.filter(f=>f.stat?.running||f.queued||/^erreur/.test(f.stat?.status||'')).map(f=>({id:f.id,name:f.name,country:f.country,state:f.stat?.running?'running':f.queued?'queued':'error',pct:f.stat?.pct,step:f.stat?.step||f.stat?.status,startedAt:f.stat?.startedAt,error:/^erreur/.test(f.stat?.status||'')?f.stat.status:null}));
+  if(gtfsRows.length){ h+=`<div style="margin-top:12px"><b>Horaires GTFS</b> <span class="meta">${prog?.startedAt?'lot commencé '+etatWhen(prog.startedAt)+' · depuis '+etatDur(prog.startedAt,prog.phase==='terminé'?prog.updatedAt:null):''}</span></div>`;
+    for(const it of gtfsRows){ const f=feedById.get(it.id)||{};
+      h+=etatRow(`${it.country?flagOf(it.country)+' ':''}${esc(it.name||it.id)}`,it.pct,it.state,
+        `${esc(it.phase||'')} ${esc(it.step||'')}${it.sub?' · '+esc(it.sub):''}${it.bytes?' · '+etatSize(it.bytes)+(it.totalBytes?' / '+etatSize(it.totalBytes):''):f.size?' · zip '+etatSize(f.size):''}${it.written?.b?' · écrit '+etatSize(it.written.b)+(it.written.n?' ('+it.written.n+' fichiers)':''):''}${it.stops!=null?' · '+Number(it.stops).toLocaleString('fr-CH')+' arrêts, '+Number(it.trips||0).toLocaleString('fr-CH')+' courses':''}${it.startedAt?' · début '+etatWhen(it.startedAt)+' · '+(it.endedAt?'durée '+etatDur(it.startedAt,it.endedAt):'depuis '+etatDur(it.startedAt)):it.queuedAt?' · en file depuis '+etatDur(it.queuedAt):''}${it.updatedAt?' · nouvelle il y a '+etatDur(it.updatedAt):''}${it.error?'<br><span class="st-err">⚠️ '+esc(it.error)+'</span>':''}`,
+        it.state==='running'||it.state==='error'); } }
+  if(pub)h+=`<div style="margin-top:12px"><b>Publication</b></div>`+etatRow(esc(pub.name||'Publication'),pub.pct,pub.state,
+    `${esc(pub.step||'')}${pub.startedAt?' · début '+etatWhen(pub.startedAt)+' · '+(pub.endedAt?'durée '+etatDur(pub.startedAt,pub.endedAt):'depuis '+etatDur(pub.startedAt)):''}${pub.updatedAt?' · nouvelle il y a '+etatDur(pub.updatedAt):''}${pub.error?'<br><span class="st-err">⚠️ '+esc(pub.error)+'</span>':''}`,
+    pub.state==='running'||pub.state==='error');
+  if(runs.length){ h+=`<div style="margin-top:12px"><b>Runs GitHub</b></div>`;
+    for(const r of runs.slice(0,5)){ const jobs=(r.jobs||[]).map(j=>`<div style="margin:6px 0 0 14px">${etatState(j.status==='completed'?j.conclusion:j.status)} <b>${esc(j.name)}</b>${j.step?' — '+esc(j.step):''}${j.started?' · début '+etatWhen(j.started)+' · '+(j.ended?'durée '+etatDur(j.started,j.ended):'depuis '+etatDur(j.started)):''}</div>`).join('');
+      h+=etatRow(`#${r.id} ${esc(r.title||'Workflow')}`,null,r.status==='completed'?r.conclusion:r.status,
+        `${esc(r.event||'')} · début ${etatWhen(r.started)}${r.ended&&r.status==='completed'?' · durée '+etatDur(r.started,r.ended):' · depuis '+etatDur(r.started)} · <a target="_blank" rel="noopener" href="${esc(r.url)}">journal</a>${jobs}`,
+        r.status!=='completed'||r.conclusion==='failure'); } }
+  if(!geoItems.length&&!gtfsRows.length&&!pub&&!runs.length)h+='<div class="meta" style="margin-top:6px">Aucune indexation récente lue. Lance une mise à jour GTFS, Adresses &amp; lieux ou une publication : chaque pays, source et type apparaîtra ici avec étape, %, taille, temps et erreur.</div>';
+  $('geoState').innerHTML=h;
+  return active;
+}
+
 async function loadGeo(){
   clearTimeout(gTimer); const w=LS('wurl'); if(!w)return; loadGithub();
-  fetch(w+'/engines',{cache:'no-store'}).then(r=>r.json()).then(j=>{GENGB={}; for(const e of j.engines||[]) if(e.kind==='geo') GENGB[e.id]=e.b||0; renderGeoCC()}).catch(()=>{});
+  fetch(w+'/engines',{cache:'no-store'}).then(r=>r.json()).then(j=>{GENGB={}; for(const e of j.engines||[]) if(e.kind==='geo') GENGB[e.id]=e.b||0; renderGeoCC(); if(geoData)renderEtat()}).catch(()=>{});
   try{
-    const j=geoData=await (await fetch(w+'/geo',{cache:'no-store'})).json(); setTimeout(geoEUpaint,0);
+    const [j,fj]=await Promise.all([(await fetch(w+'/geo',{cache:'no-store'})).json(),fetch(w+'/feeds',{cache:'no-store'}).then(r=>r.json()).catch(()=>null)]);
+    geoData=j; window._etatFeeds=fj?.feeds||[]; window._etatProgress=fj?.progress||null; setTimeout(geoEUpaint,0);
     if(!geoSel){ geoSel=new Set(j.countries||j.feedCountries||[]); geoTypes={...(j.types||{})}; geoRemove={...(j.remove||{})} }
-    const st=j.status, ix=j.index?.countries||{}, run=st&&st.running&&Date.now()-new Date(st.beat||st.startedAt)<20*60e3;
-    const on=Object.keys(ix), tot=on.reduce((n,c)=>n+(ix[c].bytes||0),0);
-    $('geoState').innerHTML=`<b>État</b>
-      <div style="font-size:15px;margin-top:4px">${on.length?`${on.map(flagOf).join(' ')} ${on.length} pays en ligne · ${fmtMo2(tot)}`:'Aucun pays en ligne'}</div>
-      ${run?`<div class="pbar"><i style="width:${geoPct(st)}%"></i></div><div class="meta">⏳ ${geoPct(st)} % · ${esc(st.step||'')}${st.cstep?' — '+esc(st.cstep):''}</div>`
-        :geoLaunch&&Date.now()-geoLaunch<6*60e3?`<div class="pbar"><i class="indet"></i></div><div class="meta">⏳ Démarrage sur GitHub Actions… (environ 1 minute)</div>`:''}
-      ${st&&st.running&&!run?'<div class="meta st-err">⚠️ Préparation interrompue (plus de nouvelles depuis 20 min) : relance le pays concerné.</div>':''}`;
+    const st=j.status, run=st&&st.running&&Date.now()-new Date(st.beat||st.startedAt)<20*60e3;
     if(run) geoLaunch=0;
+    const active=renderEtat(); /* v445 */
     renderGeoCC();
-    if(run||geoLaunch&&Date.now()-geoLaunch<6*60e3) gTimer=setTimeout(loadGeo,run?8000:10000);
+    if(active||geoLaunch&&Date.now()-geoLaunch<6*60e3) gTimer=setTimeout(loadGeo,8000);
   }catch(e){ $('geoState').innerHTML='<b>État</b><div class="meta">⚠️ R2 injoignable : '+esc(e.message)+'</div>' }
 }
 const geoOpen=new Set();
@@ -1465,7 +1522,7 @@ async function loadGithub(){
     if(!j.configured){window._ghRuns=[];pubStopPaint();el.textContent='GitHub Actions : ajoute le jeton GitHub dans les réglages pour voir et arrêter l’indexation d’ici.';return}
     if(j.error){window._ghRuns=[];pubStopPaint();el.textContent='GitHub Actions : '+j.error;return}
     window._ghRuns=j.runs||[]; pubStopPaint(); /* v426 */
-    el.innerHTML=ghRunsHTML(j.runs); const g2=$('ghRunGeo'); if(g2) g2.innerHTML=el.innerHTML;
+    el.innerHTML=ghRunsHTML(j.runs); const g2=$('ghRunGeo'); if(g2) g2.innerHTML=el.innerHTML; if(geoData)renderEtat(); /* v445 */
   }catch(e){el.textContent=''}
 }
 
