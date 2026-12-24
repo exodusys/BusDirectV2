@@ -43,7 +43,7 @@ export async function compact(shapesPath, tripsPath, stopTimesPath, stopsPath) {
     const c = csv(line); if (!c[a]) continue;
     let arr = byId.get(c[a]); if (!arr) byId.set(c[a], arr = []); arr.push([+c[e] || 0, +c[d], +c[b]]); }
   const simp = (pts) => { if (pts.length < 3) return pts; const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
-    const stack = [[0, pts.length - 1]], EPS = 0.00003;
+    const stack = [[0, pts.length - 1]], EPS = 0.000012 /* v465 : ≈1,2 m au lieu de 3 m */;
     while (stack.length) { const [i0, i1] = stack.pop(), [x0, y0] = pts[i0], [x1, y1] = pts[i1];
       const dx = x1 - x0, dy = y1 - y0, L = Math.hypot(dx, dy) || 1e-12; let bi = -1, bd = EPS;
       for (let i = i0 + 1; i < i1; i++) { const dist = Math.abs((pts[i][0] - x0) * dy - (pts[i][1] - y0) * dx) / L; if (dist > bd) { bd = dist; bi = i; } }

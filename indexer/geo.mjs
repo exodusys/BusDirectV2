@@ -148,7 +148,7 @@ const pbfP = new Map(); /* v424 : un seul téléchargement partagé, lancé tôt
 async function pbf(cc, f) { if (existsSync(f)) return; if (!pbfP.has(cc)) pbfP.set(cc, download(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`, f)); try { await pbfP.get(cc); } finally { pbfP.delete(cc); } }
 /* v424 : empreinte des entrées du pays (extrait Geofabrik, swisstopo, types, format,
    meta GTFS si tracés) — pays inchangé = aucun retraitement (sauf bouton pays explicite) */
-const GEO_FMT = 'v444'; /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
+const GEO_FMT = 'v465'; /* v465 : simplification tracés réduite, réindexation au passage planifié */ /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
 async function headSig(url) { try { const h = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': 'BusDirect-indexer' }, signal: AbortSignal.timeout(20000), redirect: 'follow' });
   return h.ok ? (h.headers.get('etag') || '') + '|' + (h.headers.get('last-modified') || '') + '|' + (h.headers.get('content-length') || '') : ''; } catch { return ''; } }
 async function countryFp(B, env, cc, types) { const parts = [GEO_FMT, [...types].sort().join(',')];
@@ -459,6 +459,8 @@ export async function main(B) {
     if (!A || Date.now() - last < (A - 0.5) * 864e5) { console.log(A ? `mise à jour automatique : pas encore due (tous les ${A} jours)` : 'mise à jour manuelle : rien d’automatique'); return; } }
   await env.CFG.put('geo_last', String(Date.now())).catch(() => {});
   await env.CFG.put('geo_job', '{}');
+  const forceGeo = !!job.force && process.env.GITHUB_EVENT_NAME !== 'schedule'; /* v466 : bouton Mettre à jour manuellement = retraitement forcé même déjà installé mêmes types ; Préparer garde le saut v448 */
+  if (forceGeo) console.log('Mise à jour manuelle forcée : aucun pays coché sauté, publication ensuite');
   const fromFeeds = (await getConfig(env)).map((f) => String(f.country || '').toUpperCase());
   const euCfgTypes = cfg.types && Array.isArray(cfg.types.EU) ? cfg.types.EU : null; /* v437 : types.EU fait foi ; l'ancien drapeau europeColors ne réactive plus des couleurs décochées dans la carte Europe */
   const wanted0 = [...new Set([...(cfg.countries ? cfg.countries : fromFeeds), ...(!euCfgTypes && cfg.europeColors ? ['EU'] : [])])].filter((c) => GEOFABRIK[c] || c === 'EU');
@@ -532,7 +534,7 @@ export async function main(B) {
         else delete index.countries.EU;
         await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
         console.log('EU : couleurs décochées, geo/EU/colors.json supprimé'); st.done.push(cc); st.cpct = 100; continue; }
-      if (process.env.GITHUB_EVENT_NAME !== 'schedule' && +(index.countries.EU?.colors || 0) > 0 && await B.head('geo/EU/colors.json').catch(() => null)) {
+      if (!forceGeo && process.env.GITHUB_EVENT_NAME !== 'schedule' && +(index.countries.EU?.colors || 0) > 0 && await B.head('geo/EU/colors.json').catch(() => null)) {
         console.log('EU : couleurs déjà installées, sautées immédiatement (rafraîchissement au passage automatique)'); st.done.push(cc); st.cpct = 100; continue; } /* v447 */
       geoDirty = true;
       try { const n = await europeColors(B, (p, w) => PROG(p, w), index.countries.EU?.colors || 0); index.countries.EU = { ...(index.countries.EU || {}), at: new Date().toISOString(), colors: n.rows, sizes: { colors: n.bytes }, types: euTypes };
@@ -551,7 +553,7 @@ export async function main(B) {
        Le rafraîchissement reste au passage automatique planifié (fréquence
        Sources), qui garde le contrôle d'empreinte ci-dessous. Types ajoutés
        ou retirés = retraitement, comme avant. */
-    if (process.env.GITHUB_EVENT_NAME !== 'schedule') {
+    if (!forceGeo && process.env.GITHUB_EVENT_NAME !== 'schedule') { /* v466 : forcé = pas de saut v448 */
       const prevT = index.countries[cc]?.types || [];
       if (prevT.length === TYPES.size && [...TYPES].every((t) => prevT.includes(t)) && await geoInstalled(B, env, cc, TYPES)) {
         console.log(`${cc} : déjà installé (mêmes types, fichiers présents), sauté immédiatement en ${Date.now() - ccT0} ms`);
@@ -559,7 +561,7 @@ export async function main(B) {
       }
     }
     const fp = await countryFp(B, env, cc, TYPES).catch(() => '');
-    if (fp && index.countries[cc]?.fp === fp && (index.countries[cc].types || []).length === TYPES.size && [...TYPES].every((t) => (index.countries[cc].types || []).includes(t))) { /* v437/v447 : saut même bouton pays explicite, fichiers vérifiés présents */
+    if (!forceGeo && fp && index.countries[cc]?.fp === fp /* v466 : forcé = pas de saut empreinte */ && (index.countries[cc].types || []).length === TYPES.size && [...TYPES].every((t) => (index.countries[cc].types || []).includes(t))) { /* v437/v447 : saut même bouton pays explicite, fichiers vérifiés présents */
       if (await geoInstalled(B, env, cc, TYPES)) { console.log(`${cc} : déjà installé (empreinte ${fp}), sauté immédiatement en ${Date.now() - ccT0} ms`); st.done.push(cc); st.cpct = 100; continue; }
       console.log(`${cc} : empreinte identique mais fichier installé manquant, retraitement`); }
     // pfaedle seul coché (aucun type du moteur adresses & lieux) : on ne régénère que les tracés.

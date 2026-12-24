@@ -163,7 +163,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   //    dans le bon sens, sans boucle autour d'un giratoire ni aller-retour. Un tronçon partagé garde le tracé du 1er parcours (ordre fixe).
   const packs = Array.from({ length: 256 }, () => ({})), best = new Map(), plist = [...pats.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1));
   let i = 0, done = 0, ok = 0, lastP = 0;
-  const keep = (pi, k, a, b, coords, dist) => { if (!coords || coords.length < 2 || !(dist < hav(a, b) * 1.7 + 350)) return; /* v442 : boucle/dépassement entre deux arrêts non stocké (Mercier/Bel-Air, Eaux-Vives le 24.12), le téléphone relie alors les deux arrêts */
+  const keep = (pi, k, a, b, coords, dist) => { if (!coords || coords.length < 2 || !(dist < hav(a, b) * 2.4 + 550 /* v465 : aligné téléphone, giratoires gardés */)) return; /* v442 : boucle/dépassement entre deux arrêts non stocké (Mercier/Bel-Air, Eaux-Vives le 24.12), le téléphone relie alors les deux arrêts */
     const key = segKey(k, a, b), cur = best.get(key); if (!cur || pi < cur[0]) best.set(key, [pi, a, coords]); };
   let skipped = 0; const tShapes = Date.now();
   const work = async () => { while (i < plist.length) { const pi = i++, [, [k, pts]] = plist[pi];
@@ -218,7 +218,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   let twin = 0;
   for (const [key, [, a, coords]] of best) { const rk = revKey(key), o = rk && best.get(rk);
     if (o && rk < key && same(coords, o[2].slice().reverse())) { twin++; continue; } // l'autre sens (déjà gardé) sert pour celui-ci
-    const pts = simplify(coords, 0.00007); rows.push([fnv(key), a, pts]); ok++; } // ≈ 7 m
+    const pts = simplify(coords, 0.000025); rows.push([fnv(key), a, pts]); ok++; } // v465 : ≈ 2,5 m au lieu de 7 m, virages suivis
   console.log(`${cc} : ${twin} tronçons retour identiques à l'aller (non stockés)`);
   rows.sort((x, y) => x[0] - y[0]);
   const sec = encShapes(rows);
