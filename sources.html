@@ -189,7 +189,9 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
       <div class="meta" style="margin-top:6px">Sources : 🇨🇭 🇱🇮 répertoire officiel des adresses de bâtiments (swisstopo) + lieux OpenStreetMap · autres pays : OpenStreetMap (© contributeurs OpenStreetMap, ODbL), extraits Geofabrik.</div>
     </div>
     <div class="card" style="display:block"><b>🔄 Mise à jour des adresses &amp; lieux</b>
-      <div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap;align-items:center"><select id="gAuto"><option value="7">Automatique · chaque semaine</option><option value="30">Automatique · chaque mois</option><option value="90">Automatique · chaque 3 mois</option><option value="0">Manuel</option></select><span class="meta" id="gAutoTxt"></span></div></div>
+      <div class="row" style="margin-top:6px;gap:8px;flex-wrap:wrap;align-items:center"><select id="gAuto"><option value="7">Automatique · chaque semaine</option><option value="30">Automatique · chaque mois</option><option value="90">Automatique · chaque 3 mois</option><option value="0">Manuel</option></select><span class="meta" id="gAutoTxt"></span></div>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="pri" id="geoForce">🔄 Mettre à jour manuellement</button></div>
+      <div class="meta" style="margin-top:6px">Force le retraitement complet de tous les pays cochés, même déjà installés avec les mêmes types, puis la publication. « Préparer tous les pays cochés » garde son saut immédiat des pays déjà installés.</div></div>
     <div class="card" style="display:block"><b>🗺️ Bouton Carte dans l’app</b>
       <style>
       .bdSwitch{display:flex;align-items:center;gap:12px;cursor:pointer;-webkit-tap-highlight-color:transparent}
@@ -1334,7 +1336,7 @@ function geoEUpaint(){ const j=geoData||{}, x=j.index?.countries?.EU, cb=$('gEU'
       finally{ if(wrap)wrap.classList.remove('busy'); cb.disabled=false } } } }
 document.addEventListener('change',e=>{ if(e.target&&e.target.id==='gEU'){ geoEUsave(e.target.checked).then(()=>{ if(geoData) geoData.europeColors=e.target.checked; geoEUpaint() }) } });
 document.addEventListener('click',async e=>{ if(e.target&&e.target.id==='gEUrun'){ if(!$('gEU').checked){ $('gEU').checked=true; await geoEUsave(true); if(geoData) geoData.europeColors=true } geoGo(['EU']) } });
-async function geoGo(only){
+async function geoGo(only,force=false){ /* v466 : force = bouton Mettre à jour manuellement, retraitement même déjà installé ; Préparer garde le saut v448 */
   const w=LS('wurl'), cc=[...geoSel];
   // validation avant lancement
   if(geoBusy){ log('⏳ Une demande est déjà en cours d’envoi.'); return }
@@ -1342,27 +1344,35 @@ async function geoGo(only){
   if(alive){ alert('Une préparation est déjà en cours'+(st.current?' ('+(GEO_CC[st.current]||st.current)+')':'')+'.\nAttends qu’elle se termine ou arrête-la avant d’en relancer une.'); return }
   if(geoLaunch&&Date.now()-geoLaunch<10*60e3){ alert('Une préparation vient d’être lancée il y a '+Math.round((Date.now()-geoLaunch)/60e3)+' min.\nGitHub Actions met environ une minute à démarrer : attends avant de relancer.'); return }
   const names=(only&&only.length?only:cc).map(c=>GEO_CC[c]||c);
-  if(only&&!only.length){ if(!confirm('Retirer les pays décochés ?'))return }
+  if(force){ if(!cc.length){ alert('Aucun pays coché : coche au moins un pays avant la mise à jour manuelle.'); return }
+    const mins=cc.reduce((sum,c)=>{ if(c==='EU') return sum+(typesOf(c).includes('colors')?25:0);
+      const g=GEO_PBF[c]||.3, per=typesOf(c).reduce((a,t)=>a+((GEO_COST[t]||[0])[0]*g),0);
+      return sum+Math.max(2,Math.round(3+per*.7)); },0);
+    const euT=cc.includes('EU')?typesOf('EU').filter(t=>t!=='colors'):[];
+    const warn=euT.length?'\n\n⚠️ Europe, cases en plus des couleurs : '+euT.join(', ')+'. Retraitement forcé des 42 pays, plusieurs heures découpées en morceaux reprenables (≈4 h max par lancement, relance pour continuer), R2 possiblement +1 à 3 Go si tout est coché.':'';
+    if(!confirm('Mettre à jour manuellement '+(names.length>3?names.length+' pays cochés':names.join(', '))+' ?\n\nRetraitement complet forcé, même si déjà installés avec exactement les mêmes types. Durée estimée : ≈'+mins+' min'+(euT.length?' hors agrégat Europe':'')+', puis publication automatique des fichiers groupés. Les anciens fichiers restent servis pendant le retraitement.'+warn))return }
+  else if(only&&!only.length){ if(!confirm('Retirer les pays décochés ?'))return }
   else if(only&&only.length===1&&!geoSel.has(only[0])){ if(!confirm('Appliquer le retrait de '+names[0]+' ?\n\nSes données Adresses & lieux seront supprimées de R2, puis la publication supprimera ses fichiers groupés.'))return } /* v438 */
   else { const euT=(only&&only.includes('EU'))||(!only&&geoSel.has('EU'))?typesOf('EU').filter(t=>t!=='colors'):[];
     const warn=euT.length?'\n\n⚠️ Europe, cases en plus des couleurs : '+euT.join(', ')+'.\nEstimation : extraits ≈36 Go à télécharger au total, plusieurs heures de run découpées en morceaux reprenables (≈4 h max par lancement, relance pour continuer), R2 possiblement +1 à 3 Go si tout est coché. Les pays déjà préparés avec les mêmes cases sont sautés.':'';
     if(!confirm('Préparer '+(names.length>3?names.length+' pays':names.join(', '))+' ?\n\nLa préparation tourne sur GitHub Actions (jusqu’à 30–90 min pour un grand pays) et réécrit les fichiers sur R2.'+warn))return }
-  geoBusy=true; document.querySelectorAll('#geoRun,[data-run]').forEach(b=>b.disabled=true);
+  geoBusy=true; document.querySelectorAll('#geoRun,#geoForce,[data-run]').forEach(b=>b.disabled=true);
   try{
     let r=await saveGeoCfg();
     if(!r.ok){ log('Erreur '+r.status+' (jeton ?)'); return }
-    r=await fetch(w+'/geo/run',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify(only?{only}:{})}); const j=await r.json().catch(()=>({}));
+    r=await fetch(w+'/geo/run',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify(force?{forceUpdate:true}:only?{only}:{})}); const j=await r.json().catch(()=>({}));
     if(r.ok){ geoLaunch=Date.now(); }
     if(r.status===409){ alert('⛔ '+(j.error||'préparation déjà en cours')); }
-    log(r.ok?'🏠 '+(only&&only.length?'Préparation de '+only.map(c=>GEO_CC[c]).join(', '):only?'Retrait':'Préparation de tous les pays cochés')+' lancée sur GitHub Actions (démarre dans une minute environ).':'Erreur : '+(j.error||r.status));
+    log(r.ok?'🏠 '+(force?'Mise à jour manuelle forcée de tous les pays cochés':only&&only.length?'Préparation de '+only.map(c=>GEO_CC[c]).join(', '):only?'Retrait':'Préparation de tous les pays cochés')+' lancée sur GitHub Actions (démarre dans une minute environ), publication ensuite.':'Erreur : '+(j.error||r.status));
     setTimeout(loadGeo,5000);
   }catch(e){ log('Erreur : '+e.message) }
-  finally{ geoBusy=false; document.querySelectorAll('#geoRun,[data-run]').forEach(b=>b.disabled=false) }
+  finally{ geoBusy=false; document.querySelectorAll('#geoRun,#geoForce,[data-run]').forEach(b=>b.disabled=false) }
 }
 $('geoQ').oninput=()=>geoData&&renderGeoCC();
 $('geoFeeds').onclick=()=>{ geoSel=new Set(geoData?.feedCountries||[]); renderGeoCC() };
 $('geoNone').onclick=()=>{ geoSel=new Set(); renderGeoCC() };
 $('geoRun').onclick=()=>geoGo(null);
+$('geoForce').onclick=()=>geoGo(null,true); /* v466 */
 $('geoStop').onclick=async()=>{ geoLaunch=0; try{ const r=await fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}); log(r.ok?'⏹ Arrêt demandé : l’importation en cours s’interrompt dans les secondes qui suivent.':'Erreur '+r.status); setTimeout(loadGeo,6000) }catch(e){ log('Erreur : '+e.message) } };
 const fmtSize=b=>b==null?'':b>1e6?(b/1e6).toFixed(1).replace('.',',')+' Mo':Math.round(b/1e3)+' Ko';
 const fmtDate=d=>d?new Date(d).toLocaleString('fr-CH',{dateStyle:'short',timeStyle:'short'}):'jamais';
@@ -1829,7 +1839,7 @@ async function loadDep(){ loadFreq(); const box=$('depList'); box.innerHTML='<p 
 $('depRefresh').onclick=loadDep;
 // Adresses & lieux : mise à jour automatique ou manuelle
 async function loadGAuto(){ try{ const j=await (await fetch(LS('wurl')+'/geo',{cache:'no-store'})).json(); $('gAuto').value=String(j.auto??7); gAutoTxt() }catch{} }
-function gAutoTxt(){ const v=+$('gAuto').value; $('gAutoTxt').textContent=v?`GitHub Actions refait les pays cochés ${{7:'chaque semaine',30:'chaque mois',90:'tous les 3 mois'}[v]} ; seuls les fichiers modifiés sont réécrits.`:'Rien d’automatique : utilise « Préparer tous les pays cochés ».' }
+function gAutoTxt(){ const v=+$('gAuto').value; $('gAutoTxt').textContent=v?`GitHub Actions refait les pays cochés ${{7:'chaque semaine',30:'chaque mois',90:'tous les 3 mois'}[v]} ; seuls les fichiers modifiés sont réécrits.`:'Rien d’automatique : utilise « Mettre à jour manuellement » pour forcer, ou « Préparer tous les pays cochés » pour sauter les pays déjà installés.' }
 $('gAuto').onchange=async()=>{ gAutoTxt(); try{ const r=await fetch(LS('wurl')+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({auto:+$('gAuto').value})}); const j=await r.json().catch(()=>({})); if($('geoMsg')) $('geoMsg').textContent=r.ok?'🔄 '+$('gAutoTxt').textContent:'Erreur '+r.status+' : '+(j.error||'jeton ?') }catch(e){} };
 loadGAuto();
 $('iPubTest').onclick=async()=>{

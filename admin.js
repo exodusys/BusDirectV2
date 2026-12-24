@@ -420,9 +420,9 @@
         const who = alive ? (st.current || (st.list || []).join(', ') || 'un pays') : ((ln.only || []).join(', ') || 'tous les pays cochés');
         return json({ error: 'préparation déjà ' + (alive ? 'en cours' : 'demandée') + ' (' + who + ') : attends qu’elle se termine ou arrête-la', busy: true }, 409);
       }
-      await CFG.put('geo_launch', JSON.stringify({ at: Date.now(), only: Array.isArray(b.only) ? b.only.map((x) => String(x).toUpperCase()) : null }));
+      await CFG.put('geo_launch', JSON.stringify({ at: Date.now(), only: Array.isArray(b.only) ? b.only.map((x) => String(x).toUpperCase()) : null, force: !!b.forceUpdate })); /* v466 */
       await CFG.put('geo_stop', 'false');
-      await CFG.put('geo_job', JSON.stringify(Array.isArray(b.only) ? { only: b.only.map((x) => String(x).toUpperCase()) } : {}));
+      await CFG.put('geo_job', JSON.stringify({ ...(Array.isArray(b.only) ? { only: b.only.map((x) => String(x).toUpperCase()) } : {}), ...(b.forceUpdate ? { force: true } : {}) })); /* v466 : forceUpdate distinct de b.force (contournement busy), lu par geo.mjs */
       try { await dispatch('busdirect-geo'); return json({ ok: true, status: 204 }); }
       catch (e) { return err(e.message, 502); }
     }

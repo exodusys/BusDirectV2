@@ -313,7 +313,7 @@ function sanitizeSeg(c, a, b) {
   if (!c || c.length < 3) return c;
   const kx = Math.cos(a[1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320;
   const plen = (x) => { let L = 0; for (let i = 1; i < x.length; i++) L += dm(x[i - 1], x[i]); return L; };
-  const direct = dm(a, b), limit = direct * 1.7 + 350;
+  const direct = dm(a, b), limit = direct * 2.4 + 550; /* v465 : giratoire/détour routier légitime gardé (Veyrier Sierne coupait le rond-point), boucle franche seulement rejetée */
   if (plen(c) <= limit) return c;
   /* dépassement : le tracé passe près de l'arrêt d'arrivée puis repart (boucle terminus) :
      couper au premier passage près de b, après le dernier passage près de a */
@@ -386,7 +386,7 @@ async function geoShape(env, I, rtype, pts) {
   for (const p of out) { if (!res.length) { res.push(p); continue; } if (dm(res[res.length - 1], p) < 1) continue;
     // vrai aller-retour seulement : on revient près d'un point déjà passé après un détour d'au moins 30 m
     let cut = -1, run = dm(res[res.length - 1], p);
-    for (let j = res.length - 2; j >= Math.max(0, res.length - 200); j--) { run += dm(res[j], res[j + 1]); if (run > 30 && dm(res[j], p) < 6) { cut = j; break; } if (run > 1500) break; }
+    for (let j = res.length - 2; j >= Math.max(0, res.length - 200); j--) { run += dm(res[j], res[j + 1]); if (run > 90 && dm(res[j], p) < 3) /* v465 : retour presque exact seulement, un giratoire n'est plus effacé */ { cut = j; break; } if (run > 1500) break; }
     if (cut >= 0) res.length = cut + 1; else res.push(p); }
   return res.length > 1 ? res : null;
 }

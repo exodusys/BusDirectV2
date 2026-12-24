@@ -234,7 +234,7 @@ async function buildIndexInner(B, f, progress) {
     for (let k = 0; k < nSh; k++) {
       const a = cnt[k], b = cnt[k + 1]; if (b - a < 2) continue;
       const idx = Array.from(ordP.subarray(a, b)).sort((x, y) => pQ[x] - pQ[y]);
-      shapes[k] = encPoly5(simplify(idx.map((i) => [pO[i] / 1e6, pA[i] / 1e6]), 0.00004));
+      shapes[k] = encPoly5(simplify(idx.map((i) => [pO[i] / 1e6, pA[i] / 1e6]), 0.000015) /* v465 : ≈1,5 m au lieu de 4 m */);
     }
   }
 
