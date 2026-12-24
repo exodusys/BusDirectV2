@@ -444,9 +444,17 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
       let pk = data.packs.get(rk);
       if (!pk || attempt) { pk = (async () => { const r = await pfFetch(data.base + 'reg/' + rk + '.br', attempt ? { cache: 'reload' } : undefined); return r.ok ? await unbr(new Uint8Array(await r.arrayBuffer()), 'br') : null; })(); data.packs.set(rk, pk); }
       const all = await pk; if (!all) throw new Error('pack région absent');
+      if (data.fmt >= 3) { /* v470 : tronçon binaire exact 1e-6°, tous les sommets pfaedle */
+        const u = all.subarray(off, off + len); let q = 0;
+        const get = () => { let x = 0, sh = 0, b; do { b = u[q++]; x |= (b & 127) << sh; sh += 7; } while (b & 128); return x >>> 0; };
+        const gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
+        if (get() !== +sid) throw new Error('index périmé');
+        const cnt = get(); c = []; let la = 0, lo = 0;
+        for (let k = 0; k < cnt; k++) { la += gz(); lo += gz(); c.push([lo / 1e6, la / 1e6]); }
+      } else {
       const lines = new TextDecoder().decode(all.subarray(off, off + len)).trim().split('\n');
       if (lines[0] !== String(sid)) throw new Error('index périmé'); // réindexation entre index et pack
-      c = lines.slice(1).map((l) => { const x = l.split(','); return [+x[1], +x[0]]; });
+      c = lines.slice(1).map((l) => { const x = l.split(','); return [+x[1], +x[0]]; }); }
       data.cache.set(sid, c); return c;
     } else if (rk) { /* ancien format : un membre Brotli par tracé/tronçon dans le pack régional */
       let pk = data.packs.get(rk);
@@ -507,13 +515,22 @@ async function legShape(env, I, tr, r, B, i0, i1) {
     const dm468 = (p, q) => Math.hypot((p[0] - q[0]) * Math.cos(q[1] * Math.PI / 180), p[1] - q[1]) * 111320;
     const stats468 = (c) => { let L = 0, mx = 0; for (let i = 1; i < c.length; i++) { const d = dm468(c[i - 1], c[i]); L += d; if (d > mx) mx = d; } return { L, mx }; };
     const sp = stats468(pf2);
-    if (sp.mx > 45) { const g0 = await geoShape(env, I, r[2], pts).catch(() => null);
-      if (g0 && g0.length > pf2.length) { const sg = stats468(g0);
+    /* v470 (Sierne 25.12 00 h 17, vert coupant encore le giratoire) : mécanisme exact.
+       Une corde pfaedle ne se voit pas à sa longueur (une ligne droite routière fait aussi
+       100 m) mais à l'écart entre la géométrie OSM routée et la corde : si l'OSM déjà
+       téléchargé suit le même itinéraire (longueur à 25 % près, sommets pfaedle à < 40 m
+       de l'OSM) et s'écarte de plus de 2,5 m des cordes pfaedle, c'est l'OSM exact qui est
+       dessiné. Aucune densification inventée : on ne rajoute jamais de points interpolés
+       sur une corde, seuls les vrais sommets de la route/voie comptent. Aucun appel R2
+       ajouté : geoShape lit les sections du groupé déjà là. */
+    if (sp.mx > 20) { const g0 = await geoShape(env, I, r[2], pts).catch(() => null);
+      if (g0 && g0.length >= 2) { const sg = stats468(g0);
         const near468 = (p, c) => { let bd = Infinity; for (let i = 1; i < c.length; i++) { const A = c[i - 1], Bx = c[i], vx = Bx[0] - A[0], vy = Bx[1] - A[1], L2 = vx * vx + vy * vy || 1e-12;
           const t = Math.max(0, Math.min(1, ((p[0] - A[0]) * vx + (p[1] - A[1]) * vy) / L2)); bd = Math.min(bd, dm468(p, [A[0] + vx * t, A[1] + vy * t])); } return bd; };
-        if (sg.mx < sp.mx / 2 && Math.abs(sg.L - sp.L) <= Math.max(150, sp.L * 0.25) && pf2.every((p) => near468(p, g0) < 40)) {
-          mem.shSrc = 'OSM fin (' + g0.length + ' pts, pfaedle grossier ' + Math.round(sp.mx) + ' m)';
-          if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : OSM fin ' + g0.length + ' pts (pfaedle corde ' + Math.round(sp.mx) + ' m)');
+        const dev = Math.max(...g0.map((p) => near468(p, pf2))); /* écart max route réelle ↔ cordes pfaedle */
+        if (dev > 2.5 && Math.abs(sg.L - sp.L) <= Math.max(150, sp.L * 0.25) && pf2.every((p) => near468(p, g0) < 40)) {
+          mem.shSrc = 'OSM exact (' + g0.length + ' pts, écart corde pfaedle ' + dev.toFixed(1) + ' m)';
+          if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : OSM exact ' + g0.length + ' pts (corde pfaedle écart ' + dev.toFixed(1) + ' m)');
           return g0; } } }
     mem.shSrc = 'pfaedle shapes.txt (' + pf2.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : pfaedle ' + pf2.length + ' pts'); return pf2; }
   mem.shHit = 0; mem.shMiss = 0;
