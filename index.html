@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00432'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00433'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -3728,11 +3728,20 @@ function tripFromLeg(ft){
 function straightTrip(t){ /* v428 : tracé de repli = exactement les arrêts reliés en ligne droite (avant montée et après descente compris) ; un tracé pfaedle simplifié a des points hors arrêts */
   const c=t?.coords,st=t?.stops; if(!c||!st||c.length>st.length+1) return false;
   return c.every(p=>st.some(x=>x.lon!=null&&kmDist(p,[x.lon,x.lat])<0.04)); }
+function straightSegs(t){ /* v433 : course PARTIELLEMENT droite (ligne 20 à Sierne le 24.12 : parcours réel, approche Vessy→Sierne droite, capture 10 h 55 sous v432 déployée 10 h 54). straightTrip ne voyait que le tout-droit : la course en cache, calculée avant l'arrivée des sections tracés du groupé, n'était jamais relue et l'approche restait droite. Un tronçon arrêt→arrêt de plus de 180 m sans aucun point intermédiaire = segment manquant au premier calcul. */
+  const c=t?.coords,st=t?.stops; if(!c||!st||st.length<2) return 0;
+  let from=0,n=0; const idx=st.map(x=>{ if(x.lon==null||x.lat==null) return from; let bi=from,bd=Infinity;
+    for(let i=from;i<c.length;i++){ const d=kmDist(c[i],[x.lon,x.lat]); if(d<bd){bd=d;bi=i} } from=bi; return bi });
+  for(let i=1;i<st.length;i++){ const A=st[i-1],B=st[i];
+    if(A.lon!=null&&B.lon!=null&&idx[i]-idx[i-1]<=1&&kmDist([A.lon,A.lat],[B.lon,B.lat])>0.18) n++ }
+  return n }
 async function loadTrip(ft){
-  if(!ft) return null;
+  if(!ft) return null; let shpTries=0;
   if(ft.tripId&&tripCache[ft.tripId]){ const tc=tripCache[ft.tripId];
-    if(!straightTrip(tc)||Date.now()-(tc._shpTried||0)<15000) return tc; /* v432 : approche droite relue au cycle véhicule suivant (15 s), pas après 1 min */ /* v428 : course droite en cache (groupé pfaedle absent au premier calcul, ligne 20 avant Sierne le 24.12) : relue au plus 1/min, sans appel R2 en plus si les sections sont déjà là */
-    tc._shpTried=Date.now(); delete tripCache[ft.tripId]; }
+    const bad=straightTrip(tc)||straightSegs(tc)>0; /* v433 : partiellement droite aussi (approche seule droite, parcours réel) */
+    const wait=Math.min(300000,15000*2**Math.min(5,tc._shpTries||0));
+    if(!bad||(tc._shpTries||0)>=6||Date.now()-(tc._shpTried||0)<wait) return tc; /* relecture bornée (6 essais, recul 15 s→5 min) : un tronçon vraiment absent des données ne recalcule pas en boucle ; sections du groupé = aucun appel R2 en plus */
+    tc._shpTried=Date.now(); shpTries=(tc._shpTries||0)+1; delete tripCache[ft.tripId]; }
   if(ft.tripId){
     for(const v of ['v5','v4','v3','v2','v1']){
       try{const r=await fetch(`${API}/${v}/trip?tripId=${encodeURIComponent(ft.tripId)}`); if(!r.ok) continue;
@@ -3749,7 +3758,7 @@ async function loadTrip(ft){
         if(stops.some(x=>x.cancelled)){ const cd=cutDeviation(coords,stops); tcCoords=cd.coords; tcDash=cd.dashed;
           tcCum=[0]; for(let i=1;i<tcCoords.length;i++) tcCum.push(tcCum[i-1]+kmDist(tcCoords[i-1],tcCoords[i]));
           let f2=0, lastKm=0; stops.forEach(st=>{ if(st.cancelled){ st.km=lastKm; return } let bi=f2,bd=Infinity; for(let i=f2;i<tcCoords.length;i++){const d=kmDist(tcCoords[i],[st.lon,st.lat]);if(d<bd){bd=d;bi=i}} f2=bi; st.km=lastKm=tcCum[bi] }) }
-        const tcObj=tripCache[ft.tripId]={coords:tcCoords,cum:tcCum,stops,rt:!!leg.realTime,dashed:tcDash}; if(straightTrip(tcObj)) tcObj._shpTried=Date.now(); /* v428 */ if(stops.some(x=>x.cancelled||x.added)) rerenderAlerts(); return tcObj;
+        const tcObj=tripCache[ft.tripId]={coords:tcCoords,cum:tcCum,stops,rt:!!leg.realTime,dashed:tcDash}; tcObj._shpTries=shpTries; if(straightTrip(tcObj)||straightSegs(tcObj)>0) tcObj._shpTried=Date.now(); /* v428/v433 */ if(stops.some(x=>x.cancelled||x.added)) rerenderAlerts(); return tcObj;
       }catch{}
     }
   }
@@ -3853,12 +3862,14 @@ function updateApproachLive(){
   if(Date.now()>=+new Date(ft.startTime)+30000){ apprSetProg(apprColor||'#e30613',1); return }
   apprSetProg(lineColor(ft)[0],vehKm>=apprKb?1:vehKm/(apprTotal||apprKb)); }
 function drawApproach(trip,p,ft){ // trait d'approche : du véhicule jusqu'à mon arrêt de montée, géométrie posée une fois par course
+  if(ft?.tripId&&tripCache[ft.tripId]) trip=tripCache[ft.tripId]; /* v433 : toujours la course la plus récente (l'animation gardait l'ancienne, partiellement droite, et redessinait l'approche droite entre deux updateVehicle) */
   let show=false;
   if(trip?.coords?.length>1&&p&&ft&&Date.now()<+new Date(ft.startTime)+30000){
     const ep=ft._lineStart||[ft.from.lon,ft.from.lat], iv=nearestIdx(trip.coords,p), ib=nearestIdx(trip.coords,ep);
     if(iv<ib){
       show=true;
-      const color=lineColor(ft)[0], key=(ft.tripId||'')+'|'+ft.from.name+'|'+ep[0].toFixed(5)+','+ep[1].toFixed(5)+'|'+ib+'|'+trip.coords.length;
+      const color=lineColor(ft)[0], sg=trip.coords[0], sm=trip.coords[ib>>1]||sg, se=trip.coords[ib]||sg,
+        key=(ft.tripId||'')+'|'+ft.from.name+'|'+ep[0].toFixed(5)+','+ep[1].toFixed(5)+'|'+ib+'|'+trip.coords.length+'|'+sg[0].toFixed(5)+','+sg[1].toFixed(5)+'|'+sm[0].toFixed(5)+','+sm[1].toFixed(5)+'|'+se[0].toFixed(5)+','+se[1].toFixed(5); /* v433 : signature de la géométrie d'approche, pas seulement sa longueur : une course relue réelle de même longueur remplace le trait droit */
       const src=mlMap.getSource('approach');
       if(key!==apprKey||!src||!mlMap.getLayer('approach')){ /* seul setData : nouvelle course, nouvel arrêt de montée ou style rechargé */
         apprKey=key; apprProg=-1; apprVis=null;
