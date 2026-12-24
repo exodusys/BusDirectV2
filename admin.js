@@ -197,7 +197,7 @@
      Garde anti-boucle : cfg/pub_launch garde la version déjà lancée en
      automatique ; tant que la signature n'a pas rattrapé, on ne relance pas.
      Le bouton manuel, lui, peut toujours relancer. */
-  const PUB_VER = 'v423';
+  const PUB_VER = 'v425';
   async function publicationState() {
     const sig = (await CFG.get('pub_sig').catch(() => null)) || '';
     const published = (sig.match(/^v\d+/) || [null])[0];
@@ -221,6 +221,47 @@
     try { await dispatch('busdirect-publication'); }
     catch (e) { await CFG.delete('pub_launch').catch(() => {}); throw e; } /* échec : réessai possible à la prochaine ouverture */
     return { ok: true, launched: true, ...st, launch };
+  }
+  /* v426 (Chris) : arrêter la publication. On n'annule un run GitHub que si
+     son SEUL job actif est « publication » (publication seule what=publication,
+     ou indexation déjà terminée) : annuler le run ne peut alors toucher
+     aucune indexation, aucun temps réel, aucune préparation d'adresses.
+     Si la publication attend derrière une indexation en cours, on refuse et
+     on le dit, au lieu d'arrêter l'indexation par erreur. Pas de force-cancel :
+     l'annulation normale laisse le pas se terminer proprement. PUB_VER reste
+     v425 : aucun format publié ne change, aucune republication forcée. */
+  const PUB_ACTIVE = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
+  function publicationRunKind(run) {
+    const jobs = run.jobs || [];
+    const pub = jobs.find((j) => /^publication$/i.test(j.name || ''));
+    if (!pub || !PUB_ACTIVE.has(pub.status)) return null;
+    const others = jobs.filter((j) => j !== pub && PUB_ACTIVE.has(j.status));
+    return { run, pub, others, stoppable: others.length === 0 };
+  }
+  async function stopPublication() {
+    const kinds = (await indexRuns()).map(publicationRunKind).filter(Boolean);
+    const targets = kinds.filter((k) => k.stoppable);
+    const blocked = kinds.filter((k) => !k.stoppable)
+      .map((k) => ({ id: k.run.id, url: k.run.url, others: k.others.map((j) => j.name) }));
+    if (!targets.length)
+      return { ok: false, cancelled: 0, blocked,
+        error: blocked.length
+          ? 'la publication suivra une indexation en cours : ce bouton ne l’arrête pas, pour ne pas arrêter l’indexation'
+          : 'aucune publication GitHub en cours' };
+    let cancelled = 0; const stopped = [], errors = [];
+    for (const k of targets) {
+      const r = await gh('/actions/runs/' + k.run.id + '/cancel', { method: 'POST' });
+      if (r.ok || r.status === 202) { cancelled++; stopped.push({ id: k.run.id, url: k.run.url }); }
+      else errors.push('run ' + k.run.id + ' : GitHub ' + r.status
+        + (r.status === 403 ? ' : le jeton n’a pas la permission « Actions : Read and write »'
+          : r.status === 409 ? ' : exécution déjà terminée' : ''));
+    }
+    /* Arrêt explicite : ne pas relancer en automatique à la prochaine ouverture
+       de Sources (garde pub_launch), le bouton manuel reste libre. */
+    if (cancelled && creds())
+      await CFG.put('pub_launch', JSON.stringify({ version: PUB_VER, at: Date.now(), auto: true, stopped: true })).catch(() => {});
+    const st = await publicationState().catch(() => ({}));
+    return { ok: cancelled > 0, cancelled, stopped, blocked, error: errors.join(' · ') || null, ...st };
   }
   async function publish() {
     try { const m = await import('./publish.js'); await m.publishPub(env()); } catch (e) { console.warn('publication : ' + e.message); }
@@ -501,6 +542,10 @@
     if (p === '/publication' && method === 'POST') {
       const b = await body();
       try { const r = await launchPublication(!!b.auto); return json(r, r.busy ? 409 : 200); }
+      catch (e) { return err(e.message, 502); }
+    }
+    if (p === '/publication/stop' && method === 'POST') { /* v426 */
+      try { const r = await stopPublication(); return json(r, r.cancelled ? 200 : 409); }
       catch (e) { return err(e.message, 502); }
     }
     if (p === '/github' && method === 'GET') {

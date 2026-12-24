@@ -127,7 +127,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     </div>
     <div class="card" style="display:block"><b>🚀 Publication</b>
       <div class="meta" style="margin-top:4px">Réécrit les fichiers groupés lus par les téléphones (listes, régions, recherche d’arrêts) sans réindexer. Elle part aussi automatiquement, une seule fois, quand les fichiers déployés ont changé le format publié.</div>
-      <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center"><button class="pri" id="pubRun">🚀 Lancer la publication</button><span class="meta" id="pubState">État non vérifié.</span></div></div>
+      <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center"><button class="pri" id="pubRun">🚀 Lancer la publication</button><button id="pubStop" disabled title="Aucune publication en cours" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter la publication</button><span class="meta" id="pubState">État non vérifié.</span></div><div class="meta" id="pubStopState" style="margin-top:4px"></div></div>
     <p class="meta" id="ghRun"></p>
     <p class="meta" id="iSum"></p>
     <div class="card" style="display:block"><b>📡 Temps réel (GTFS‑RT)</b>
@@ -1364,9 +1364,29 @@ function ghRunsHTML(runs){
    si la signature publiée diffère de BD_PUB_VER (à bumper avec publish.js et
    admin.js). Zéro appel inutile : si cet appareil a déjà vu la publication à
    jour pour cette version, aucun contrôle réseau à l'ouverture. */
-const BD_PUB_VER='v423';
-let pubTimer=null;
-function pubPaint(txt,busy){ const el=$('pubState'),b=$('pubRun'); if(el)el.textContent=txt; if(b)b.disabled=!!busy }
+const BD_PUB_VER='v425';
+let pubTimer=null, pubStopping=false;
+/* v426 (Chris) : bouton « Arrêter la publication ». Il n'est actif que si un
+   run GitHub ne contient QUE le job publication actif (publication seule, ou
+   indexation déjà terminée) : l'annuler ne peut alors toucher aucune
+   indexation. Si la publication attend derrière une indexation en cours, le
+   bouton reste désactivé et le dit, au lieu d'arrêter l'indexation par erreur.
+   Signature BD_PUB_VER inchangée (v425) : aucun format publié ne change, donc
+   aucune republication forcée pour ce bouton. */
+const PUB_ACTIVE=['queued','in_progress','waiting','requested','pending'];
+function pubRunKind(r){ const jobs=r.jobs||[], pub=jobs.find(j=>/^publication$/i.test(j.name||''));
+  if(!pub||!PUB_ACTIVE.includes(pub.status))return null;
+  return {r,pub,others:jobs.filter(j=>j!==pub&&PUB_ACTIVE.includes(j.status))}; }
+function pubStopPaint(){ const b=$('pubStop'); if(!b)return;
+  const kinds=(window._ghRuns||[]).map(pubRunKind).filter(Boolean);
+  const free=kinds.find(k=>!k.others.length), blocked=kinds.find(k=>k.others.length);
+  b.disabled=pubStopping||!free;
+  b.title=free?'Annuler le run GitHub de publication en cours (aucune indexation touchée)'
+    :blocked?'Publication après indexation : ce bouton ne l’arrête pas, pour ne pas arrêter l’indexation'
+    :'Aucune publication en cours';
+  const s=$('pubStopState'); if(s)s.textContent=free?'Publication en cours : arrêt possible sans toucher à une indexation.'
+    :blocked?'⏳ Publication prévue après l’indexation en cours : ce bouton ne l’arrêtera pas. Le bouton « Arrêter » ci-dessus, lui, arrête aussi l’indexation.':''; }
+function pubPaint(txt,busy){ const el=$('pubState'),b=$('pubRun'); if(el)el.textContent=txt; if(b)b.disabled=!!busy; pubStopPaint(); }
 async function pubCheck(auto){
   if(auto&&LS('pub_ok')===BD_PUB_VER){ pubPaint('✅ Publication à jour ('+BD_PUB_VER+').'); return }
   try{
@@ -1384,7 +1404,7 @@ async function pubCheck(auto){
   }catch(e){ pubPaint('⚠️ État non vérifié : '+e.message) }
 }
 function pubWatch(){ /* suit le run jusqu'à signature à jour, lectures espacées, arrêt dès que c'est fait */
-  clearTimeout(pubTimer); let n=0;
+  clearTimeout(pubTimer); let n=0; setTimeout(loadGithub,3000); /* v426 : activer vite « Arrêter la publication » */
   const tick=async()=>{ n++; loadGithub();
     try{ const j=await (await fetch(LS('wurl')+'/publication',{cache:'no-store'})).json();
       if(j.needed===false){ SS('pub_ok',BD_PUB_VER); pubPaint('✅ Publication terminée, à jour ('+BD_PUB_VER+').'); log('✅ Publication terminée.'); loadGithub(); return }
@@ -1403,12 +1423,25 @@ function pubWatch(){ /* suit le run jusqu'à signature à jour, lectures espacé
     else { pubPaint('⚠️ Publication non lancée : '+(k.error||r.status)); log('⚠️ Publication non lancée : '+(k.error||r.status)) }
   }catch(e){ pubPaint('⚠️ Publication non lancée : '+e.message) }
 } }
+{ const b=$('pubStop'); if(b)b.onclick=async()=>{ /* v426 */
+  if(!confirm('Arrêter la publication en cours ?\n\nSeul le run GitHub de publication sera annulé : une indexation en cours ne sera pas arrêtée.\nLes fichiers déjà réécrits restent en place, et la publication pourra être relancée avec le bouton.'))return;
+  pubStopping=true; clearTimeout(pubTimer); pubPaint('⏹ Arrêt de la publication demandé…',true);
+  try{ const r=await fetch(LS('wurl')+'/publication/stop',{method:'POST',headers:auth()});
+    const k=await r.json().catch(()=>({}));
+    if(k.cancelled){ log('⏹ Publication arrêtée ('+k.cancelled+' run annulé).');
+      pubPaint(k.needed===false?'✅ Publication arrêtée, déjà à jour ('+BD_PUB_VER+').':'⏹ Publication arrêtée. Elle reste nécessaire : relance-la avec « Lancer la publication » quand tu veux.'); }
+    else { pubPaint('⚠️ Publication non arrêtée : '+(k.error||r.status)); log('⚠️ Publication non arrêtée : '+(k.error||r.status)); }
+  }catch(e){ pubPaint('⚠️ Publication non arrêtée : '+e.message) }
+  finally{ pubStopping=false; loadGithub(); pubStopPaint();
+    [5000,10000,20000].forEach(t=>setTimeout(loadGithub,t)); /* GitHub confirme l'annulation en quelques secondes */ }
+} }
 async function loadGithub(){
   const el=$('ghRun'), w=LS('wurl'); if(!w)return;
   try{
     const j=await (await fetch(w+'/github',{cache:'no-store'})).json();
-    if(!j.configured){el.textContent='GitHub Actions : ajoute le jeton GitHub dans les réglages pour voir et arrêter l’indexation d’ici.';return}
-    if(j.error){el.textContent='GitHub Actions : '+j.error;return}
+    if(!j.configured){window._ghRuns=[];pubStopPaint();el.textContent='GitHub Actions : ajoute le jeton GitHub dans les réglages pour voir et arrêter l’indexation d’ici.';return}
+    if(j.error){window._ghRuns=[];pubStopPaint();el.textContent='GitHub Actions : '+j.error;return}
+    window._ghRuns=j.runs||[]; pubStopPaint(); /* v426 */
     el.innerHTML=ghRunsHTML(j.runs); const g2=$('ghRunGeo'); if(g2) g2.innerHTML=el.innerHTML;
   }catch(e){el.textContent=''}
 }
