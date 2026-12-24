@@ -304,6 +304,34 @@ function trimSeg(c, a, b) {
     return c2; };
   return out.length > 1 ? out : c;
 }
+/* v442 (Chris : suivre routes et rails, sans boucle ni dépassement) : un tronçon entre deux
+   arrêts dont le tracé fait un grand détour (boucle à sens unique du tram lue dans l'autre sens,
+   ex. Mercier/Bel-Air et dépassement Eaux-Vives Frank-Thomas le 24.12, ou tronçon OSRM en boucle)
+   est d'abord coupé au premier passage près de l'arrêt d'arrivée, sinon remplacé par le segment
+   direct entre les deux arrêts. Les autres tronçons gardent leur tracé route/rails inchangé. */
+function sanitizeSeg(c, a, b) {
+  if (!c || c.length < 3) return c;
+  const kx = Math.cos(a[1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320;
+  const plen = (x) => { let L = 0; for (let i = 1; i < x.length; i++) L += dm(x[i - 1], x[i]); return L; };
+  const direct = dm(a, b), limit = direct * 1.7 + 350;
+  if (plen(c) <= limit) return c;
+  /* dépassement : le tracé passe près de l'arrêt d'arrivée puis repart (boucle terminus) :
+     couper au premier passage près de b, après le dernier passage près de a */
+  let ia = 0; for (let i = 0; i < c.length; i++) if (dm(c[i], a) < 60) ia = i;
+  for (let i = ia + 1; i < c.length; i++) if (dm(c[i], b) < 60) { const sub = [a, ...c.slice(ia + 1, i), b]; if (plen(sub) <= limit) return sub; break; }
+  return [a, b]; /* boucle entre les deux arrêts : segment direct, pas de boucle dessinée */
+}
+function sanitizeGeom(c, pts) { /* même contrôle sur un tracé entier (pfaedle/GTFS), tronçon par tronçon entre arrêts */
+  if (!c || c.length < 3 || !pts || pts.length < 2) return c;
+  const kx = Math.cos(pts[0][1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320;
+  const idx = []; let from = 0;
+  for (const st of pts) { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const d = dm(c[i], st); if (d < bd) { bd = d; bi = i; } } idx.push(bi); from = bi; }
+  if (idx.at(-1) <= idx[0]) return c;
+  const out = [];
+  for (let j = 0; j + 1 < pts.length; j++) { const sub = sanitizeSeg(c.slice(idx[j], idx[j + 1] + 1), pts[j], pts[j + 1]);
+    for (const pt of sub) { const last = out[out.length - 1]; if (!last || dm(last, pt) > 1) out.push(pt); } }
+  return out.length > 1 ? out : c;
+}
 // Tracés des lignes : section « sh » du moteur adresses & lieux (geo/<pays>/manifest.json → engine.off.sh)
 function shEngine(env, cc, rk) { const mk = 'eng:' + cc + '/' + (rk || ''); let p = mem.geoSh.get(mk); if (p !== undefined) return p;
   p = (async () => { const mo = await env.BUCKET.get(`geo/${cc}/manifest.json`).catch(() => null); if (!mo) return null;
@@ -345,7 +373,7 @@ async function geoShape(env, I, rtype, pts) {
     const pack = await shEngine(env, cc, Math.floor(a[1] * 2) + '_' + Math.floor(a[0] * 2)); // région de l'arrêt de départ du tronçon
     let enc = pack && await shLookup(env, pack, h, a);
     if (!enc) { /* retour identique à l'aller : seul l'aller est stocké (dans la région de l'autre arrêt), lu à l'envers */ const hr = fnv(k + b[0].toFixed(5) + ',' + b[1].toFixed(5) + ';' + a[0].toFixed(5) + ',' + a[1].toFixed(5)), pb = await shEngine(env, cc, Math.floor(b[1] * 2) + '_' + Math.floor(b[0] * 2)), er = pb && await shLookup(env, pb, hr, b); if (er) enc = er.slice().reverse(); }
-    if (enc) { const sg = trimSeg(enc, a, b), dm0 = (p, q) => Math.hypot((p[0] - q[0]) * Math.cos(q[1] * Math.PI / 180), p[1] - q[1]) * 111320;
+    if (enc) { const sg = sanitizeSeg(trimSeg(enc, a, b), a, b), /* v442 */ dm0 = (p, q) => Math.hypot((p[0] - q[0]) * Math.cos(q[1] * Math.PI / 180), p[1] - q[1]) * 111320;
       /* tracé calculé sur la carte d'un seul pays : il s'arrête à la frontière → on rejoint l'arrêt (sinon la ligne s'arrête « n'importe où ») */
       const fa = sg.length ? dm0(sg[0], a) : 1e9, fb = sg.length ? dm0(sg[sg.length - 1], b) : 1e9;
       if (fa > 2000 && fb > 2000) { out.push(a, b); mem.shMiss = (mem.shMiss || 0) + 1; continue; } // tronçon entièrement hors de la carte du pays (ex. Aix → Chambéry tracé près de la frontière suisse) : ligne droite
@@ -469,13 +497,14 @@ async function legShape(env, I, tr, r, B, i0, i1) {
   const st = tr[4], S = (j) => B.s[st[j][0]];
   // tracé de la source s'il est détaillé (il suit le vrai parcours du bus, ex. TPG) ; sinon celui posé sur la route / les voies
   const pf = await pfaedleShape(env, I, tr, B, i0, i1).catch(() => null);
-  if (pf && pf.length >= 2) { mem.shSrc = 'pfaedle shapes.txt (' + pf.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : pfaedle ' + pf.length + ' pts'); return pf; }
+  if (pf && pf.length >= 2) { const pf2 = sanitizeGeom(pf, st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])); /* v442 */ mem.shSrc = 'pfaedle shapes.txt (' + pf2.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : pfaedle ' + pf2.length + ' pts'); return pf2; }
   mem.shHit = 0; mem.shMiss = 0;
   const g = await geoShape(env, I, r[2], st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])).catch(() => null);
   if (g && g.length >= 2) { mem.shSrc = 'OSRM (' + g.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : OSM ' + g.length + ' pts'); return g; }
   const src = tr[5] >= 0 ? await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]])).catch(() => null) : null;
-  mem.shSrc = src ? 'GTFS shapes.txt (' + src.length + ' pts)' : 'aucun : lignes droites';
-  return src;
+  const src2 = src ? sanitizeGeom(src, st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])) : src; /* v442 */
+  mem.shSrc = src2 ? 'GTFS shapes.txt (' + src2.length + ' pts)' : 'aucun : lignes droites';
+  return src2;
 }
 // Tracé d'une étape déjà affichée (la carte le redemande si la liste a été calculée avant que les tracés soient prêts)
 async function legShapeEp(env, q) {
