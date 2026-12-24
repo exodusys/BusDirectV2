@@ -148,7 +148,7 @@ const pbfP = new Map(); /* v424 : un seul téléchargement partagé, lancé tôt
 async function pbf(cc, f) { if (existsSync(f)) return; if (!pbfP.has(cc)) pbfP.set(cc, download(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`, f)); try { await pbfP.get(cc); } finally { pbfP.delete(cc); } }
 /* v424 : empreinte des entrées du pays (extrait Geofabrik, swisstopo, types, format,
    meta GTFS si tracés) — pays inchangé = aucun retraitement (sauf bouton pays explicite) */
-const GEO_FMT = 'v430'; /* v430 : empreinte bumpée, la collecte corrigée (-t) ne doit pas être sautée comme « inchangée » */
+const GEO_FMT = 'v443'; /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
 async function headSig(url) { try { const h = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': 'BusDirect-indexer' }, signal: AbortSignal.timeout(20000), redirect: 'follow' });
   return h.ok ? (h.headers.get('etag') || '') + '|' + (h.headers.get('last-modified') || '') + '|' + (h.headers.get('content-length') || '') : ''; } catch { return ''; } }
 async function countryFp(B, env, cc, types) { const parts = [GEO_FMT, [...types].sort().join(',')];
@@ -272,7 +272,7 @@ async function writeCountry(B, cc, prev = {}) { /* v429 : prev = entrée geo/ind
      mais chaque rue/lieu était encore dupliqué dans les listes par clé. On ne
      garde que le comptage brut (tailles affichées, inchangées) et le nombre de
      clés distinctes (files, inchangé). */
-  const raw = { addr: 0, places: 0, poi: 0, stops: 0 }, TY = { p: 'places', o: 'poi', s: 'stops' }, keySet = new Set();
+  const raw = { addr: 0, places: 0, poi: 0, stops: 0 }, TY = { p: 'places', o: 'poi', s: 'stops', l: 'addr' } /* v443 : localités comptées dans Adresses */, keySet = new Set();
   for (const s of streets.values()) {
     s.h.sort((a, b) => (parseInt(a[0]) || 0) - (parseInt(b[0]) || 0) || a[0].localeCompare(b[0]));
     let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } la /= s.h.length; lo /= s.h.length;
@@ -296,7 +296,7 @@ async function writeCountry(B, cc, prev = {}) { /* v429 : prev = entrée geo/ind
     const E = [];
     for (const s of SL) { let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } la /= s.h.length; lo /= s.h.length;
       E.push({ t: 0, n: si(s.n), z: si(s.z), L: Math.round(la * 1e5), O: Math.round(lo * 1e5), h: s.h }); }
-    const TC = { p: 1, o: 2, s: 3 };
+    const TC = { p: 1, o: 2, s: 3, l: 4 }; /* v443 : 4 = localité (index de recherche, non affiché) */
     for (const p of PL) E.push({ t: TC[p[6]] || 1, n: si(p[0]), z: si(p[1]), L: Math.round(p[2] * 1e5), O: Math.round(p[3] * 1e5), w: Math.round((p[4] || 0) * 10) });
     E.sort((a, b) => a.L - b.L || a.O - b.O);
     const enc = new TextEncoder(); put(1); put(S.length); for (const t of S) { const b = enc.encode(t); put(b.length); grow(b.length); vb.set(b, vn); vn += b.length; }
@@ -349,11 +349,22 @@ async function writeCountry(B, cc, prev = {}) { /* v429 : prev = entrée geo/ind
     if (!have.has(k)) await B.put(k, gz, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' } });
     return { h, b: gz.length, off }; };
   const RG = 2, rkOf = (la, lo) => Math.floor(la * RG) + '_' + Math.floor(lo * RG);
-  const PL = [...places.values()], base = encEng([], PL.filter((p) => (p[6] || 'p') === 'p'), colorRows, null, null);
+  /* v443 : Adresses cochées mais Lieux décochés = base vide, le téléphone ne sait pas
+     dans quelle région chercher une adresse lointaine (« Rue centrale 42 Conthey »
+     depuis Genève, 24.12 : aucun résultat alors que la rue est dans la région 92_14).
+     Index des localités dérivé des zones des rues, dans la base, type 4 non affiché.
+     Seulement si Lieux décochés : sinon les lieux couvrent déjà les localités. */
+  if (TYPES.has('addr') && !TYPES.has('places')) { const loc = new Map();
+    for (const st of streets.values()) { const nm = String(st.z || '').replace(/^\d{4,5}\s+/, '').trim(); if (!nm) continue;
+      let la = 0, lo = 0; for (const h of st.h) { la += h[1]; lo += h[2]; } const w = Math.max(1, st.h.length);
+      const a = loc.get(nm) || [0, 0, 0]; a[0] += (la / w) * w; a[1] += (lo / w) * w; a[2] += w; loc.set(nm, a); }
+    for (const [nm, a] of loc) addPlace(cc, nm, 'localité', a[0] / a[2], a[1] / a[2], 5 + Math.log10(a[2]), 'l');
+    if (loc.size) console.log(`${cc} : index des localités ${loc.size} (Lieux décochés, recherche d'adresses lointaines)`); }
+  const PL = [...places.values()], base = encEng([], PL.filter((p) => ['p', 'l'].includes(p[6] || 'p')), colorRows, null, null);
   const bpP = putEng(base); /* v384 : base compressée pendant la préparation des régions */
   const RGN = new Map(), rg = (k) => RGN.get(k) || RGN.set(k, { s: [], p: [], sh: [], w: [], e: [] }).get(k);
   for (const s of streets.values()) { let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } rg(rkOf(la / s.h.length, lo / s.h.length)).s.push(s); }
-  for (const p of PL) if ((p[6] || 'p') !== 'p') rg(rkOf(p[2], p[3])).p.push(p);
+  for (const p of PL) if (!['p', 'l'].includes(p[6] || 'p')) rg(rkOf(p[2], p[3])).p.push(p); /* v443 : localités base seulement */
   for (const r of shapeRows || []) rg(rkOf(r[1][1], r[1][0])).sh.push(r);
   if (walkData) { for (const w of walkData.ways) { const ks = new Set(); for (const [a, b] of w[1]) ks.add(rkOf(a / 5e4, b / 5e4)); for (const k of ks) rg(k).w.push(w); } // tronçon à cheval : dans les deux régions
     for (const e of walkData.elev || []) rg(rkOf(e[0] / 5e4, e[1] / 5e4)).e.push(e); }
@@ -398,7 +409,7 @@ async function writeCountry(B, cc, prev = {}) { /* v429 : prev = entrée geo/ind
   await B.put(`geo/${cc}/manifest.json`, await gzipA(JSON.stringify({ at: new Date().toISOString(), shards: man, engine: geoEng })), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
   const gone = [...have].filter((k) => !used.has(k));
   await deleteKeys(B, gone); /* v384 */
-  const cnt = { p: 0, o: 0, s: 0 }; for (const p of places.values()) cnt[p[6]]++;
+  const cnt = { p: 0, o: 0, s: 0 }; for (const p of places.values()) if (cnt[p[6]] != null) cnt[p[6]]++; /* v443 : localités non comptées en lieux */
   /* v384 : bloc « near » mort supprimé (if(false)) et ses suppressions R2 à chaque
      pays aussi : les anciens fichiers near/ et colors.json sont balayés par
      cleanOrphans en fin de job, comme tout orphelin. */
@@ -583,7 +594,7 @@ export async function main(B) {
          l'entrée d'index restent, erreur visible, reprise au prochain lancement
          (empreinte fp non enregistrée). */
       const prev = index.countries[cc] || {}, cnt0 = { p: 0, o: 0, s: 0 };
-      for (const p of places.values()) cnt0[p[6]]++;
+      for (const p of places.values()) if (cnt0[p[6]] != null) cnt0[p[6]]++;
       const zero = [['places', cnt0.p], ['addr', streets.size], ['poi', cnt0.o], ['stops', cnt0.s], ['colors', colors], ['shapes', shapes?.segs || 0], ['walk', walk?.tiles || 0], ['pfaedle', pfaedle?.count || 0]].filter(([t, n]) => TYPES.has(t) && !n && !failed.has(t)).map(([t]) => t);
       if (zero.length) { zero.forEach((t) => failed.add(t)); const m = 'aucun résultat pour : ' + zero.join(', ') + (zero.some((t) => t === 'shapes' || t === 'pfaedle') ? ' (horaire GTFS du pays installé ?)' : ''); console.error(cc + ' : ' + m); st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + m; }
       const drop = [['places', cnt0.p, prev.places], ['addr', streets.size, prev.streets], ['poi', cnt0.o, prev.poi], ['stops', cnt0.s, prev.stops], ['colors', colors, prev.colors], ['shapes', shapes?.segs || 0, prev.shapes], ['walk', walk?.tiles || 0, prev.walk]]
