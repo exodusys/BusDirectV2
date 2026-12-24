@@ -309,12 +309,42 @@ function trimSeg(c, a, b) {
    ex. Mercier/Bel-Air et dépassement Eaux-Vives Frank-Thomas le 24.12, ou tronçon OSRM en boucle)
    est d'abord coupé au premier passage près de l'arrêt d'arrivée, sinon remplacé par le segment
    direct entre les deux arrêts. Les autres tronçons gardent leur tracé route/rails inchangé. */
+/* v471 (Veyrier, village 25.12 00 h 34) : éperon aller-retour du tracé (branche vers un quai/une impasse
+   puis retour au même carrefour) supprimé. On ne retire que l'excursion qui retrace son chemin :
+   retour à moins de 15 m du point de départ de la branche après 40 à 400 m, excursion presque
+   rectiligne (écart latéral < 15 m de l'axe carrefour→pointe). Un giratoire, courbe large, est gardé. */
+function despikeGeom(c) {
+  if (!c || c.length < 4) return c;
+  const kx = Math.cos(c[0][1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320;
+  const res = [];
+  for (const p of c) {
+    if (!res.length) { res.push(p); continue; }
+    if (dm(res[res.length - 1], p) < 1) continue;
+    let cut = -1, run = dm(res[res.length - 1], p);
+    for (let j = res.length - 2; j >= Math.max(0, res.length - 200); j--) {
+      run += dm(res[j], res[j + 1]);
+      if (run > 400) break;
+      if (run < 40 || dm(res[j], p) > 15) continue;
+      /* pointe de l'excursion et écart latéral maximal à l'axe carrefour → pointe */
+      let tip = j, td = 0;
+      for (let i = j + 1; i < res.length; i++) { const d = dm(res[j], res[i]); if (d > td) { td = d; tip = i; } }
+      if (td < 20) continue;
+      const A = res[j], B = res[tip], vx = (B[0] - A[0]) * kx, vy = B[1] - A[1], L = Math.hypot(vx, vy) || 1e-9;
+      let lat = 0;
+      for (let i = j + 1; i < res.length; i++) lat = Math.max(lat, Math.abs(((res[i][0] - A[0]) * kx) * vy - (res[i][1] - A[1]) * vx) / L * 111320);
+      if (lat < 15 && run < td * 2.7) { cut = j; break; }
+    }
+    if (cut >= 0) { res.length = cut + 1; if (dm(res[res.length - 1], p) >= 1) res.push(p); }
+    else res.push(p);
+  }
+  return res.length > 1 ? res : c;
+}
 function sanitizeSeg(c, a, b) {
   if (!c || c.length < 3) return c;
   const kx = Math.cos(a[1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320;
   const plen = (x) => { let L = 0; for (let i = 1; i < x.length; i++) L += dm(x[i - 1], x[i]); return L; };
   const direct = dm(a, b), limit = direct * 2.4 + 550; /* v465 : giratoire/détour routier légitime gardé (Veyrier Sierne coupait le rond-point), boucle franche seulement rejetée */
-  if (plen(c) <= limit) return c;
+  if (plen(c) <= limit) return despikeGeom(c); /* v471 : éperon aller-retour retiré, giratoire gardé */
   /* dépassement : le tracé passe près de l'arrêt d'arrivée puis repart (boucle terminus) :
      couper au premier passage près de b, après le dernier passage près de a */
   let ia = 0; for (let i = 0; i < c.length; i++) if (dm(c[i], a) < 60) ia = i;
@@ -381,13 +411,7 @@ async function geoShape(env, I, rtype, pts) {
       out.push(...sg); any = true; mem.shHit = (mem.shHit || 0) + 1; } else { out.push(a, b); mem.shMiss = (mem.shMiss || 0) + 1; } // tracé posé sur la route (sinon ligne droite entre arrêts)
   }
   if (!any) return null;
-  // retire les allers-retours (arrêt accroché à une petite rue voisine : « bras » en T vers une impasse)
-  const kx = Math.cos(out[0][1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320, res = [];
-  for (const p of out) { if (!res.length) { res.push(p); continue; } if (dm(res[res.length - 1], p) < 1) continue;
-    // vrai aller-retour seulement : on revient près d'un point déjà passé après un détour d'au moins 30 m
-    let cut = -1, run = dm(res[res.length - 1], p);
-    for (let j = res.length - 2; j >= Math.max(0, res.length - 200); j--) { run += dm(res[j], res[j + 1]); if (run > 90 && dm(res[j], p) < 3) /* v465 : retour presque exact seulement, un giratoire n'est plus effacé */ { cut = j; break; } if (run > 1500) break; }
-    if (cut >= 0) res.length = cut + 1; else res.push(p); }
+  const res = despikeGeom(out); /* v471 : éperon aller-retour retiré (Veyrier village), giratoire gardé */
   return res.length > 1 ? res : null;
 }
 // Tracé d'un tronçon de course : celui de la source s'il est détaillé, sinon celui posé sur la route / les voies (OSRM).

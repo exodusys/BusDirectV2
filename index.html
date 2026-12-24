@@ -216,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-25-00470'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-25-00471'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -3067,16 +3067,24 @@ function toggle3D(){is3D=!is3D;$('#btn3d').textContent=is3D?'2D':'3D';if(mlMap)m
 let mlMap=null, mapIt=null, vehMk=null, meMk=null, navOn=false, heading=null, mapTimers=[], walkGeo=null, boardStop=null;
 function decodePoly(str,prec){let i=0,lat=0,lng=0,out=[],f=Math.pow(10,prec||6);
   while(i<str.length){for(const k of [0,1]){let b,sh=0,r=0;do{b=str.charCodeAt(i++)-63;r|=(b&31)<<sh;sh+=5}while(b>=32);const d=r&1?~(r>>1):r>>1;k?lng+=d:lat+=d}out.push([lng/f,lat/f])}return out}  
-function projectOnPoly(co,p){ // point le plus proche de p sur la polyligne co ([lon,lat]) : {i:segment, q:point, d:km}
+function projectOnPoly(co,p,opt){ // point le plus proche de p sur la polyligne co ([lon,lat]) : {i:segment, q:point, d:km}
   const k=Math.cos(p[1]*Math.PI/180); let best=null;
-  for(let i=0;i<co.length-1;i++){ const A=co[i],B=co[i+1], dx=(B[0]-A[0])*k, dy=B[1]-A[1], L=dx*dx+dy*dy;
+  /* v471 (Petit-Veyrier 25.12 00 h 32) : sur un giratoire, la course repasse près de l'arrêt sur une branche
+     parcourue en sens inverse. La projection globale choisissait cette branche et mettait le marqueur du
+     mauvais côté. Quand le passage prévu est connu (km dans la course / rang dans le tronçon), on ne projette
+     que sur les segments autour de ce passage, donc dans le vrai sens de marche. */
+  let cum=opt?.cum;
+  if(opt&&Number.isFinite(opt.refKm)&&(!cum||cum.length!==co.length)){ cum=[0]; for(let i=1;i<co.length;i++) cum.push(cum[i-1]+kmDist(co[i-1],co[i])) }
+  const win=opt&&Number.isFinite(opt.refKm)?Math.max(.12,opt.window||.35):0;
+  for(let i=0;i<co.length-1;i++){ if(win&&Math.abs(((cum[i]+cum[i+1])/2)-opt.refKm)>win) continue;
+    const A=co[i],B=co[i+1], dx=(B[0]-A[0])*k, dy=B[1]-A[1], L=dx*dx+dy*dy;
     const t=L?Math.max(0,Math.min(1,(((p[0]-A[0])*k)*dx+(p[1]-A[1])*dy)/L)):0, q=[A[0]+(B[0]-A[0])*t,A[1]+(B[1]-A[1])*t], d=kmDist(p,q);
     if(!best||d<best.d) best={i,q,d} }
-  return best }
+  return best||(win?projectOnPoly(co,p):null) }
 /* Côté de la route : un arrêt est placé du côté droit du sens de marche du véhicule (circulation à droite). */
-function sidePos(co,st,minM=6,maxM=12){
+function sidePos(co,st,minM=6,maxM=12,opt){
   try{ if(!co||co.length<2||!st||!Number.isFinite(+st.lon)||!Number.isFinite(+st.lat)) return null;
-    const p=[+st.lon,+st.lat], pr=projectOnPoly(co,p); if(!pr||pr.d>0.06) return null;
+    const p=[+st.lon,+st.lat], pr=projectOnPoly(co,p,opt); if(!pr||pr.d>0.06) return null;
     const A=co[pr.i], B=co[pr.i+1], k=Math.cos(p[1]*Math.PI/180), dx=(B[0]-A[0])*k, dy=B[1]-A[1], L=Math.hypot(dx,dy); if(!L) return null;
     const vx=(p[0]-pr.q[0])*k, vy=p[1]-pr.q[1], cross=dx*vy-dy*vx, dm=pr.d*1000;
     if(cross<0&&dm>=Math.min(4,minM)) return null;                       // déjà du bon côté
@@ -3109,7 +3117,15 @@ function railSidePos(co,base){
     return {lat:by+ny*side*D, lon:bx+nx*side*D/k, base:[bx,by]} }catch{ return null } }
 const stopDispPos=(st,leg)=>{ const pp=platformPos(st,leg); if(pp) return pp; if(!leg||leg.mode==='WALK') return null;
   if(isRailLeg(leg)) return null;   // train : coordonnées de l'arrêt, ou quai OSM s'il est connu (comme pour les bus)
-  return sidePos(legCoords(leg),st) };
+  const co=legCoords(leg); if(!co||co.length<2) return null;
+  /* Passage prévu dans le tronçon : début à la montée, fin à la descente, rang pour un arrêt intermédiaire.
+     Évite la branche inverse d'un giratoire (v471) sans déplacer un quai réel déjà du bon côté. */
+  let total=0; for(let i=1;i<co.length;i++) total+=kmDist(co[i-1],co[i]);
+  const same=(a,b)=>a&&b&&(a===b||(nrmS(a.name)===nrmS(b.name)&&Math.abs(+a.lat-+b.lat)<1e-4&&Math.abs(+a.lon-+b.lon)<1e-4));
+  const mids=leg.intermediateStops||[], mi=mids.findIndex(x=>same(x,st));
+  const refKm=same(st,leg.from)?0:same(st,leg.to)?total:mi>=0?total*(mi+1)/(mids.length+1):null;
+  const window=mi>=0?Math.max(.35,total/(mids.length+1)):.35;
+  return sidePos(co,st,6,12,refKm==null?null:{refKm,window}) };
 function clipLegToPlatforms(co,l){ // la ligne commence / finit au point de la route le plus proche du quai, sans coude jusqu'à l'arrêt
   if(!co||co.length<2)return co;
   const pf=platformPos(l.from,l), pt=platformPos(l.to,l);
@@ -3940,10 +3956,11 @@ function drawApproachStops(trip,p,ft,show){
     trip.stops.slice(0,bi).forEach(st=>{
       if(vKm!=null&&st.km!=null&&st.km<vKm-0.02) return;           
       const k=st.name+'@'+st.lon.toFixed(5); keep.add(k);
-      if(apprMks.has(k)){ const el=apprMks.get(k).getElement(), sm=el.querySelector('small'), h=st.cancelled?'<span class="late">Arrêt supprimé</span>':`${st.a?hm(st.a):''} ${delayTag(st.a,st.sa,trip.rt)}`; if(sm&&sm._h!==h){ sm.innerHTML=h; sm._h=h } el.classList.toggle('cancel',!!st.cancelled); return } /* v431 : pas de réécriture DOM si inchangé */    
+      const q=sidePos(trip.coords,st,6,12,Number.isFinite(st.km)?{cum:trip.cum,refKm:st.km,window:.35}:null), ll=q?[q.lon,q.lat]:[st.lon,st.lat];
+      if(apprMks.has(k)){ const mk=apprMks.get(k), el=mk.getElement(), sm=el.querySelector('small'), h=st.cancelled?'<span class="late">Arrêt supprimé</span>':`${st.a?hm(st.a):''} ${delayTag(st.a,st.sa,trip.rt)}`; if(sm&&sm._h!==h){ sm.innerHTML=h; sm._h=h } el.classList.toggle('cancel',!!st.cancelled); mk.setLngLat(ll); return } /* v431 : pas de réécriture DOM si inchangé ; v471 : position reposée, côté selon le passage prévu */
       const el=document.createElement('div'); el.className='appr-stop'; el.style.setProperty('--c',col);
       el._st=st; el._rt=trip.rt; if(st.cancelled) el.classList.add('cancel'); const addT=st.added?' <span class="ontime">remplacement</span>':''; el.innerHTML=`<i></i><span>${esc(st.name)}<small>${st.cancelled?'<span class="late">Arrêt supprimé</span>':`${st.a?hm(st.a):''} ${delayTag(st.a,st.sa,trip.rt)}${addT}`}</small></span>`;
-      apprMks.set(k,new maplibregl.Marker({element:el,anchor:'left',offset:[-6,0],subpixelPositioning:true}).setLngLat((()=>{const q=sidePos(trip.coords,st);return q?[q.lon,q.lat]:[st.lon,st.lat]})()).addTo(mlMap));
+      apprMks.set(k,new maplibregl.Marker({element:el,anchor:'left',offset:[-6,0],subpixelPositioning:true}).setLngLat(ll).addTo(mlMap));
     });
   }
   for(const [k,m] of apprMks) if(!keep.has(k)){ m.remove(); apprMks.delete(k) }
