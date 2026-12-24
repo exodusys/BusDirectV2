@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00433'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00434'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -437,11 +437,12 @@ window.bdMapGrouped=async(cc,rk)=>{ if(!cc||!rk) return false;
       if(!window.bdRegionSections.has(kk)){ window.bdRegionSections.set(kk,buf.subarray(base+off,base+off+len));
         if(/^geo\/EU\/colors-[A-Z]{2}\.json\.(br|gz)$/.test(kk)&&window.bdEuColorsMerge) window.bdEuColorsMerge(kk); } /* v411 : couleurs Europe du pays traversé fusionnées dès l'arrivée du groupé, même appel */
     return true }catch{ return false } })();
-  bdMapGroupedP.set(k,p); return p };
+  bdMapGroupedP.set(k,p); p.then(v=>{ if(!v&&bdMapGroupedP.get(k)===p) bdMapGroupedP.delete(k) }); return p }; /* v434 : échec du groupé à froid non gardé pour la visite, réessai au prochain besoin (dédupliqué, un seul appel groupé) */
 async function gunzipBytes(u){ try{ return new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) }catch{ return u } }
 function bdStartLoad(){
-  if(bdHasTiles()) return bdStartP||=(async()=>{ const r=await bdRegionLoad().catch(()=>null); return r||bdCountryLoad(); })(); /* v408 : aucun appel ajouté pour le réglage Carte */ /* dalles : groupé par pays seulement, jamais le groupé complet */
-  return bdStartP||=(async()=>{
+  if(bdStartP) return bdStartP;
+  const p=bdHasTiles()?(async()=>{ const r=await bdRegionLoad().catch(()=>null); return r||bdCountryLoad(); })() /* v408 : aucun appel ajouté pour le réglage Carte */ /* dalles : groupé par pays seulement, jamais le groupé complet */
+  :(async()=>{
     try{
       const r=await r2fetchDirect('pub/start.json');
       if(!r||!r.ok) return null;
@@ -452,6 +453,7 @@ function bdStartLoad(){
       return j;
     }catch{ return null }
   })();
+  bdStartP=p; p.then(r=>{ if(!r&&bdStartP===p) bdStartP=null }); return p; /* v434 : démarrage groupé absent/illisible à froid (cache vidé) non gardé pour la visite : relu au prochain besoin, fichiers pub/ mémoïsés, aucun appel en plus dans le cas normal */
 }
 window.bdRegionReady=()=>bdStartLoad(); /* v321 : api.js (packs pfaedle voisins) attend le fichier régional avant de demander un pack au réseau */
 bdStartLoad(); if(bdHasTiles()) if(self.caches) caches.keys().then(ns=>Promise.all(ns.filter(n=>/^bd[-_]/i.test(n)).map(async n=>{ const c=await caches.open(n); for(const req of await c.keys()) if(/pub\/start\.json/.test(req.url)) await c.delete(req) }))).catch(()=>{}); /* préchargé dès l'ouverture sans dalles seulement */
@@ -874,7 +876,7 @@ const r2json=async k=>{ const r=await r2fetch(k); if(!r.ok) return null; // fich
   let u=new Uint8Array(await r.arrayBuffer()); if(u[0]===0x1f&&u[1]===0x8b) u=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   else if(u[0]!==0x7b&&u[0]!==0x5b){ try{ u=await unbr(u) }catch{} } /* Brotli sans Content-Encoding (R2 public, ex. geo/EU/colors.json) */
   return JSON.parse(new TextDecoder().decode(u)) };
-async function geoIndex(){ if(!geoMem.idx){ await bdStartLoad().catch(()=>null); geoMem.idx=bdStart?.files?.['geo/index.json']||{countries:{}}; geoMem.at=Date.now() } return geoMem.idx } /* v410 : index geo dans le groupé pays/région, aucun appel geo séparé */
+async function geoIndex(){ if(!geoMem.idx){ await bdStartLoad().catch(()=>null); const ix=bdStart?.files?.['geo/index.json']; if(ix?.countries&&Object.keys(ix.countries).length){ geoMem.idx=ix; geoMem.at=Date.now() } else return {countries:{}} /* v434 : index vide à froid non gardé, sinon marche/tracés droits jusqu'à la fin de la visite */ } return geoMem.idx } /* v410 : index geo dans le groupé pays/région, aucun appel geo séparé */
 // Décodage du moteur adresses & lieux (format v1 : entiers variables, textes sans doublons, positions en différences)
 // Fichier du moteur adresses & lieux : un seul téléchargement partagé (recherche + chemins à pied), oublié après 60 s (mémoire du téléphone)
 // manifeste adresses & lieux d'un pays : une seule demande à la fois, et un pays absent (404) n'est redemandé qu'après 5 min
@@ -894,7 +896,7 @@ async function geoRange(cc,h,off){ /* un seul fichier par région, gardé dans l
   /* v409 : section absente du groupé chargé (région traversée lointaine ou ancien
      groupé sans carte en cache) : UN appel groupé régional, puis lecture locale.
      Avant : un appel Range séparé par région/section (22 appels adresses, 23.12). */
-  { const man=geoMem.man&&geoMem.man[cc], rk=man&&Object.entries(man.engine?.reg||{}).find(([,v])=>v.h===h)?.[0];
+  { const man=(geoMem.man&&geoMem.man[cc])||await geoMan(cc).catch(()=>null), rk=man&&Object.entries(man.engine?.reg||{}).find(([,v])=>v.h===h)?.[0]; /* v434 : manifeste lu d'abord, sinon région inconnue à froid et groupé jamais demandé */
     if(rk&&await window.bdMapGrouped(cc,rk)){ const s2=window.bdRegionSections.get(`geo/${cc}/o/${h}.bin`);
       if(s2&&off[0]+off[1]<=s2.length) return s2.slice(off[0],off[0]+off[1]); } }
   const ck='https://bd-range.local/geo/'+cc+'/o/'+h+'.bin?'+off[0]+'-'+off[1]; let c=null; try{ c=await r2Cache() }catch{}
@@ -1141,7 +1143,7 @@ function localApi(){
         if(hit&&at&&Date.now()-at<ttl) return new Uint8Array(await hit.arrayBuffer()); }
       if(!/^idx\/[^/]+\/o\//.test(k)){ /* v409 : tracé OSM d'une région hors groupé chargé : un appel groupé régional, pas un Range séparé */
         const gm=/^geo\/([A-Z]{2})\/o\/([0-9a-f]+)\.bin$/.exec(k);
-        if(gm){ const man=geoMem.man&&geoMem.man[gm[1]], rk=man&&Object.entries(man.engine?.reg||{}).find(([,v])=>v.h===gm[2])?.[0];
+        if(gm){ const man=(geoMem.man&&geoMem.man[gm[1]])||await geoMan(gm[1]).catch(()=>null), rk=man&&Object.entries(man.engine?.reg||{}).find(([,v])=>v.h===gm[2])?.[0]; /* v434 : idem tracés OSM à froid */
           if(rk&&await window.bdMapGrouped(gm[1],rk)){ const s2=window.bdRegionSections.get(k);
             if(s2&&off+len<=s2.length) return s2.slice(off,off+len); } }
         if(gm) throw new Error('geo hors groupé'); return rangeOne(k,off,len); } /* v410 */ /* v388 : la clé commence par idx/ sans slash, le motif v387 ne regroupait jamais rien (4 appels capture 01 h 26) */
@@ -2011,6 +2013,7 @@ function clearDataCache(){
   try{ for(const k of Object.keys(stopTrackMem)) delete stopTrackMem[k] }catch{}
   
   try{ osmWalkCache.clear(); osmAreas.length=0; walkPrefetched.clear(); osmCardTried.clear(); knownStopPlatforms.clear(); legWalkGeo.clear() }catch{}
+  try{ bdStart=null; bdStartP=null; bdRegion=null; window.bdRegionSections=undefined; window.bdGroupedCover?.clear(); bdMapGroupedP.clear(); bdPubMemo.clear(); geoMem.idx=null; geoMem.man={}; geoMem.eng={}; walkEngMem.clear(); walkCCs=null }catch{} /* v434 : Vider oublie aussi groupé/sections/index en mémoire, sinon l'ancien groupé restait servi et le froid n'était jamais retesté ; retéléchargement limité au groupé des dalles + moteur (warmEngine ci-dessus) */
   try{ planVersion=null }catch{}
   try{ refreshColorsUI() }catch{}
   try{ if(mapIt&&$('#mapView')?.classList.contains('open')) drawItinerary(mapIt) }catch{}
@@ -3184,12 +3187,14 @@ function drawItinerary(it){ /* v422 : jamais de redessin complet pendant un zoom
   if(mlMap&&mlMap.isMoving&&mlMap.isMoving()&&$('#mapView')?.classList.contains('open')&&drawItinerary._ready){ drawItinerary._pending=it; if(!drawItinerary._bound){ drawItinerary._bound=1; mlMap.on('moveend',()=>{ const p=drawItinerary._pending; drawItinerary._pending=null; if(p&&mapIt===p&&$('#mapView')?.classList.contains('open')) drawItinerary(p) }) } return }
   drawItinerary._ready=1;
   drawStairs('route',it.legs);
-  const feats=[]; it.legs.forEach((l,idx)=>{ if(it._hideStartWalk&&idx===0&&l.mode==='WALK') return; const color=l.mode==='WALK'?'#0a84ff':lineColor(l)[0], walk=l.mode==='WALK'?1:0; let co=legCoords(l), dash=[];
+  const feats=[]; let _needShapeRetry=false; it.legs.forEach((l,idx)=>{ /* v434 : parcours/marche droits à froid (groupé tracés/marche pas encore arrivé, cache vidé le 24.12) : redessin automatique borné ci-dessous quand les sections arrivent, sans rouvrir la carte */ if(it._hideStartWalk&&idx===0&&l.mode==='WALK') return; const color=l.mode==='WALK'?'#0a84ff':lineColor(l)[0], walk=l.mode==='WALK'?1:0; let co=legCoords(l), dash=[];
     if(walk&&l.from?.lat!=null&&l.to?.lat!=null){   // marches : par les trottoirs (OpenStreetMap) quand c'est possible, jusqu'au quai exact
       const {fromP,toP,pinF,pinT}=walkLegEnds(it,idx);
       const wk=fromP.lon.toFixed(5)+','+fromP.lat.toFixed(5)+'>'+toP.lon.toFixed(5)+','+toP.lat.toFixed(5);
-      if(legWalkGeo.has(wk)){ const g=legWalkGeo.get(wk); if(g){ co=g; drawWalkFeat(walkFeatMem.get(walkKey([fromP.lon,fromP.lat],toP))) } else co=pinEnds(co,fromP,toP,pinF,pinT) }
-      else{ legWalkGeo.set(wk,null); walkRouteOSM([fromP.lon,fromP.lat],toP,!!l.xfer).then(g=>{ if(g&&g.length>1){ legWalkGeo.set(wk,g); if(mapIt===it&&$('#mapView')?.classList.contains('open')) drawItinerary(it) } }).catch(()=>{}); co=pinEnds(co,fromP,toP,pinF,pinT) } }
+      const _wg=legWalkGeo.get(wk);
+      if(Array.isArray(_wg)){ co=_wg; drawWalkFeat(walkFeatMem.get(walkKey([fromP.lon,fromP.lat],toP))) }
+      else if(_wg&&Date.now()-_wg<10000){ co=pinEnds(co,fromP,toP,pinF,pinT); _needShapeRetry=true } /* v434 : échec marche à froid daté, réessayé après 10 s au lieu d'être gardé droit pour toute la carte */
+      else{ legWalkGeo.set(wk,Date.now()); walkRouteOSM([fromP.lon,fromP.lat],toP,!!l.xfer).then(g=>{ if(g&&g.length>1){ legWalkGeo.set(wk,g); if(mapIt===it&&$('#mapView')?.classList.contains('open')) drawItinerary(it) } }).catch(()=>{}); co=pinEnds(co,fromP,toP,pinF,pinT); _needShapeRetry=true } }
     if(!walk){ const tr=l.tripId&&tripCache[l.tripId], nm=x=>nrmS(x?.name);
       let st=[l.from,...(l.intermediateStops||[]),l.to].map(x=>({lon:x?.lon,lat:x?.lat,name:x?.name,cancelled:!!(x?.cancelled||(x?.pickupType==='NOT_ALLOWED'&&x?.dropoffType==='NOT_ALLOWED'))}));
       if(tr?.stops){ const i0=tr.stops.findIndex(z=>nm(z)===nm(l.from)), i1=tr.stops.findIndex((z,i)=>i>i0&&nm(z)===nm(l.to)); if(i0>=0&&i1>i0) st=tr.stops.slice(i0,i1+1).map(z=>({lon:z.lon,lat:z.lat,name:z.name,cancelled:!!z.cancelled,added:!!z.added})) }
@@ -3199,13 +3204,16 @@ function drawItinerary(it){ /* v422 : jamais de redessin complet pendant un zoom
         return } }
     const _stopsLeg=[l.from,...(l.intermediateStops||[]),l.to].filter(x=>x&&x.lon!=null&&x.lat!=null);
     const _straightLeg=!walk&&co&&_stopsLeg.length>2&&co.length<=_stopsLeg.length+1&&co.every(p=>_stopsLeg.some(x=>kmDist(p,[+x.lon,+x.lat])<0.04)); /* v432 : parcours droit = points sur les arrêts (montée déplacée trimEnds, ou groupé arrivé après le calcul, ligne 41 le 24.12) : _viaStops ne le voyait pas (co = arrêts, >2 points), donc jamais redemandé */
-    if(!walk&&l.tripId&&(!l._shpTried||((l._viaStops||_straightLeg)&&Date.now()-l._shpTried>15000))){ /* v428/v432 : tracé droit (approche et parcours) redemandé, au plus 1/15 s, jamais gardé définitivement ; legshape local, sections du groupé, aucun appel R2 en plus */
+    if(!walk&&(l._viaStops||_straightLeg)) _needShapeRetry=true;
+    if(!walk&&l.tripId&&(!l._shpTried||((l._viaStops||_straightLeg)&&Date.now()-l._shpTried>5000))){ /* v434 : 5 s à froid, legshape local sur sections du groupé */ /* v428/v432 : tracé droit (approche et parcours) redemandé, au plus 1/15 s, jamais gardé définitivement ; legshape local, sections du groupé, aucun appel R2 en plus */
       l._shpTried=Date.now(); const u=`${API}/v1/legshape?trip=${encodeURIComponent(l.tripId)}&alat=${l.from.lat}&alon=${l.from.lon}&blat=${l.to.lat}&blon=${l.to.lon}`;
       fetch(u).then(r=>r.json()).then(g=>{ if(g&&g.points&&g.points!==l.legGeometry?.points){ l.legGeometry=g; if(mapIt===it&&$('#mapView')?.classList.contains('open')) drawItinerary(it) } }).catch(()=>{}) }
     if(!walk) co=clipLegToPlatforms(co,l);
     if(!walk&&co&&co[0]){ l._lineStart=co[0]; l._lineEnd=co[co.length-1] }
     feats.push({type:'Feature',properties:{idx,walk,dev:0,color},geometry:{type:'LineString',coordinates:co}});
   });
+  if(_needShapeRetry&&mapIt===it&&$('#mapView')?.classList.contains('open')){ const n=(it._shpRetryN=(it._shpRetryN||0)+1); if(n<=16&&!it._shpRetryT){ it._shpRetryT=setTimeout(()=>{ it._shpRetryT=null; if(mapIt===it&&$('#mapView')?.classList.contains('open')) drawItinerary(it) },n<6?5000:15000) } } /* v434 : remplacement dès l'arrivée des sections, borné ~3 min, aucun appel au-delà du groupé nécessaire (dédupliqué) */
+  else if(!_needShapeRetry) it._shpRetryN=0;
   const src={type:'FeatureCollection',features:feats}; routeLinesLL=feats.map(f=>f.geometry.coordinates);
   if(mlMap.getSource('route')) mlMap.getSource('route').setData(src);
   else{
@@ -3739,7 +3747,7 @@ async function loadTrip(ft){
   if(!ft) return null; let shpTries=0;
   if(ft.tripId&&tripCache[ft.tripId]){ const tc=tripCache[ft.tripId];
     const bad=straightTrip(tc)||straightSegs(tc)>0; /* v433 : partiellement droite aussi (approche seule droite, parcours réel) */
-    const wait=Math.min(300000,15000*2**Math.min(5,tc._shpTries||0));
+    const wait=Math.min(300000,5000*2**Math.min(6,tc._shpTries||0)); /* v434 : approche droite à froid relue dès 5 s (groupé arrivé entre-temps), recul ensuite */
     if(!bad||(tc._shpTries||0)>=6||Date.now()-(tc._shpTried||0)<wait) return tc; /* relecture bornée (6 essais, recul 15 s→5 min) : un tronçon vraiment absent des données ne recalcule pas en boucle ; sections du groupé = aucun appel R2 en plus */
     tc._shpTried=Date.now(); shpTries=(tc._shpTries||0)+1; delete tripCache[ft.tripId]; }
   if(ft.tripId){
@@ -4146,7 +4154,7 @@ function walkIndex(cc,rk){ const wk=cc+'/'+(rk||''); if(walkEngMem.has(wk)) retu
     const n=get(), K=new Int32Array(n), O=new Int32Array(n+1); let pk=0,pos=e.off.walki[1];
     for(let i=0;i<n;i++){ K[i]=pk+=get(); O[i]=pos; pos+=get() } O[n]=pos;
     return {cc,h:e.h,K,O,n,all,cache:new Map()} })().catch(()=>null);
-  walkEngMem.set(wk,p); if(walkEngMem.size>3) walkEngMem.delete(walkEngMem.keys().next().value); return p }
+  walkEngMem.set(wk,p); p.then(v=>{ if(!v&&walkEngMem.get(wk)===p) walkEngMem.delete(wk) }); if(walkEngMem.size>3) walkEngMem.delete(walkEngMem.keys().next().value); return p } /* v434 : moteur marche absent à froid non gardé */
 async function walkTile(W,key){ let els=W.cache.get(key); if(els) return els;
   let lo=0,hi=W.n-1,mi=-1; while(lo<=hi){ const m=(lo+hi)>>1; if(W.K[m]<key) lo=m+1; else if(W.K[m]>key) hi=m-1; else { mi=m; break } }
   if(mi<0) return [];
@@ -4154,7 +4162,7 @@ async function walkTile(W,key){ let els=W.cache.get(key); if(els) return els;
   els=walkDecode(u); W.cache.set(key,els); return els }
 async function walkTilesArea(b){
   try{ if(!walkCCs){ const ix=await geoIndex().catch(()=>({countries:{}})); walkCCs=Object.entries(ix.countries||{}).filter(([,x])=>x&&x.walk).map(([c])=>c) }
-    if(!walkCCs.length) return null;
+    if(!walkCCs.length){ walkCCs=null; return null } /* v434 : aucun pays marche connu à froid non gardé */
     const keys=[]; for(let la=Math.floor(b[0]*50);la<=Math.floor(b[2]*50);la++) for(let lo=Math.floor(b[1]*50);lo<=Math.floor(b[3]*50);lo++) keys.push(la+'_'+lo);
     if(keys.length>16) return null;
     const els=[];
@@ -4268,7 +4276,7 @@ async function walkRouteOSM0(me,stop,free){ window.bdCrumb&&bdCrumb('calcul du c
   const maxL=crow<0.5?crow*3+0.15:crow*1.6+0.04;
   if(cands.length&&(free||plen(cands[0][0])<=maxL)){ res=cands[0][0]; usedEls=cands[0][1] }
   if(res){ try{ walkFeatMem.set(walkKey(me,stop),walkFeatures(usedEls,res)) }catch{} if(walkFeatMem.size>200) walkFeatMem.delete(walkFeatMem.keys().next().value) }
-  osmWalkCache.set(k,res); return res;
+  if(res) osmWalkCache.set(k,res); return res; /* v434 : marche introuvable à froid non gardée (sections pas encore arrivées), réessai borné par legWalkGeo */
 }
 async function walkRoute(me,stop){ // marche : vrai chemin (zones « Chemins à pied » d'Adresses & lieux), sinon ligne directe vers l'arrêt
   try{ const r=await walkRouteOSM(me,stop); if(r) return r }catch{}
