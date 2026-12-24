@@ -127,7 +127,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     </div>
     <div class="card" style="display:block"><b>🚀 Publication</b>
       <div class="meta" style="margin-top:4px">Réécrit les fichiers groupés lus par les téléphones (listes, régions, recherche d’arrêts) sans réindexer. Elle part aussi automatiquement, une seule fois, quand les fichiers déployés ont changé le format publié.</div>
-      <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center"><button class="pri" id="pubRun">🚀 Lancer la publication</button><button id="pubStop" disabled title="Aucune publication en cours" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter la publication</button><span class="meta" id="pubState">État non vérifié.</span></div><div class="meta" id="pubStopState" style="margin-top:4px"></div></div>
+      <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center"><button class="pri" id="pubRun">🚀 Lancer la publication (supprime aussi les groupés des pays décochés)</button><button id="pubStop" disabled title="Aucune publication en cours" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter la publication</button><span class="meta" id="pubState">État non vérifié.</span></div><div class="meta" id="pubStopState" style="margin-top:4px"></div></div>
     <p class="meta" id="ghRun"></p>
     <p class="meta" id="iSum"></p>
     <div class="card" style="display:block"><b>📡 Temps réel (GTFS‑RT)</b>
@@ -1254,7 +1254,7 @@ function renderGeoCC(){
   $('geoCC').querySelectorAll('[data-open]').forEach(e=>e.onclick=()=>{ const c=e.dataset.open; geoOpen.has(c)?geoOpen.delete(c):geoOpen.add(c); renderGeoCC() });
   $('geoCC').querySelectorAll('input[data-cc]').forEach(i=>i.onchange=()=>{ i.checked?geoSel.add(i.dataset.cc):geoSel.delete(i.dataset.cc); renderGeoCC(); saveGeoCfg() });
   $('geoCC').querySelectorAll('[data-t]').forEach(i=>i.onchange=()=>{ const c=i.dataset.c, t=new Set(typesOf(c)); i.checked?t.add(i.dataset.t):t.delete(i.dataset.t); if(i.dataset.t==='near'&&i.checked)t.add('addr'); if(i.dataset.t==='addr'&&!i.checked)t.delete('near'); /* v396 : near lit le moteur adresses, aucun fichier propre */ geoTypes[c]=GEO_T.map(x=>x[0]).filter(x=>t.has(x)); { const rm=new Set(geoRemove[c]||[]); i.checked?rm.delete(i.dataset.t):rm.add(i.dataset.t); geoRemove[c]=[...rm] } /* v437 : décochage explicite de tout type */ if(c==='EU'&&i.dataset.t==='colors'&&geoData){ geoData.europeColors=i.checked; setTimeout(geoEUpaint,0) } if(geoTypes[c].length) geoSel.add(c); renderGeoCC(); saveGeoCfg() });
-  $('geoCC').querySelectorAll('[data-run]').forEach(b=>b.onclick=()=>{ geoSel.add(b.dataset.run); geoGo([b.dataset.run]) });
+  $('geoCC').querySelectorAll('[data-run]').forEach(b=>b.onclick=()=>{ const c=b.dataset.run; if(!ix[c]) geoSel.add(c); /* v438 : pays installé décoché + Mettre à jour = retrait appliqué, pas recochage (avant, geoSel.add réactivait le pays et ses types par défaut, rien n'était supprimé) */ geoGo([c]) });
   $('geoCC').querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{ if(!confirm('Retirer '+GEO_CC[b.dataset.rm]+' de la base d’adresses ?'))return; geoSel.delete(b.dataset.rm); fetch(LS('wurl')+'/geo/stop',{method:'POST',headers:auth()}).catch(()=>{}).finally(()=>geoGo([])) });
 }
 async function saveGeoCfg(){ try{ return await fetch(LS('wurl')+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({countries:[...geoSel],types:geoTypes,remove:geoRemove})}) }catch(e){ return {ok:false,status:e.message} } }
@@ -1293,6 +1293,7 @@ async function geoGo(only){
   if(geoLaunch&&Date.now()-geoLaunch<10*60e3){ alert('Une préparation vient d’être lancée il y a '+Math.round((Date.now()-geoLaunch)/60e3)+' min.\nGitHub Actions met environ une minute à démarrer : attends avant de relancer.'); return }
   const names=(only&&only.length?only:cc).map(c=>GEO_CC[c]||c);
   if(only&&!only.length){ if(!confirm('Retirer les pays décochés ?'))return }
+  else if(only&&only.length===1&&!geoSel.has(only[0])){ if(!confirm('Appliquer le retrait de '+names[0]+' ?\n\nSes données Adresses & lieux seront supprimées de R2, puis la publication supprimera ses fichiers groupés.'))return } /* v438 */
   else { const euT=(only&&only.includes('EU'))||(!only&&geoSel.has('EU'))?typesOf('EU').filter(t=>t!=='colors'):[];
     const warn=euT.length?'\n\n⚠️ Europe, cases en plus des couleurs : '+euT.join(', ')+'.\nEstimation : extraits ≈36 Go à télécharger au total, plusieurs heures de run découpées en morceaux reprenables (≈4 h max par lancement, relance pour continuer), R2 possiblement +1 à 3 Go si tout est coché. Les pays déjà préparés avec les mêmes cases sont sautés.':'';
     if(!confirm('Préparer '+(names.length>3?names.length+' pays':names.join(', '))+' ?\n\nLa préparation tourne sur GitHub Actions (jusqu’à 30–90 min pour un grand pays) et réécrit les fichiers sur R2.'+warn))return }
@@ -1365,15 +1366,14 @@ function ghRunsHTML(runs){
    si la signature publiée diffère de BD_PUB_VER (à bumper avec publish.js et
    admin.js). Zéro appel inutile : si cet appareil a déjà vu la publication à
    jour pour cette version, aucun contrôle réseau à l'ouverture. */
-const BD_PUB_VER='v425';
+const BD_PUB_VER='v437'; /* v438 : aligné sur publish.js/admin.js (oublié en v437 : aucun lancement automatique, 700 Mo de groupés orphelins restés sur R2) */
 let pubTimer=null, pubStopping=false;
 /* v426 (Chris) : bouton « Arrêter la publication ». Il n'est actif que si un
    run GitHub ne contient QUE le job publication actif (publication seule, ou
    indexation déjà terminée) : l'annuler ne peut alors toucher aucune
    indexation. Si la publication attend derrière une indexation en cours, le
    bouton reste désactivé et le dit, au lieu d'arrêter l'indexation par erreur.
-   Signature BD_PUB_VER inchangée (v425) : aucun format publié ne change, donc
-   aucune republication forcée pour ce bouton. */
+   Signature BD_PUB_VER v437 (v438 : alignement, aucun format publié ne change en plus de la v437). */
 const PUB_ACTIVE=['queued','in_progress','waiting','requested','pending'];
 function pubRunKind(r){ const jobs=r.jobs||[], pub=jobs.find(j=>/^publication$/i.test(j.name||''));
   if(!pub||!PUB_ACTIVE.includes(pub.status))return null;
@@ -1415,7 +1415,7 @@ function pubWatch(){ /* suit le run jusqu'à signature à jour, lectures espacé
   pubTimer=setTimeout(tick,10000);
 }
 { const b=$('pubRun'); if(b)b.onclick=async()=>{
-  if(!confirm('Lancer la publication maintenant ?\n\nElle réécrit les fichiers groupés lus par les téléphones, sans réindexer les horaires ni les adresses.'))return;
+  if(!confirm('Lancer la publication maintenant ?\n\nElle réécrit les fichiers groupés lus par les téléphones et supprime de R2 les groupés des pays/régions décochés dans Adresses & lieux, sans réindexer les horaires ni les adresses.\n\nLa suppression des anciens groupés se fait à la fin du run : attends sa fin avant de relire le stockage.'))return;
   pubPaint('🚀 Lancement de la publication…',true);
   try{ const r=await fetch(LS('wurl')+'/publication',{method:'POST',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({auto:false})});
     const k=await r.json().catch(()=>({}));

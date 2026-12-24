@@ -197,7 +197,7 @@
      Garde anti-boucle : cfg/pub_launch garde la version déjà lancée en
      automatique ; tant que la signature n'a pas rattrapé, on ne relance pas.
      Le bouton manuel, lui, peut toujours relancer. */
-  const PUB_VER = 'v425';
+  const PUB_VER = 'v437'; /* v438 : aligné sur la signature publish.js v437 (oublié en v437, resté v425 : le lancement automatique ne partait jamais, les groupés orphelins n'étaient pas supprimés) */
   async function publicationState() {
     const sig = (await CFG.get('pub_sig').catch(() => null)) || '';
     const published = (sig.match(/^v\d+/) || [null])[0];
