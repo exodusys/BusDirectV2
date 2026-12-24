@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { brotliCompress, constants as ZC } from 'node:zlib';
+import { createHash } from 'node:crypto'; /* v425 : clés de déduplication hachées, plus de chaînes géantes */
 import { withAuth } from '../auth.js';
 /* v384 : Brotli 11 borné à 8 (file à curseur), packs régionaux en parallèle */
 const brSem = (() => { let busy = 0, head = 0; const q = [];
@@ -52,7 +53,7 @@ export async function compact(shapesPath, tripsPath, stopTimesPath, stopsPath) {
   let n = 0;
   for (const [id, rows] of byId) { rows.sort((x, y) => x[0] - y[0]);
     const pts = simp(rows.map((r) => [r[1], r[2]])).map(([lo, la]) => [lo.toFixed(5), la.toFixed(5)]);
-    const key = pts.map((q) => q.join(',')).join(';');
+    const key = createHash('sha1').update(pts.map((q) => q.join(',')).join(';')).digest('hex'); /* v425 */
     if (seen.has(key)) { remap.set(id, seen.get(key)); continue; }
     const nid = String(++n); seen.set(key, nid); remap.set(id, nid);
     perShape.push([nid, pts.map(([lo, la]) => [+lo, +la])]); }
@@ -85,7 +86,7 @@ export async function compact(shapesPath, tripsPath, stopTimesPath, stopsPath) {
   // Découpage en tronçons entre arrêts consécutifs, dédupliqués comme les tracés OSM :
   // le même bout de route partagé par plusieurs lignes n'est stocké qu'une fois.
   const segSeen = new Map(), segments = []; let segN = 0;
-  const segId = (pts) => { const key = pts.map((q) => q[0].toFixed(5) + ',' + q[1].toFixed(5)).join(';');
+  const segId = (pts) => { const key = createHash('sha1').update(pts.map((q) => q[0].toFixed(5) + ',' + q[1].toFixed(5)).join(';')).digest('hex'); /* v425 */
     let id = segSeen.get(key); if (id) return id;
     id = String(++segN); segSeen.set(key, id);
     segments.push([id, id + '\n' + pts.map(([lo, la]) => `${la.toFixed(5)},${lo.toFixed(5)}`).join('\n') + '\n', pts[0]]); // texte allégé : id en 1re ligne (contrôle d'index périmé), puis lat,lon
@@ -113,7 +114,9 @@ export async function compact(shapesPath, tripsPath, stopTimesPath, stopsPath) {
 export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
   if (!pbf || !existsSync(pbf)) throw new Error('carte OpenStreetMap absente pour pfaedle');
   let bytes = 0, count = 0; const fails = [];
-  for (const f of feeds) {
+  await run('docker', ['pull', '-q', 'ghcr.io/ad-freiburg/pfaedle:latest']); /* v424 : image une fois, pas de course au premier pull parallèle */
+  let fi = 0;
+  const oneFeed = async (f) => { /* v424 : sources en parallèle borné (2), noms/dossiers distincts */
     prog(30, `pfaedle : ${f.name || f.id}`);
     const D = `/tmp/pfaedle-${cc}-${f.id}-${Date.now()}`;
     mkdirSync(`${D}/gtfs`, { recursive: true }); mkdirSync(`${D}/out`, { recursive: true });
@@ -130,14 +133,14 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
         else fails.push(`${f.id} : téléchargement GTFS impossible (${r ? 'HTTP ' + r.status : 'réseau'})`);
       } catch { fails.push(`${f.id} : téléchargement GTFS interrompu (délai)`); }
       finally { clearTimeout(tt); } }
-    if (!zip) { if (!f.uploaded && !f.url) fails.push(`${f.id} : aucune adresse GTFS`); if (f.uploaded) fails.push(`${f.id} : fichier importé introuvable dans R2`); console.error(`pfaedle ${f.id} : GTFS indisponible`); continue; }
+    if (!zip) { if (!f.uploaded && !f.url) fails.push(`${f.id} : aucune adresse GTFS`); if (f.uploaded) fails.push(`${f.id} : fichier importé introuvable dans R2`); console.error(`pfaedle ${f.id} : GTFS indisponible`); return; }
     writeFileSync(`${D}/gtfs/feed.zip`, zip);
     // -D : remplace aussi les shapes déjà présents dans le GTFS, pour que tous les tracés suivent OSM
-    const ok = await run('docker', ['run', '--rm', '--name', `pfaedle-${cc}`,
+    const ok = await run('docker', ['run', '--rm', '--name', `pfaedle-${cc}-${String(f.id).replace(/[^a-zA-Z0-9_.-]/g, '-')}`,
       '-v', `${pbf}:/osm/map.osm.pbf:ro`, '-v', `${D}/gtfs:/gtfs`, '-v', `${D}/out:/gtfs-out`,
       '--user', `${process.getuid()}:${process.getgid()}`, 'ghcr.io/ad-freiburg/pfaedle:latest', '-D', '-x', '/osm/map.osm.pbf', '-i', '/gtfs/feed.zip']);
     const shp = `${D}/out/shapes.txt`, trp = `${D}/out/trips.txt`;
-    if (!ok || !existsSync(shp)) { fails.push(`${f.id} : aucun shapes.txt produit`); console.error(`pfaedle ${f.id} : aucun shapes.txt produit`); continue; }
+    if (!ok || !existsSync(shp)) { fails.push(`${f.id} : aucun shapes.txt produit`); console.error(`pfaedle ${f.id} : aucun shapes.txt produit`); return; }
     const stp = `${D}/out/stop_times.txt`, sop = `${D}/out/stops.txt`; const cp = await compact(shp, existsSync(trp) ? trp : null, existsSync(stp) ? stp : null, existsSync(sop) ? sop : null);
     // Tronçons uniques entre arrêts concaténés en texte dans le pack de leur région, puis UN seul
     // Brotli 11 pour tout le pack : le téléphone télécharge ce seul fichier régional pour tous ses
@@ -164,7 +167,8 @@ export async function buildPfaedle(B, feeds, cc, pbf, prog = () => {}) {
     console.log(`pfaedle ${f.id} : tronçons Brotli 11 en ${Object.keys(packs).length} packs régionaux : ${packBytes} octets, index ${ibr.length} octets`);
     count++;
     try { rmSync(D, { recursive: true, force: true }); } catch {} // nettoyage best-effort, jamais un échec
-  }
+  };
+  await Promise.all([...Array(Math.min(2, feeds.length || 1))].map(async () => { while (fi < feeds.length) await oneFeed(feeds[fi++]); }));
   if (!feeds.length) throw new Error('aucun horaire GTFS installé pour ce pays'); if (!count) throw new Error(fails.join(' ; ') || 'aucun tracé produit');
   if (fails.length) console.error('pfaedle, sources en échec : ' + fails.join(' ; '));
   return { bytes, count };

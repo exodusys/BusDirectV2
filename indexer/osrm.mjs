@@ -78,7 +78,7 @@ async function engineShapes(B, f, meta, segs, pats, prog) {
           const pp = [...st].map((g) => S[g]).filter(Boolean).map((A) => [A[1], A[0]]);
           if (pp.length > 1) { const pkey = k + pp.map((q2) => q2[0].toFixed(5) + ',' + q2[1].toFixed(5)).join(';'); if (!pats.has(pkey)) pats.set(pkey, [k, pp]); }
           for (let j = 0; j + 1 < pp.length; j++) { const a = pp[j], b = pp[j + 1], key = segKey(k, a, b); if (!segs.has(key)) segs.set(key, [k, a, b]); } } };
-      try { blob(await part(P.g)); for (const w of P.w) { const u = await part(w); let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = u[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; };
+      try { blob(await part(P.g)); const seenW = new Set(); for (const w of P.w) { const u = await part(w); const { createHash } = await import('node:crypto'); const wh = createHash('sha1').update(u).digest('hex'); if (seenW.has(wh)) continue; seenW.add(wh); /* v425 : semaines identiques (mêmes parcours) parsées une seule fois */ let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = u[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; };
           const nd = get(); for (let d = 0; d < nd; d++) { get(); const c = get(); for (let i = 0; i < c; i++) get(); } blob(u.subarray(q)); } }
       catch (e) { DIAG.push(`${f.id}/${HF} : ${e.message}`); }
       prog(20, `tracés : parcours lus dans le fichier unique ${f.name || f.id}`);
@@ -148,12 +148,18 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   let i = 0, done = 0, ok = 0, lastP = 0;
   const keep = (pi, k, a, b, coords, dist) => { if (!coords || coords.length < 2 || !(dist < hav(a, b) * 2.5 + 800)) return;
     const key = segKey(k, a, b), cur = best.get(key); if (!cur || pi < cur[0]) best.set(key, [pi, a, coords]); };
+  let skipped = 0; const tShapes = Date.now();
   const work = async () => { while (i < plist.length) { const pi = i++, [, [k, pts]] = plist[pi];
+    /* v425 : parcours dont tous les tronçons sont déjà tracés par un parcours précédent :
+       aucun appel OSRM (le tracé gardé suit déjà la route/les voies) */
+    let covered = pts.length > 1; for (let j = 0; covered && j + 1 < pts.length; j++) if (!best.has(segKey(k, pts[j], pts[j + 1]))) covered = false;
+    if (covered) { skipped++; done++; continue; }
     for (let s0 = 0; s0 < pts.length - 1; s0 += 79) { const part = pts.slice(s0, s0 + 80);
       const legs = await routeLegs(k === 'C' ? srv.car : srv.rail, part).catch(() => null);
       if (legs) legs.forEach((L, j) => keep(pi, k, part[j], part[j + 1], L.coords, L.dist)); }
     if (++done - lastP >= 1000) { lastP = done; prog(30 + (done / plist.length) * 45, `tracés : ${done.toLocaleString('fr-CH')}/${plist.length.toLocaleString('fr-CH')} parcours`); } } };
   await Promise.all(Array.from({ length: 48 }, work));
+  console.log(`${cc} : tracés parcours en ${Math.round((Date.now() - tShapes) / 1000)} s, ${skipped}/${plist.length} parcours déjà couverts sautés sans appel OSRM`); /* v425 */
   // 2) Tronçons restés sans tracé (parcours refusé par OSRM) : un par un
   const rest = [...segs.entries()].filter(([key]) => !best.has(key)); i = 0;
   const work2 = async () => { while (i < rest.length) { const [, [k, a, b]] = rest[i++];
@@ -168,10 +174,15 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
     const bad = [...best.entries()].filter(([key, [, a, coords]]) => key[0] === 'C' && segs.get(key) && plen(coords) > hav(a, segs.get(key)[2]) * 1.05 + 15);
     let fixed = 0; i = 0;
     const work3 = async () => { while (i < bad.length) { const [key, v] = bad[i++], [, a, b] = segs.get(key);
-      const A = [a, ...(await near(a))], Bq = [b, ...(await near(b))]; let bestC = v[2], bestL = plen(v[2]);
-      for (const p of A) for (const q of Bq) { const r = await routeLine(srv.car, [p, q]).catch(() => null); if (r && r.coords.length > 1 && r.dist < bestL - 10) { bestL = r.dist; bestC = r.coords; } }
+      /* v425 : avant, jusqu'à 18 appels OSRM en série par tronçon (2 nearest + 16 routes + libre) ;
+         maintenant nearest en parallèle, toutes les combinaisons et le chemin libre en parallèle */
+      const [na, nb, f] = await Promise.all([near(a), near(b), srv.free ? routeLine(srv.free, [a, b]).catch(() => null) : null]);
+      const A = [a, ...na], Bq = [b, ...nb]; let bestC = v[2], bestL = plen(v[2]);
+      const combos = []; for (const p of A) for (const q of Bq) if (p !== a || q !== b) combos.push([p, q]);
+      for (const r of await Promise.all(combos.map(([p, q]) => routeLine(srv.car, [p, q]).catch(() => null))))
+        if (r && r.coords.length > 1 && r.dist < bestL - 10) { bestL = r.dist; bestC = r.coords; }
       // détour causé par un sens unique ou une interdiction de tourner (souvent levés pour les bus sans que ce soit indiqué) : chemin libre gardé s'il est nettement plus court
-      if (srv.free) { const f = await routeLine(srv.free, [a, b]).catch(() => null); if (f && f.coords.length > 1 && f.dist < bestL * 0.8 - 30) { bestL = f.dist; bestC = f.coords; } }
+      if (f && f.coords.length > 1 && f.dist < bestL * 0.8 - 30) { bestL = f.dist; bestC = f.coords; }
       if (bestC !== v[2]) { best.set(key, [v[0], a, bestC]); fixed++; } } };
     await Promise.all(Array.from({ length: 48 }, work3));
     console.log(`${cc} : ${fixed}/${bad.length} tronçons de bus raccourcis (arrêt accroché à la mauvaise rue)`); }

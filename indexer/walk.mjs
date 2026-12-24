@@ -31,7 +31,7 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
   if (!pbf || !existsSync(pbf)) throw new Error('carte OpenStreetMap absente');
   const f = `/tmp/walk-${cc}.osm.pbf`;
   prog(5, 'chemins à pied : filtrage de la carte');
-  await run('osmium', ['tags-filter', pbf, `w/highway=${HW}`, 'w/railway=platform', 'w/public_transport=platform', 'n/highway=elevator', '-o', f, '--overwrite']);
+  await run('osmium', ['tags-filter', pbf, `w/highway=${HW}`, 'w/railway=platform', 'w/public_transport=platform', 'n/highway=elevator', '-R', '-f', 'pbf,compress=lz4', '-o', f, '--overwrite']); /* v425 : sortie lz4, étiquettes des nœuds référencés retirées */
   prog(25, 'chemins à pied : lecture');
   const ways = [], elev = [], use = new Map(), K = (a, b) => (a + 9e6) * 4e7 + (b + 1.8e7); let n = 0;
   const ch = spawn('osmium', ['export', f, '-f', 'geojsonseq', '--geometry-types=linestring,point', '-x', 'print_record_separator=false', '-o', '-'], { stdio: ['ignore', 'pipe', 'inherit'] });

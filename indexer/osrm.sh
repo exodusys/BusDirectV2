@@ -27,11 +27,22 @@ build() { # $1 dossier, $2 profil, $3 option d'environnement
   docker run --rm -v "$D/$1:/data" "$IMG" osrm-partition /data/map.osrm &&
   docker run --rm -v "$D/$1:/data" "$IMG" osrm-customize /data/map.osrm
 }
-build car "$CARP" || { echo "ERREUR : profil bus refusé par OSRM" >&2; exit 1; }
 # copie « libre » du profil bus : sens uniques ignorés (pour repérer les voies de bus à contresens absentes d'OpenStreetMap)
 rm -rf "$D/free/prof" && cp -r "$D/car/prof" "$D/free/prof"
-build free /data/prof/bus.lua BD_FREE=1 || { echo "ERREUR : profil bus (sans sens uniques) refusé par OSRM" >&2; exit 1; }
-build rail /data/rail.lua || { echo "ERREUR : profil rail refusé par OSRM" >&2; exit 1; }
+# v425 : les 3 profils (bus, libre, rail) se construisent en parallèle au lieu d'en série
+# (extract+partition+customize chacun) ; gros extraits (> 1,5 Go) en série pour la mémoire du runner
+SZ=$(stat -c%s "$D/map.osm.pbf" 2>/dev/null || echo 0)
+if [ "$SZ" -gt 1500000000 ]; then
+  build car "$CARP" || { echo "ERREUR : profil bus refusé par OSRM" >&2; exit 1; }
+  build free /data/prof/bus.lua BD_FREE=1 || { echo "ERREUR : profil bus (sans sens uniques) refusé par OSRM" >&2; exit 1; }
+  build rail /data/rail.lua || { echo "ERREUR : profil rail refusé par OSRM" >&2; exit 1; }
+else
+  build car "$CARP" & P1=$!
+  build free /data/prof/bus.lua BD_FREE=1 & P2=$!
+  build rail /data/rail.lua & P3=$!
+  OK=1; wait $P1 || OK=0; wait $P2 || OK=0; wait $P3 || OK=0
+  [ "$OK" = 1 ] || { echo "ERREUR : préparation OSRM refusée (bus/libre/rail)" >&2; exit 1; }
+fi
 docker rm -f "osrm-car-$CC" "osrm-rail-$CC" "osrm-free-$CC" >/dev/null 2>&1 || true
 docker run -d --name "osrm-car-$CC" -p "$PCAR:5000" -v "$D/car:/data" "$IMG" osrm-routed --algorithm mld --threads "$(nproc)" --max-viaroute-size 2000 /data/map.osrm >/dev/null
 docker run -d --name "osrm-rail-$CC" -p "$PRAIL:5000" -v "$D/rail:/data" "$IMG" osrm-routed --algorithm mld --threads "$(nproc)" --max-viaroute-size 2000 /data/map.osrm >/dev/null
