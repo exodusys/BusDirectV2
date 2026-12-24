@@ -420,11 +420,15 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
       if (!v) { pfLogOnce(key + ':' + tr[0], 'tracé pfaedle : course ' + tr[0] + ' absente de l index pfaedle (' + key + ')'); return null; }
       if (Array.isArray(v)) { /* nouveau format : tronçons entre arrêts, recollés dans l'ordre du parcours */
         const ids = v.length === tr[4].length - 1 ? v.slice(i0, i1) : v;
-        c = [];
-        for (const sid of ids) { const e = data.index[sid]; if (!e) throw new Error('tronçon absent');
-          const seg = await readPiece(sid, e, attempt);
+        c = []; let anySeg = false;
+        for (let k = 0; k < ids.length; k++) { const sid = ids[k]; let seg = null;
+          try { const e = data.index[sid]; if (!e) throw new Error('tronçon absent'); seg = await readPiece(sid, e, attempt); }
+          catch (e) { if (!attempt || ids.length !== i1 - i0) throw e; /* 1er essai : relecture forcée (index périmé) ; ensuite v428 : un tronçon manquant (pack hors groupé) ne droit plus toute la course, avant montée et après descente compris, seul ce tronçon relie ses deux arrêts */
+            const A2 = B.s[tr[4][i0 + k][0]], Z2 = B.s[tr[4][i0 + k + 1][0]]; seg = [[A2[3], A2[2]], [Z2[3], Z2[2]]]; }
+          if (seg.length > 2) anySeg = true;
           for (const pt of seg) { const last = c[c.length - 1];
             if (!last || Math.abs(last[0] - pt[0]) > 1e-9 || Math.abs(last[1] - pt[1]) > 1e-9) c.push(pt); } }
+        if (!anySeg && ids.length === i1 - i0) c = []; /* aucun tronçon réel : laisser OSM/GTFS essayer */
       } else { const e = data.index[v]; if (!e) return null; c = await readPiece(v, e, attempt); } /* ancien format : tracé entier */
     } catch { if (attempt) return null; pfCache.delete(key); data = await load(true); /* index + pack relus en force une fois */
       if (!data) return null; pfCache.set(key, Promise.resolve(data)); c = null; } }
