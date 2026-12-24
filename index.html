@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00442'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00443'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -939,7 +939,7 @@ async function geoEngines(pts){ const ix=(await geoIndex().catch(()=>null))||{co
     await Promise.all(jobs) }));
   return out }
 function geoEngSearch(E,cc,words,num,out){ const TY=['','PLACE','PLACE','STOP'];
-  for(let i=0;i<E.n&&out.length<400;i++){ const hay=E.hay[i]; if(!words.every(w=>hay.includes(' '+w))) continue;
+  for(let i=0;i<E.n&&out.length<400;i++){ if(E.T[i]===4) continue; /* v443 : index des localités, sert à charger la bonne région, jamais affiché */ const hay=E.hay[i]; if(!words.every(w=>hay.includes(' '+w))) continue;
     const name=E.S[E.N[i]], zone=E.S[E.Z[i]], la=E.LA[i]/1e5, lo=E.LO[i]/1e5;
     if(E.T[i]===0){ let LA=la, LO=lo, label=name, ok=!num;
       if(num) for(const [n,a,b] of E.H[i]||[]) if(String(n).toLowerCase()===num){ LA=(E.LA[i]+a)/1e5; LO=(E.LO[i]+b)/1e5; label=name+' '+n; ok=true; break }
@@ -959,8 +959,20 @@ async function geocodeGeo(text){
     // ville citée dans la recherche (« rue de Bourg Lausanne ») : on charge aussi la région de cette ville
     const qs=' '+words.join(' ')+' ', far=[];
     for(const [cc,E,k] of ENGS) if(!k) for(let i=0;i<E.n;i++){ const nm=snrm(E.S[E.N[i]]); if(nm.length>=3&&qs.includes(' '+nm+' ')) far.push({lat:E.LA[i]/1e5,lon:E.LO[i]/1e5,w:E.W[i]}) }
+    /* v443 : Lieux décochés = base sans localités (places:0, base 12 octets mesurée
+       le 24.12) : « Rue centrale 42 Conthey » depuis Genève ne chargeait jamais la
+       région 92_14 où l'adresse existe. Repli sans appel en plus : la localité citée
+       est retrouvée dans les arrêts GTFS déjà chargés pour la recherche d'arrêts
+       (« Conthey, … »), régions classées par nombre d'arrêts concordants. Attente
+       bornée seulement si rien trouvé localement, sinon aucun délai ajouté. */
+    if(!out.some(x=>x.type==='ADDRESS')){ try{ await Promise.race([loadStopIdx(),new Promise(r=>setTimeout(r,6000))]) }catch{}
+      const cand=words.filter(w=>w.length>=4&&!GEO_STOP.has(w)), byReg=new Map();
+      for(const [key,,lat,lon] of gtfsIdx){ const hits=cand.filter(w=>(' '+key).includes(' '+w)); if(!hits.length) continue;
+        const rk=Math.floor(lat*2)+'_'+Math.floor(lon*2), e=byReg.get(rk)||{lat,lon,w:0}; e.w+=hits.length; byReg.set(rk,e) }
+      for(const e of byReg.values()) far.push(e) }
     far.sort((a,b)=>b.w-a.w);
-    if(far.length){ ENGS=await geoEngines(far.slice(0,3)); for(const [cc,E,k] of ENGS) if(!done.has(cc+'/'+k)){ done.add(cc+'/'+k); geoEngSearch(E,cc,words,num,out) } } }
+    if(far.length){ const seenRk=new Set(), pts=far.filter(p=>{ const rk=Math.floor(p.lat*2)+'_'+Math.floor(p.lon*2); if(seenRk.has(rk)) return false; seenRk.add(rk); return true }).slice(0,3);
+      ENGS=await geoEngines(pts); for(const [cc,E,k] of ENGS) if(!done.has(cc+'/'+k)){ done.add(cc+'/'+k); geoEngSearch(E,cc,words,num,out) } } }
   await Promise.all(Object.keys(ix.countries||{}).filter(cc=>!engCCs.includes(cc)).flatMap(cc=>keys.map(k3=>[cc,k3])).map(async([cc,k3])=>{
     const m=await geoMan(cc); const h=m?.shards?.[k3]; if(!h) return;
     const sk=cc+'/'+h; let list=geoMem.shard.get(sk); if(!list){ const sec=window.bdRegionSections&&window.bdRegionSections.get(`geo/${cc}/o/${h}.json`); list=sec?JSON.parse(new TextDecoder().decode(sec)):[]; geoMem.shard.set(sk,list); /* v410 : shards morts, section groupée seulement */ if(geoMem.shard.size>40) geoMem.shard.delete(geoMem.shard.keys().next().value) }
