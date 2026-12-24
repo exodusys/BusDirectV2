@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00426'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00427'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -332,11 +332,11 @@ async function bdRegionLoad(){
       if(!Object.keys(byCc).length) return null;
       try{ localStorage.setItem('bd_country_targets',JSON.stringify({sig,byCc,binSizes,v:420})) }catch{}
     }
-    const sections=new Map(), files={};
+    const sections=new Map(), files={}; let absorbAt=0;
     const absorb=async buf=>{
       if(!buf||buf.length<4) return false;
       const hl=new DataView(buf.buffer,buf.byteOffset).getUint32(0);
-      const head=JSON.parse(new TextDecoder().decode(buf.subarray(4,4+hl)));
+      const head=JSON.parse(new TextDecoder().decode(buf.subarray(4,4+hl))); absorbAt=+head.at||0;
       const base=4+hl; let any=false;
       for(const [k,[off,len]] of Object.entries(head.sections||{})){
         const sec=buf.subarray(base+off,base+off+len); sections.set(k,sec); any=true;
@@ -388,8 +388,19 @@ async function bdRegionLoad(){
         if(r&&r.ok){ const avant=new Set(sections.keys()); if(await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false)){
           const neuf=[...sections.keys()].filter(x=>!avant.has(x));
           const complet=neuf.some(x=>/^geo\/EU\/colors-[A-Z]{2}\.json\.(br|gz)$/.test(x))||neuf.some(x=>/^idx\/[^/]+\/o\/[0-9a-f]+\.json#\d+-\d+$/.test(x));
+          /* v427 : groupé en cache d'avant l'indexation pfaedle (ligne 8 droite le 24.12 à 03 h 11,
+             groupé republié à 02 h 57 avec les sections, ancien gardé selon la durée Sources) :
+             si l'index geo embarqué annonce pfaedle pour ce pays mais qu'aucune section pfaedle
+             n'est dans le fichier, ou si le fichier est plus vieux que l'indexation geo, il est
+             périmé : oublié et relu une fois, sans attendre l'expiration du cache. */
+          const geoCc=files['geo/index.json']?.countries?.[cc], pfAttendu=Array.isArray(geoCc?.types)&&geoCc.types.includes('pfaedle')&&bdMapOn();
+          /* l'ancien groupé embarque aussi l'ancien index geo (types sans pfaedle) : l'absence de
+             section pfaedle carte activée suffit à soupçonner un cache d'avant indexation, relecture
+             au plus une fois par heure si le pays n'a vraiment pas pfaedle coché */
+          const pfAbsent=bdMapOn()&&![...sections.keys()].some(x=>x.startsWith('geo/'+cc+'/pfaedle/')&&x.endsWith('shapes-index.json.br'));
+          const geoAt=geoCc?.at?Date.parse(geoCc.at):0, perime=(pfAbsent&&pfAttendu)||(geoAt&&absorbAt&&absorbAt<geoAt-60e3);
           const marque='bd_grouped_old_'+k;
-          if(!complet&&essai===0&&Date.now()-(+localStorage.getItem(marque)||0)>3600e3){ try{ localStorage.setItem(marque,String(Date.now())) }catch{}
+          if((!complet||pfAbsent||perime)&&essai===0&&(perime||Date.now()-(+localStorage.getItem(marque)||0)>3600e3)){ try{ localStorage.setItem(marque,String(Date.now())) }catch{}
             for(const x of neuf) sections.delete(x); bdPubMemo.delete(k);
             await window.bdForgetR2(R2_PUBLIC+'/'+k).catch(()=>{}); continue }
           done=true; break } } }
@@ -3182,7 +3193,7 @@ function drawItinerary(it){ /* v422 : jamais de redessin complet pendant un zoom
     if(!walk){ const tr=l.tripId&&tripCache[l.tripId], nm=x=>nrmS(x?.name);
       let st=[l.from,...(l.intermediateStops||[]),l.to].map(x=>({lon:x?.lon,lat:x?.lat,name:x?.name,cancelled:!!(x?.cancelled||(x?.pickupType==='NOT_ALLOWED'&&x?.dropoffType==='NOT_ALLOWED'))}));
       if(tr?.stops){ const i0=tr.stops.findIndex(z=>nm(z)===nm(l.from)), i1=tr.stops.findIndex((z,i)=>i>i0&&nm(z)===nm(l.to)); if(i0>=0&&i1>i0) st=tr.stops.slice(i0,i1+1).map(z=>({lon:z.lon,lat:z.lat,name:z.name,cancelled:!!z.cancelled,added:!!z.added})) }
-      { const sv=st.filter(x=>x.lon!=null&&x.lat!=null); if(sv.length>2&&(!co||co.length<sv.length)){ co=sv.map(x=>[+x.lon,+x.lat]); l._viaStops=1 } } /* tracé absent ou trop grossier (ex. 2 points départ→arrivée) : on passe par tous les arrêts, au lieu de tout couper comme « détour » */
+      { const sv=st.filter(x=>x.lon!=null&&x.lat!=null); if(sv.length>2&&(!co||co.length<=2)){ co=sv.map(x=>[+x.lon,+x.lat]); l._viaStops=1 } else if(co&&co.length>2) l._viaStops=0 } /* v427 : un tracé pfaedle simplifié peut avoir moins de points que d'arrêts et suivre quand même la route ; seuls 2 points = absent/grossier, on passe alors par les arrêts */
       const cd=l._viaStops?{pieces:[co],repl:[],dashed:[]}:cutDeviation(co,st.filter(x=>x.lon!=null)); /* tracé reconstruit par les arrêts : rien à couper */ co=cd.pieces.length===1?cd.pieces[0]:co; dash=cd.dashed;
       if(cd.repl.length){ { const f0=(cd.pieces[0]||co||[])[0]; if(f0) l._lineStart=f0 } [...cd.pieces,...cd.repl].forEach(pc=>feats.push({type:'Feature',properties:{idx,walk,dev:0,color},geometry:{type:'LineString',coordinates:pc}}));    
         return } }
