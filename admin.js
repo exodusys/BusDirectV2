@@ -282,13 +282,11 @@
         if (/busdirect-(index|rt)/.test(x.path || '') || /indexation GTFS|temps réel/.test(x.name || ''))
           out.push({ id: x.id, status: x.status, started: x.run_started_at || x.created_at, url: x.html_url, event: x.event, title: x.display_title || x.name || '' });
     }
-    try { const r = await gh('/actions/runs?per_page=10'); if (r.ok) for (const x of (await r.json()).workflow_runs || [])
-      if ((/busdirect-(index|rt)/.test(x.path || '') || /indexation GTFS|temps réel/.test(x.name || '')) && !out.some((y) => y.id === x.id))
-        out.push({ id: x.id, status: x.status, conclusion: x.conclusion, started: x.run_started_at || x.created_at, ended: x.updated_at, url: x.html_url, event: x.event, title: x.display_title || x.name || '' }); } catch (e) {} /* v445 : derniers runs aussi, pas seulement actifs */
+    /* v446 : runs en cours/en attente seulement, aucun run terminé renvoyé. */
     out.sort((a, b) => String(b.started).localeCompare(String(a.started)));
     await Promise.all(out.slice(0, 8).map(async (run) => {
       try { const r = await gh('/actions/runs/' + run.id + '/jobs?per_page=20'); if (!r.ok) return;
-        run.jobs = ((await r.json()).jobs || []).map((jb) => { const st = (jb.steps || []).find((s) => s.status === 'in_progress');
+        run.jobs = ((await r.json()).jobs || []).filter((jb) => ['queued', 'in_progress', 'waiting', 'requested', 'pending'].includes(jb.status)).map((jb) => { /* v446 : jobs actifs seulement */ const st = (jb.steps || []).find((s) => s.status === 'in_progress');
           return { name: jb.name, status: jb.status, conclusion: jb.conclusion, step: st ? st.name : '', started: jb.started_at, ended: jb.completed_at }; });
       } catch (e) {} }));
     return out;
