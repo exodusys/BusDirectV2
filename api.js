@@ -232,6 +232,37 @@ function encPoly(coords, prec = 6) {
 function decPoly(str, prec = 6) { const f = 10 ** prec; let i = 0, la = 0, lo = 0; const out = [];
   const dec = () => { let r = 0, sh = 0, b; do { b = str.charCodeAt(i++) - 63; r |= (b & 0x1f) << sh; sh += 5; } while (b >= 0x20); return r & 1 ? ~(r >> 1) : r >> 1; };
   while (i < str.length) { la += dec(); lo += dec(); out.push([lo / f, la / f]); } return out; }
+
+/* v475 (17 Terrassière/Rive 25.12 00 h 45) : coupe finale exacte du tracé à l'arrêt de
+   montée et à l'arrêt de descente. Un tronçon stocké peut dépasser l'arrêt (snap OSRM sur
+   la chaussée suivante, ancien tracé entier pfaedle, géométrie gardée après trimEnds) tout
+   en restant sous le seuil de détour de sanitizeSeg : il était dessiné jusqu'à l'arrêt
+   suivant (Rive). On projette chaque arrêt dans l'ordre du parcours ; la descente est
+   coupée au PREMIER passage près de l'arrêt après l'arrêt intermédiaire précédent, jamais
+   au passage le plus proche plus loin. Même coupe pour pfaedle, OSM et GTFS. */
+function clipExact(c, pts) {
+  if (!c || c.length < 2 || !pts || pts.length < 2) return c;
+  const kx = Math.cos(pts[0][1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320;
+  const projSeg = (i, p) => { const A = c[i], B = c[i + 1], vx = (B[0] - A[0]) * kx, vy = B[1] - A[1], L = vx * vx + vy * vy;
+    const t = L ? Math.max(0, Math.min(1, (((p[0] - A[0]) * kx) * vx + (p[1] - A[1]) * vy) / L)) : 0;
+    const q = [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t]; return { i, q, d: dm(p, q) }; };
+  const bestIn = (p, lo, hi) => { let best = null; for (let i = lo; i <= hi; i++) { const r = projSeg(i, p); if (!best || r.d < best.d) best = r; } return best; };
+  const firstNear = (p, lo, hi) => { const best = bestIn(p, lo, hi); if (!best) return null;
+    const tol = Math.max(30, best.d + 15);
+    for (let i = lo; i <= hi; i++) { const r = projSeg(i, p); if (r.d <= tol) return r; } return best; };
+  const last = c.length - 2;
+  /* ancres intermédiaires dans l'ordre, puis montée avant la 1re ancre, descente après la dernière */
+  const anchors = []; let from = 0;
+  for (let j = 1; j + 1 < pts.length; j++) { const r = bestIn(pts[j], from, last); if (!r) return c; anchors.push(r); from = r.i; }
+  const hi0 = anchors.length ? anchors[0].i : last;
+  const r0 = bestIn(pts[0], 0, hi0);
+  const lo1 = anchors.length ? anchors.at(-1).i : (r0 ? r0.i : 0);
+  const r1 = firstNear(pts.at(-1), lo1, last);
+  if (!r0 || !r1 || r1.i < r0.i || r0.d > 400 || r1.d > 400) return c;
+  if (r1.i === r0.i && dm(r0.q, r1.q) < 1) return c;
+  const out = [r0.q, ...c.slice(r0.i + 1, r1.i + 1), r1.q].filter((p, i, a) => !i || dm(p, a[i - 1]) > 0.5);
+  return out.length > 1 ? out : c;
+}
 /* v432 : montée/descente déplacée vers un arrêt intermédiaire (trimEnds/cutLoops) : découper le tracé
    réel déjà calculé au lieu de le remplacer par les arrêts en ligne droite (ligne 41 avant Les Quibières
    et parcours principal droits le 24.12, alors que legshape/trip donnaient le tracé réel). */
@@ -240,11 +271,7 @@ function sliceGeom(leg, stops) {
   try { const g = leg.legGeometry; if (!g || !g.points || stops.length < 2) return straight;
     const c = decPoly(g.points, g.precision || 6);
     if (c.length <= stops.length) return straight; /* déjà droit : rien à découper */
-    let from = 0; const idx = stops.map((st) => { let bi = from, bd = Infinity;
-      for (let i = from; i < c.length; i++) { const d = (c[i][0] - st.lon) ** 2 + (c[i][1] - st.lat) ** 2; if (d < bd) { bd = d; bi = i; } }
-      from = bi; return bi; });
-    if (idx.at(-1) <= idx[0]) return straight;
-    const out = c.slice(idx[0], idx.at(-1) + 1);
+    const out = clipExact(c, stops.map((st) => [st.lon, st.lat])); /* v475 : coupe exacte montée/descente, premier passage à la descente */
     return out.length > 1 ? { points: encPoly(out), precision: 6 } : straight;
   } catch { return straight; } }
 // Tracé réel (shapes.txt) entre deux arrêts ; null si absent (on relie alors les arrêts en ligne droite)
@@ -269,7 +296,7 @@ async function shapeSlice(env, I, sh, A, Bs, mids) {
   let [b, db] = near(Bs, p);
   if (b <= a) [b, db] = near(Bs, a); // tracé qui repasse au même endroit
   if (b <= a || da > TOL || db > TOL) return null; // arrêt trop loin du tracé : tracé douteux
-  return [[A[3], A[2]], ...c.slice(a, b + 1), [Bs[3], Bs[2]]];
+  return clipExact(c, [[A[3], A[2]], ...mids.map((m) => [m[3], m[2]]), [Bs[3], Bs[2]]]); /* v475 */
 }
 // Tracés « Adresses & lieux » (OSRM) : un par tronçon arrêt → arrêt suivant, mêmes clés que indexer/osrm.mjs
 const segKind = (t) => (t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'C' : t === 0 || t === 1 || t === 2 || t === 5 || t === 7 || t === 12 || (t >= 100 && t < 200) || (t >= 400 && t < 500) || (t >= 900 && t < 1000) || t === 1400 ? 'R' : null);
@@ -343,7 +370,7 @@ function sanitizeSeg(c, a, b) {
   if (!c || c.length < 3) return c;
   const kx = Math.cos(a[1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320;
   const plen = (x) => { let L = 0; for (let i = 1; i < x.length; i++) L += dm(x[i - 1], x[i]); return L; };
-  const direct = dm(a, b), limit = direct * 2.4 + 550; /* v465 : giratoire/détour routier légitime gardé (Veyrier Sierne coupait le rond-point), boucle franche seulement rejetée */
+  const direct = dm(a, b), limit = direct * 1.75 + 300; /* v474 : rectangle Grange-Canal rejeté ; v465 giratoire gardé (détour court), grand détour hors route = segment direct ou OSM routé */
   if (plen(c) <= limit) return despikeGeom(c); /* v471 : éperon aller-retour retiré, giratoire gardé */
   /* dépassement : le tracé passe près de l'arrêt d'arrivée puis repart (boucle terminus) :
      couper au premier passage près de b, après le dernier passage près de a */
@@ -360,7 +387,7 @@ function sanitizeGeom(c, pts) { /* même contrôle sur un tracé entier (pfaedle
   const out = [];
   for (let j = 0; j + 1 < pts.length; j++) { const sub = sanitizeSeg(c.slice(idx[j], idx[j + 1] + 1), pts[j], pts[j + 1]);
     for (const pt of sub) { const last = out[out.length - 1]; if (!last || dm(last, pt) > 1) out.push(pt); } }
-  return out.length > 1 ? out : c;
+  return out.length > 1 ? clipExact(out, pts) : c; /* v475 : jamais au-delà de la descente */
 }
 // Tracés des lignes : section « sh » du moteur adresses & lieux (geo/<pays>/manifest.json → engine.off.sh)
 function shEngine(env, cc, rk) { const mk = 'eng:' + cc + '/' + (rk || ''); let p = mem.geoSh.get(mk); if (p !== undefined) return p;
@@ -411,7 +438,7 @@ async function geoShape(env, I, rtype, pts) {
       out.push(...sg); any = true; mem.shHit = (mem.shHit || 0) + 1; } else { out.push(a, b); mem.shMiss = (mem.shMiss || 0) + 1; } // tracé posé sur la route (sinon ligne droite entre arrêts)
   }
   if (!any) return null;
-  const res = despikeGeom(out); /* v471 : éperon aller-retour retiré (Veyrier village), giratoire gardé */
+  const res = clipExact(despikeGeom(out), pts); /* v471 éperon retiré ; v475 coupe exacte montée/descente */
   return res.length > 1 ? res : null;
 }
 // Tracé d'un tronçon de course : celui de la source s'il est détaillé, sinon celui posé sur la route / les voies (OSRM).
@@ -539,6 +566,16 @@ async function legShape(env, I, tr, r, B, i0, i1) {
     const dm468 = (p, q) => Math.hypot((p[0] - q[0]) * Math.cos(q[1] * Math.PI / 180), p[1] - q[1]) * 111320;
     const stats468 = (c) => { let L = 0, mx = 0; for (let i = 1; i < c.length; i++) { const d = dm468(c[i - 1], c[i]); L += d; if (d > mx) mx = d; } return { L, mx }; };
     const sp = stats468(pf2);
+    /* v474 (17 Grange-Canal 25.12 00 h 45, rectangle hors route) : un pfaedle en grand détour
+       rectangulaire n'écrase plus l'OSM routé entre les mêmes arrêts. Si le pfaedle dépasse
+       largement la distance entre arrêts et que l'OSM déjà téléchargé suit les arrêts en
+       nettement plus court, l'OSM gagne, même si les points du rectangle sont loin de lui. */
+    const direct474 = pts.slice(1).reduce((L,p,i)=>L+dm468(pts[i],p),0);
+    if (sp.L > direct474*1.6+250) { const g474 = await geoShape(env, I, r[2], pts).catch(()=>null);
+      if (g474 && g474.length>=2) { const sg474=stats468(g474);
+        if (sg474.L < sp.L*0.75 && sg474.L <= direct474*1.5+250) { mem.shSrc='OSM routé (pfaedle détour rejeté)';
+          if (typeof window!=='undefined' && window.bdLog) window.bdLog('tracé : OSM routé, détour pfaedle rejeté ('+Math.round(sp.L)+' m contre '+Math.round(sg474.L)+' m)');
+          return clipExact(g474, pts); } } }
     /* v470 (Sierne 25.12 00 h 17, vert coupant encore le giratoire) : mécanisme exact.
        Une corde pfaedle ne se voit pas à sa longueur (une ligne droite routière fait aussi
        100 m) mais à l'écart entre la géométrie OSM routée et la corde : si l'OSM déjà
@@ -555,15 +592,15 @@ async function legShape(env, I, tr, r, B, i0, i1) {
         if (dev > 2.5 && Math.abs(sg.L - sp.L) <= Math.max(150, sp.L * 0.25) && pf2.every((p) => near468(p, g0) < 40)) {
           mem.shSrc = 'OSM exact (' + g0.length + ' pts, écart corde pfaedle ' + dev.toFixed(1) + ' m)';
           if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : OSM exact ' + g0.length + ' pts (corde pfaedle écart ' + dev.toFixed(1) + ' m)');
-          return g0; } } }
-    mem.shSrc = 'pfaedle shapes.txt (' + pf2.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : pfaedle ' + pf2.length + ' pts'); return pf2; }
+          return clipExact(g0, pts); } } }
+    mem.shSrc = 'pfaedle shapes.txt (' + pf2.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : pfaedle ' + pf2.length + ' pts'); return clipExact(pf2, pts); }
   mem.shHit = 0; mem.shMiss = 0;
   const g = await geoShape(env, I, r[2], pts).catch(() => null);
-  if (g && g.length >= 2) { mem.shSrc = 'OSRM (' + g.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : OSM ' + g.length + ' pts'); return g; }
+  if (g && g.length >= 2) { mem.shSrc = 'OSRM (' + g.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : OSM ' + g.length + ' pts'); return clipExact(g, pts); }
   const src = tr[5] >= 0 ? await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]])).catch(() => null) : null;
   const src2 = src ? sanitizeGeom(src, st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])) : src; /* v442 */
   mem.shSrc = src2 ? 'GTFS shapes.txt (' + src2.length + ' pts)' : 'aucun : lignes droites';
-  return src2;
+  return src2 ? clipExact(src2, pts) : src2;
 }
 // Tracé d'une étape déjà affichée (la carte le redemande si la liste a été calculée avant que les tracés soient prêts)
 async function legShapeEp(env, q) {

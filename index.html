@@ -216,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-25-00471'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-25-00475'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -2341,7 +2341,7 @@ function delayOf(l){if(!l||!l.scheduledStartTime)return 0;return Math.round((new
 const trackChanged=pl=>!!(pl&&pl.track&&pl.scheduledTrack&&String(pl.track)!==String(pl.scheduledTrack));
 const trackHTML=(pl,leg)=>{ if(!pl)return ''; if(trackChanged(pl))return `<span class="quai chg">${esc(pl.track)}</span> <s class="quai-old">${esc(pl.scheduledTrack)}</s>`; const v=resolvedStopPlatform(pl,leg); return v?`<span class="quai">${esc(v)}</span>`:'' };
  
-function journeyHTML(it,i,tracked,suppressStartWalk=false){
+function journeyHTML(it,i,tracked,suppressStartWalk=false){ it=addXferWalks(it); /* v472 : marche de correspondance dans toutes les listes */
   suppressStartWalk=!!(suppressStartWalk||it?._hideStartWalk);
   learnItineraryTracks(it);
   const ft=firstTransit(it), dl=delayOf(ft), rt=it.legs.some(l=>l.realTime);
@@ -2382,7 +2382,7 @@ function bindJourneys(box,list,tracked){
     if(act==='alerts'){e.stopPropagation();if(it)showAlertDialog(alertsNoInterr(it));return}    
     if(act==='map'){e.stopPropagation();openMap(it);return}
     const wr=e.target.closest('.leg.walk-row'); if(act==='walk'||wr){e.stopPropagation();openMap(it,+(wr||e.target).dataset.leg);return}
-    const stopRow=e.target.closest('.legs > .leg[data-act="stops"]'); if(act==='stops'||stopRow){e.preventDefault();e.stopPropagation();const li=+(stopRow||e.target).dataset.leg;if(Number.isInteger(li)&&it?.legs?.[li]){jpIt=it;jpKey=jkey(it);jpTracked=!!tracked;openStopsPage(li)}return}
+    const stopRow=e.target.closest('.legs > .leg[data-act="stops"]'); if(act==='stops'||stopRow){e.preventDefault();e.stopPropagation();const li=+(stopRow||e.target).dataset.leg;if(Number.isInteger(li)&&addXferWalks(it)?.legs?.[li]){jpIt=addXferWalks(it);jpKey=jkey(it);jpTracked=!!tracked;openStopsPage(li)}return}
     if(act==='track'){e.stopPropagation();trackIt(it);showSuivis();return}
     if(act==='untrack'){e.stopPropagation();S.tracked.splice(+el.dataset.i,1);save();updateSuivisTab();renderTracked();toast('Suivi retiré');if(!S.tracked.length)showHorairesHome();return}
     openJourneyPage(it,tracked);
@@ -2393,7 +2393,7 @@ let jpIt=null, jpKey=null, jpTracked=false, jpTimer=null;
 let jpFromSuivis=false;
 function openJourneyPage(it,tracked){ try{ bdCancelRelease() }catch{} window.bdCrumb&&bdCrumb('ouverture d’un parcours');
   jpFromSuivis=!!$('#v-suivis')?.classList.contains('active');    
-  if(!it) return; if(jkey(it)!==jpKey) jpOpenLegs=new Set(); jpIt=it; jpKey=jkey(it); jpTracked=!!tracked;
+  if(!it) return; if(jkey(it)!==jpKey) jpOpenLegs=new Set(); jpIt=addXferWalks(it); /* v473 : indices liste = indices détail/carte */ jpKey=jkey(it); jpTracked=!!tracked;
   let pg=$('#jrPage');
   if(!pg){ pg=document.createElement('div'); pg.id='jrPage';
     pg.innerHTML='<div class="jp-bar glass"><button class="back-btn" onclick="closeJourneyPage()" aria-label="Retour">‹</button><b class="jp-title"></b><button type="button" class="home-btn" onclick="goHome()" aria-label="Accueil — revenir aux dalles" title="Revenir aux dalles"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9v12h5v-7h4v7h5V9"/></svg></button></div><div class="jp-body"></div>';
@@ -2401,13 +2401,13 @@ function openJourneyPage(it,tracked){ try{ bdCancelRelease() }catch{} window.bdC
   renderJourneyPage(); clickShieldUntil=Date.now()+180;
   pg.scrollTop=0; pg.classList.remove('out'); pg.style.transform=''; pg.classList.add('on'); requestAnimationFrame(()=>{try{syncIOSWallpaperTint()}catch(e){}});   
   document.documentElement.classList.add('jp-lock');
-  clearInterval(jpTimer); jpTimer=setInterval(async()=>{ const f=curList.find(x=>jkey(x)===jpKey); if(f) jpIt=f; renderJourneyPage(); if(await liveRefreshIt(jpIt)) renderJourneyPage() },15000);    
+  clearInterval(jpTimer); jpTimer=setInterval(async()=>{ const f=curList.find(x=>jkey(x)===jpKey); if(f) jpIt=addXferWalks(f); renderJourneyPage(); if(await liveRefreshIt(jpIt)) renderJourneyPage() },15000);    
   liveRefreshIt(jpIt).then(ch=>{ if(ch) renderJourneyPage() });
 }
 function renderJourneyPage(){
   const pg=$('#jrPage'); if(!pg||!jpIt) return; const ft=firstTransit(jpIt);
   { const lt=$('#jrTitle'); pg.querySelector('.jp-title').innerHTML=lt&&selDest?lt.innerHTML:esc(`${ft?.routeShortName||''} → ${ft?.headsign||selDest?.name||''}`.trim()) }   
-  const body=pg.querySelector('.jp-body'); body.innerHTML=journeyHTML(jpIt,0,jpTracked); prefetchWalkAreas([jpIt],true);
+  jpIt=addXferWalks(jpIt); const body=pg.querySelector('.jp-body'); body.innerHTML=journeyHTML(jpIt,0,jpTracked); prefetchWalkAreas([jpIt],true);
   const card=body.firstElementChild; card.classList.add('open'); card.dataset.i=0;
   { card.querySelectorAll('.legs > .al-d').forEach(d=>d.remove()); card.querySelector(':scope > .alert')?.remove();    
     card.querySelector('.chain .chain-al')?.remove();
@@ -3126,8 +3126,26 @@ const stopDispPos=(st,leg)=>{ const pp=platformPos(st,leg); if(pp) return pp; if
   const refKm=same(st,leg.from)?0:same(st,leg.to)?total:mi>=0?total*(mi+1)/(mids.length+1):null;
   const window=mi>=0?Math.max(.35,total/(mids.length+1)):.35;
   return sidePos(co,st,6,12,refKm==null?null:{refKm,window}) };
+function clipLegExact(co,l){ /* v475 (17 Terrassière/Rive 25.12) : coupe carte exacte à la montée/descente, même si la géométrie reçue prolonge jusqu'à l'arrêt suivant. Arrêts projetés dans l'ordre ; descente au premier passage après l'arrêt intermédiaire précédent. */
+  if(!co||co.length<2||!l?.from||!l?.to) return co;
+  const pts=[l.from,...(l.intermediateStops||[]),l.to].filter(x=>x&&x.lon!=null&&x.lat!=null).map(x=>[+x.lon,+x.lat]);
+  if(pts.length<2) return co;
+  const projSeg=(i,p)=>{ const A=co[i],B=co[i+1],k=Math.cos(p[1]*Math.PI/180),vx=(B[0]-A[0])*k,vy=B[1]-A[1],L=vx*vx+vy*vy;
+    const t=L?Math.max(0,Math.min(1,(((p[0]-A[0])*k)*vx+(p[1]-A[1])*vy)/L)):0,q=[A[0]+(B[0]-A[0])*t,A[1]+(B[1]-A[1])*t];
+    return {i,q,d:kmDist(p,q)*1000} };
+  const bestIn=(p,lo,hi)=>{ let best=null; for(let i=lo;i<=hi;i++){ const r=projSeg(i,p); if(!best||r.d<best.d)best=r } return best };
+  const firstNear=(p,lo,hi)=>{ const best=bestIn(p,lo,hi); if(!best)return null; const tol=Math.max(30,best.d+15);
+    for(let i=lo;i<=hi;i++){ const r=projSeg(i,p); if(r.d<=tol)return r } return best };
+  const last=co.length-2, anchors=[]; let from=0;
+  for(let j=1;j+1<pts.length;j++){ const r=bestIn(pts[j],from,last); if(!r)return co; anchors.push(r); from=r.i }
+  const r0=bestIn(pts[0],0,anchors.length?anchors[0].i:last);
+  const r1=firstNear(pts.at(-1),anchors.length?anchors.at(-1).i:(r0?r0.i:0),last);
+  if(!r0||!r1||r1.i<r0.i||r0.d>400||r1.d>400) return co;
+  const out=[r0.q,...co.slice(r0.i+1,r1.i+1),r1.q].filter((p,i,a)=>!i||kmDist(p,a[i-1])>0.0005);
+  return out.length>1?out:co }
 function clipLegToPlatforms(co,l){ // la ligne commence / finit au point de la route le plus proche du quai, sans coude jusqu'à l'arrêt
   if(!co||co.length<2)return co;
+  co=clipLegExact(co,l); /* v475 */
   const pf=platformPos(l.from,l), pt=platformPos(l.to,l);
   if(pf){ const pr=projectOnPoly(co,[pf.lon,pf.lat]); if(pr&&pr.d<0.12) co=[pr.q,...co.slice(pr.i+1)] }
   if(pt){ const pr=projectOnPoly(co,[pt.lon,pt.lat]); if(pr&&pr.d<0.12) co=[...co.slice(0,pr.i+1),pr.q] }
@@ -3140,11 +3158,40 @@ function walkLegEnds(it,idx){ const l=it.legs[idx], pvL=it.legs[idx-1], nxL=it.l
   return {fromP:ppF?{...l.from,lat:ppF.lat,lon:ppF.lon}:l.from, toP:ppT?{...l.to,lat:ppT.lat,lon:ppT.lon}:l.to, pinF:!!ppF, pinT:!!ppT} }
 function pinEnds(co,fromP,toP,pinF,pinT){ if(!co||co.length<2||(!pinF&&!pinT))return co; const c=co.slice(); if(pinF)c[0]=[fromP.lon,fromP.lat]; if(pinT)c[c.length-1]=[toP.lon,toP.lat]; return c }
 /* correspondance sans étape à pied (même gare, autre voie) : on ajoute la marche entre les deux quais, affichée partout (liste, barre, carte) */
-function addXferWalks(it){ const L=it&&it.legs; if(!L||L.length<2) return it; const out=[];
+function addXferWalks(it){ const L=it&&it.legs; if(!L||L.length<2) return it; try{ learnItineraryTracks(it) }catch{} /* v473 : quais appris avant la décision */ const out=[];
+  const dirOf=(l,atEnd)=>{ const st=[l.from,...(l.intermediateStops||[]),l.to].filter(x=>x&&x.lat!=null&&x.lon!=null); if(st.length<2)return null;
+    const p=atEnd?st[st.length-2]:st[0], q=atEnd?st[st.length-1]:st[1];
+    const dx=(q.lon-p.lon)*Math.cos(q.lat*Math.PI/180), dy=q.lat-p.lat, n=Math.hypot(dx,dy); return n?[dx/n,dy/n]:null };
   for(let i=0;i<L.length;i++){ const a=L[i], b=L[i+1]; out.push(a); if(!b||a.mode==='WALK'||b.mode==='WALK') continue;
     const A=a.to, B=b.from; if(A?.lat==null||B?.lat==null) continue;
-    const m=Math.hypot((A.lon-B.lon)*Math.cos(B.lat*Math.PI/180),A.lat-B.lat)*111320, tA=String(A.track||A.platformCode||''), tB=String(B.track||B.platformCode||'');
-    if(m<15&&tA===tB) continue;
+    const m=Math.hypot((A.lon-B.lon)*Math.cos(B.lat*Math.PI/180),A.lat-B.lat)*111320;
+    /* v472 : quai connu d'un seul côté de la correspondance (ex. Métropole : 8 quai M, 2 sans quai
+       dans le GTFS) : la ligne suivante hérite du quai du même arrêt, affiché dans la liste et sur la carte. */
+    let tA='',tB=''; try{ tA=String(resolvedStopPlatform(A,a)||A.track||A.platformCode||''); tB=String(resolvedStopPlatform(B,b)||B.track||B.platformCode||'') }catch{ tA=String(A.track||A.platformCode||''); tB=String(B.track||B.platformCode||'') }
+    const sameName=nrmS(A.name)===nrmS(B.name);
+    /* v473 : décision AVANT tout héritage de quai. Un quai hérité (v472) ne doit jamais
+       faire croire à une correspondance sur place : Terrassière 8 quai W -> tram 12 quai U
+       perdait sa marche quand un seul quai était connu au moment du calcul. L'héritage
+       d'affichage ne vaut qu'entre deux lignes du même mode (Métropole 8 -> 2, quai M),
+       jamais bus -> tram, et il est marqué pour ne pas supprimer la marche au réappel. */
+    const tA0=A._trackInherited?'':tA, tB0=B._trackInherited?'':tB;
+    const distinctPlatform=!!(tA0&&tB0&&tA0!==tB0);
+    const distinctStop=!!(A.stopId&&B.stopId&&A.stopId!==B.stopId);
+    const modeDiff=String(a.mode||'')!==String(b.mode||'');
+    /* v472 : marche de correspondance affichée dès que le point de montée n'est pas le même point
+       du même côté : arrêt/quai distinct, distance, ou sens de circulation différent (autre côté de
+       la route à traverser, ex. Métropole 8 → 2). Avant : m<15 et quais bruts égaux (souvent vides)
+       supprimaient la marche alors que les quais affichés différaient. Même point, même quai connu
+       et même sens : pas de marche, correspondance sur place. */
+    const dA=dirOf(a,true), dB=dirOf(b,false), dot=(dA&&dB)?dA[0]*dB[0]+dA[1]*dB[1]:1;
+    /* v473 : quais distincts (W -> U), arrêts distincts, modes distincts ou sens opposé :
+       marche toujours affichée. Sur place seulement si même point explicite, même quai
+       connu des deux côtés, même mode et même sens. Quai inconnu d'un côté : marche,
+       sauf même stopId explicite, même mode, même sens et points confondus. */
+    const samePlace=false; /* v474 (41 -> 17 -> 8, 25.12 00 h 45) : étape marche affichée à TOUTE correspondance, même arrêt/quai/sens, dans liste, détail et bandeau carte */
+    if(sameName&&!modeDiff&&!distinctPlatform&&tA0&&!tB0){ B.track=tA0; B.scheduledTrack=B.scheduledTrack||tA0; B._trackInherited=1 }
+    else if(sameName&&!modeDiff&&!distinctPlatform&&tB0&&!tA0){ A.track=tB0; A.scheduledTrack=A.scheduledTrack||tB0; A._trackInherited=1 }
+    if(samePlace) continue;
     const d=Math.max(60,Math.round(Math.max(m,40)*1.3/1.2)), t0=Date.parse(a.endTime);
     out.push({mode:'WALK',xfer:1,from:{...A},to:{...B},startTime:a.endTime,endTime:new Date(Math.min(t0+d*1000,Date.parse(b.startTime)||Infinity)).toISOString(),duration:d,distance:Math.round(Math.max(m,40)*1.3)}); }
   return out.length===L.length?it:{...it,legs:out} }
@@ -3205,7 +3252,7 @@ function renderWalkCardInstant(it,preciseKm){
   $('#walkInfo').innerHTML=distance+`<div class="walk-dep">${timing}</div>`;
 }
 
-async function openMap(it,walkLeg){ try{ bdCancelRelease() }catch{} /* v399 */ if(!bdMapOn()) return; /* v334 : case Sources décochée = bouton Carte masqué et marches à pied n'ouvrent plus la carte (Chris) */ try{ bdCancelRelease() }catch{} window.bdCrumb&&bdCrumb('ouverture de la carte');
+async function openMap(it,walkLeg){ it=addXferWalks(it); /* v472 : marche de correspondance sur la carte */ try{ bdCancelRelease() }catch{} /* v399 */ if(!bdMapOn()) return; /* v334 : case Sources décochée = bouton Carte masqué et marches à pied n'ouvrent plus la carte (Chris) */ try{ bdCancelRelease() }catch{} window.bdCrumb&&bdCrumb('ouverture de la carte');
  stopNav();mapStepSel=null;
   delayTarget=0; delayShown=null; vehShown=null; vehLegKey=''; if(nextStopMk){nextStopMk.remove();nextStopMk=null} apprMks.forEach(m=>m.remove()); apprMks.clear(); followVeh=false; $('#btnFollow')?.classList.remove('on');
   mapWalk=Number.isInteger(walkLeg)?walkLeg:null;
@@ -3310,9 +3357,10 @@ function drawItinerary(it){ /* v422 : jamais de redessin complet pendant un zoom
       else{ legWalkGeo.set(wk,Date.now()); walkRouteOSM([fromP.lon,fromP.lat],toP,!!l.xfer).then(g=>{ if(g&&g.length>1){ legWalkGeo.set(wk,g); if(mapIt===it&&$('#mapView')?.classList.contains('open')) drawItinerary(it) } }).catch(()=>{}); co=pinEnds(co,fromP,toP,pinF,pinT); _needShapeRetry=true } }
     if(!walk){ const tr=l.tripId&&tripCache[l.tripId], nm=x=>nrmS(x?.name);
       let st=[l.from,...(l.intermediateStops||[]),l.to].map(x=>({lon:x?.lon,lat:x?.lat,name:x?.name,cancelled:!!(x?.cancelled||(x?.pickupType==='NOT_ALLOWED'&&x?.dropoffType==='NOT_ALLOWED'))}));
-      if(tr?.stops){ const i0=tr.stops.findIndex(z=>nm(z)===nm(l.from)), i1=tr.stops.findIndex((z,i)=>i>i0&&nm(z)===nm(l.to)); if(i0>=0&&i1>i0) st=tr.stops.slice(i0,i1+1).map(z=>({lon:z.lon,lat:z.lat,name:z.name,cancelled:!!z.cancelled,added:!!z.added})) }
+      if(tr?.stops){ const cand=(target,from)=>tr.stops.map((z,i)=>({z,i})).filter(x=>x.i>=from&&nm(x.z)===nm(target)).sort((a,b)=>kmDist([a.z.lon,a.z.lat],[target.lon,target.lat])-kmDist([b.z.lon,b.z.lat],[target.lon,target.lat]))[0]?.i??-1;
+        const i0=cand(l.from,0), i1=i0>=0?cand(l.to,i0+1):-1; if(i0>=0&&i1>i0) st=tr.stops.slice(i0,i1+1).map(z=>({lon:z.lon,lat:z.lat,name:z.name,cancelled:!!z.cancelled,added:!!z.added})) } /* v475 : occurrence de l'arrêt par coordonnées, pas premier nom venu */
       { const sv=st.filter(x=>x.lon!=null&&x.lat!=null); if(sv.length>2&&(!co||co.length<=2)){ co=sv.map(x=>[+x.lon,+x.lat]); l._viaStops=1 } else if(co&&co.length>2) l._viaStops=0 } /* v427 : un tracé pfaedle simplifié peut avoir moins de points que d'arrêts et suivre quand même la route ; seuls 2 points = absent/grossier, on passe alors par les arrêts */
-      const cd=l._viaStops?{pieces:[co],repl:[],dashed:[]}:cutDeviation(co,st.filter(x=>x.lon!=null)); /* tracé reconstruit par les arrêts : rien à couper */ co=cd.pieces.length===1?cd.pieces[0]:co; dash=cd.dashed;
+      co=clipLegExact(co,l); /* v475 : coupe exacte avant tout découpage déviation */ const cd=l._viaStops?{pieces:[co],repl:[],dashed:[]}:cutDeviation(co,st.filter(x=>x.lon!=null)); /* tracé reconstruit par les arrêts : rien à couper */ co=cd.pieces.length===1?cd.pieces[0]:co; dash=cd.dashed;
       if(cd.repl.length){ { const f0=(cd.pieces[0]||co||[])[0]; if(f0) l._lineStart=f0 } [...cd.pieces,...cd.repl].forEach(pc=>feats.push({type:'Feature',properties:{idx,walk,dev:0,color},geometry:{type:'LineString',coordinates:pc}}));    
         return } }
     const _stopsLeg=[l.from,...(l.intermediateStops||[]),l.to].filter(x=>x&&x.lon!=null&&x.lat!=null);
@@ -3644,7 +3692,7 @@ function setupStepScroll(el){
 }
 function setupStepHints(el){const hints=['left','right'].map(side=>{let h=document.getElementById('mapStepHint-'+side);if(!h){h=document.createElement('div');h.id='mapStepHint-'+side;h.className='map-step-hint '+side;h.setAttribute('aria-hidden','true');h.innerHTML=side==='left'?'<span>››</span>':'<span>‹‹</span>';el.parentElement.appendChild(h)}return h});el._hintUpdate=()=>{const r=el.getBoundingClientRect(),p=el.parentElement.getBoundingClientRect();const left=el.scrollLeft>2,right=el.scrollWidth-el.clientWidth-el.scrollLeft>2;hints.forEach((h,i)=>{h.style.top=(r.top-p.top)+'px';h.style.height=r.height+'px';h.style[i?'right':'left']=Math.max(0,i?p.right-r.right:r.left-p.left)+'px';h.classList.toggle('visible',el.classList.contains('ready')&&(i?right:left))})};if(!el._hintBound){el._hintBound=true;let frame=0;el.addEventListener('scroll',()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;el._hintUpdate()})},{passive:true});window.addEventListener('resize',()=>el._hintUpdate());new ResizeObserver(()=>el._hintUpdate()).observe(el);new MutationObserver(()=>el._hintUpdate()).observe(el,{attributes:true,attributeFilter:['class','style']})}requestAnimationFrame(el._hintUpdate)}
 function renderMapSteps(){
-  const el=$('#mapSteps'); if(!el||!mapIt){ return }
+  const el=$('#mapSteps'); if(!el||!mapIt){ return } mapIt=addXferWalks(mapIt); /* v473 : marche de correspondance dans le bandeau des étapes */
   mapStepSel=mapWalk;
   const WALK_IC='<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="13.5" cy="4" r="2"/><path d="M13 7.5c-1.2 0-2 .5-2.6 1.4L8 13l1.7 1 2-3.2.8 3.4L10 21h2.2l2-5 1.6 2.2V21H18v-3.8l-2.3-3.1-.6-2.8 1 1.5 3 1v-2l-2.2-.8-1.6-2.5c-.5-.7-1.3-1-2.3-1z"/></svg>';
   const segs=mapIt.legs.map((l,i)=>({l,i,w:l.mode==='WALK',m:Math.max(1,mins(l.duration))})).filter(x=>!(mapIt._hideStartWalk&&x.i===0&&x.w));    
@@ -3950,8 +3998,9 @@ function drawApproachStops(trip,p,ft,show){
   const keep=new Set();
   if(show&&trip&&trip.stops&&ft){
     const iv=nearestIdx(trip.coords,p);
-    const bi=trip.stops.findIndex(x=>x.name===ft.from.name)>=0?trip.stops.findIndex(x=>x.name===ft.from.name)
-      :trip.stops.reduce((b,x,i)=>kmDist([x.lon,x.lat],[ft.from.lon,ft.from.lat])<kmDist([trip.stops[b].lon,trip.stops[b].lat],[ft.from.lon,ft.from.lat])?i:b,0);
+    const _cand=trip.stops.map((x,i)=>({x,i})).filter(o=>o.x.name===ft.from.name);
+    const bi=_cand.length?_cand.sort((a,b)=>kmDist([a.x.lon,a.x.lat],[ft.from.lon,ft.from.lat])-kmDist([b.x.lon,b.x.lat],[ft.from.lon,ft.from.lat]))[0].i
+      :trip.stops.reduce((b,x,i)=>kmDist([x.lon,x.lat],[ft.from.lon,ft.from.lat])<kmDist([trip.stops[b].lon,trip.stops[b].lat],[ft.from.lon,ft.from.lat])?i:b,0); /* v475 */
     const vKm=trip.cum?trip.cum[iv]:null, col=lineColor(ft)[0];
     trip.stops.slice(0,bi).forEach(st=>{
       if(vKm!=null&&st.km!=null&&st.km<vKm-0.02) return;           
@@ -3991,20 +4040,27 @@ function drawApproach(trip,p,ft){ // trait d'approche : du véhicule jusqu'à mo
     /* v468 (Sierne 24.12) : ib cherché autour du passage de l'arrêt de montée dans la course, pas
        le point globalement le plus proche : un giratoire/boucle repasse près de l'arrêt sur une autre
        branche, et l'approche coupait alors le rond-point en diagonale jusqu'au quai. */
-    let ib=nearestIdx(trip.coords,ep);
-    { const bi=trip.stops?.findIndex(x=>x.name===ft.from.name);
-      if(bi>=0&&trip.cum&&trip.stops[bi].km!=null){ let bd=Infinity;
-        for(let i=0;i<trip.coords.length;i++){ if(Math.abs(trip.cum[i]-trip.stops[bi].km)>0.35) continue;
-          const d=kmDist(trip.coords[i],ep); if(d<bd){bd=d;ib=i} } } }
-    if(iv<ib){
+    let ib=nearestIdx(trip.coords,ep), apprSeg=null;
+    { const _cand=(trip.stops||[]).map((x,i)=>({x,i})).filter(o=>o.x.name===ft.from.name);
+      const bi=_cand.length?_cand.sort((a,b)=>kmDist([a.x.lon,a.x.lat],[ft.from.lon,ft.from.lat])-kmDist([b.x.lon,b.x.lat],[ft.from.lon,ft.from.lat]))[0].i:-1;
+      /* v475 : coupe approche à la projection exacte de l'arrêt de montée sur son passage
+         prévu (±350 m), pas au sommet le plus proche qui peut être après l'arrêt. */
+      let bd=Infinity;
+      for(let i=0;i+1<trip.coords.length;i++){
+        if(bi>=0&&trip.cum&&trip.stops[bi].km!=null&&Math.abs(((trip.cum[i]+trip.cum[i+1])/2)-trip.stops[bi].km)>0.35) continue;
+        const A=trip.coords[i],B=trip.coords[i+1],k=Math.cos(ep[1]*Math.PI/180),vx=(B[0]-A[0])*k,vy=B[1]-A[1],L=vx*vx+vy*vy;
+        const t=L?Math.max(0,Math.min(1,(((ep[0]-A[0])*k)*vx+(ep[1]-A[1])*vy)/L)):0,q=[A[0]+(B[0]-A[0])*t,A[1]+(B[1]-A[1])*t],d=kmDist(ep,q);
+        if(d<bd){bd=d;apprSeg={i,q};ib=i} } }
+    if(iv<ib||(apprSeg&&iv<=apprSeg.i)){
       show=true;
       const color=lineColor(ft)[0], sg=trip.coords[0], sm=trip.coords[ib>>1]||sg, se=trip.coords[ib]||sg,
         key=(ft.tripId||'')+'|'+ft.from.name+'|'+ep[0].toFixed(5)+','+ep[1].toFixed(5)+'|'+ib+'|'+trip.coords.length+'|'+sg[0].toFixed(5)+','+sg[1].toFixed(5)+'|'+sm[0].toFixed(5)+','+sm[1].toFixed(5)+'|'+se[0].toFixed(5)+','+se[1].toFixed(5); /* v433 : signature de la géométrie d'approche, pas seulement sa longueur : une course relue réelle de même longueur remplace le trait droit */
       const src=mlMap.getSource('approach');
       if(key!==apprKey||!src||!mlMap.getLayer('approach')){ /* seul setData : nouvelle course, nouvel arrêt de montée ou style rechargé */
         apprKey=key; apprProg=-1; apprVis=null;
-        const line=[...trip.coords.slice(0,ib+1),ep];
-        if(trip.cum){ apprKb=trip.cum[ib]; apprTotal=apprKb+kmDist(trip.coords[ib],ep) }
+        const line=apprSeg?[...trip.coords.slice(0,apprSeg.i+1),apprSeg.q,ep].filter((p,i,a)=>!i||kmDist(p,a[i-1])>0.0005):[...trip.coords.slice(0,ib+1),ep]; /* v475 */
+        if(trip.cum&&apprSeg){ apprKb=trip.cum[apprSeg.i]+kmDist(trip.coords[apprSeg.i],apprSeg.q); apprTotal=apprKb+kmDist(apprSeg.q,ep) }
+        else if(trip.cum){ apprKb=trip.cum[ib]; apprTotal=apprKb+kmDist(trip.coords[ib],ep) }
         else { apprTotal=0; for(let i=1;i<line.length;i++) apprTotal+=kmDist(line[i-1],line[i]); apprKb=apprTotal }
         const data={type:'Feature',properties:{},geometry:{type:'LineString',coordinates:line}};
         if(src) src.setData(data);
