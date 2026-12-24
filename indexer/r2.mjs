@@ -88,7 +88,9 @@ export async function r2Bucket(bucketName) {
       const lots = []; for (let i = 0; i < keys.length; i += 1000) lots.push(keys.slice(i, i + 1000));
       let nx = 0;
       await Promise.all([...Array(Math.min(4, lots.length || 1))].map(async () => {
-        while (nx < lots.length) await s3.send(new DeleteObjectsCommand({ Bucket, Delete: { Objects: lots[nx++].map((Key) => ({ Key })) } }));
+        while (nx < lots.length) { const r = await s3.send(new DeleteObjectsCommand({ Bucket, Delete: { Objects: lots[nx++].map((Key) => ({ Key })) } }));
+          /* v441 : DeleteObjects peut réussir en partie, Errors était ignoré */
+          if (r.Errors?.length) throw new Error(r.Errors.length + ' suppression(s) refusée(s) par R2 : ' + r.Errors.slice(0, 3).map((e) => e.Key + ' ' + (e.Code || '')).join(' · ')); }
       }));
     },
   };
