@@ -1366,7 +1366,7 @@ function ghRunsHTML(runs){
    si la signature publiée diffère de BD_PUB_VER (à bumper avec publish.js et
    admin.js). Zéro appel inutile : si cet appareil a déjà vu la publication à
    jour pour cette version, aucun contrôle réseau à l'ouverture. */
-const BD_PUB_VER='v440'; /* v440 : aligné publish.js/admin.js, anciens groupés régions supprimables au bouton Nettoyage */ /* v439 : aligné publish.js/admin.js, groupés sans duplication */ /* v438 : aligné sur publish.js/admin.js (oublié en v437 : aucun lancement automatique, 700 Mo de groupés orphelins restés sur R2) */
+const BD_PUB_VER='v441'; /* v441 : suppressions vérifiées, journal explicite */ /* v440 : aligné publish.js/admin.js, anciens groupés régions supprimables au bouton Nettoyage */ /* v439 : aligné publish.js/admin.js, groupés sans duplication */ /* v438 : aligné sur publish.js/admin.js (oublié en v437 : aucun lancement automatique, 700 Mo de groupés orphelins restés sur R2) */
 let pubTimer=null, pubStopping=false;
 /* v426 (Chris) : bouton « Arrêter la publication ». Il n'est actif que si un
    run GitHub ne contient QUE le job publication actif (publication seule, ou
@@ -1429,8 +1429,8 @@ async function cleanDeselected(b){
     b.textContent='Nettoyage en cours…';
     const r2=await fetch(LS('wurl')+'/storage/clean-deselected',{method:'POST',headers:auth()}), j2=await r2.json();
     if(!r2.ok) throw new Error(j2.error||r2.status);
-    log('🧹 Nettoyage complet : '+j2.deleted+' fichier(s), '+fmtMo(j2.bytes)+' libérés. Publication : '+j2.publication+'.');
-    alert('Nettoyage terminé : '+fmtMo(j2.bytes)+' libérés ('+j2.deleted+' fichiers). Publication '+j2.publication+' : relis le stockage après sa fin.');
+    log('🧹 Nettoyage complet : '+j2.deleted+' fichier(s) supprimés de R2 et vérifiés absents à la relecture, '+fmtMo(j2.bytes)+' libérés. Publication : '+j2.publication+' (elle recrée en geo seul les groupés des pays cochés, pas les désélectionnés).'); /* v441 */
+    alert('Nettoyage terminé et vérifié : '+fmtMo(j2.bytes)+' libérés ('+j2.deleted+' fichiers absents de R2 à la relecture). Publication '+j2.publication+' : relis le stockage après sa fin.'); /* v441 */
     loadStorage(true); setTimeout(loadGithub,3000);
   }catch(e){ alert('Nettoyage impossible : '+e.message) }
   finally{ b.disabled=false; b.textContent=old }

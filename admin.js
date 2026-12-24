@@ -82,9 +82,13 @@
     async delete(keys) {
       keys = [].concat(keys);
       let nx = 0; /* v384 : pool continu de 20 suppressions (avant : barrière à chaque lot de 20) */
+      const fails = []; /* v441 : statut DELETE vérifié, avant ignoré (403 compté supprimé, journal « terminé » alors que R2 gardait les fichiers) */
       await Promise.all([...Array(Math.min(20, keys.length || 1))].map(async () => {
-        while (nx < keys.length) { const k = keys[nx++]; await s3('DELETE', bucketFor(k), k); }
+        while (nx < keys.length) { const k = keys[nx++];
+          try { const r = await s3('DELETE', bucketFor(k), k); if (!r.ok && r.status !== 404) fails.push(k + ' : R2 ' + r.status); }
+          catch (e) { fails.push(k + ' : ' + e.message); } }
       }));
+      if (fails.length) throw new Error(fails.length + '/' + keys.length + ' suppression(s) refusée(s) par R2 — ' + fails.slice(0, 3).join(' · ') + (fails.length > 3 ? '…' : ''));
     },
     async list({ prefix = '', cursor, limit = 1000 } = {}) {
       // Les préfixes publics et privés vivent dans deux compartiments : on fusionne si besoin
@@ -197,7 +201,7 @@
      Garde anti-boucle : cfg/pub_launch garde la version déjà lancée en
      automatique ; tant que la signature n'a pas rattrapé, on ne relance pas.
      Le bouton manuel, lui, peut toujours relancer. */
-  const PUB_VER = 'v440'; /* v440 : anciens groupés régions détectés par en-tête et supprimables au bouton Nettoyage même pays coché, commun publié requis */ /* v439 : groupés sans duplication (commun pays séparé, régions geo seules) + nettoyage complet des désélectionnés */ /* v438 : aligné sur la signature publish.js v437 (oublié en v437, resté v425 : le lancement automatique ne partait jamais, les groupés orphelins n'étaient pas supprimés) */
+  const PUB_VER = 'v441'; /* v441 : suppressions R2 vérifiées (statut + relecture), échecs nommés dans le journal */ /* v440 : anciens groupés régions détectés par en-tête et supprimables au bouton Nettoyage même pays coché, commun publié requis */ /* v439 : groupés sans duplication (commun pays séparé, régions geo seules) + nettoyage complet des désélectionnés */ /* v438 : aligné sur la signature publish.js v437 (oublié en v437, resté v425 : le lancement automatique ne partait jamais, les groupés orphelins n'étaient pas supprimés) */
   async function publicationState() {
     const sig = (await CFG.get('pub_sig').catch(() => null)) || '';
     const published = (sig.match(/^v\d+/) || [null])[0];
@@ -518,6 +522,12 @@
     if (dry) return { dry: true, deleted: doomed.length, bytes, cats,
       kept: { geo: [...sel], feeds: [...feedCcs] } };
     if (doomed.length) await B.delete(doomed);
+    /* v441 : relecture après suppression, le journal dit ce qui reste vraiment */
+    let remaining = [];
+    if (doomed.length) { const want = new Set(doomed); let cur2;
+      do { const l = await B.list({ limit: 1000, cursor: cur2 }); cur2 = l.truncated ? l.cursor : null;
+        for (const o of l.objects) if (want.has(o.key)) remaining.push(o.key); } while (cur2);
+      if (remaining.length) throw new Error(remaining.length + ' fichier(s) encore sur R2 après suppression : ' + remaining.slice(0, 3).join(', ')); }
     /* index geo aligné sur la sélection, sinon la publication recréerait les groupés retirés */
     let idxChanged = false;
     for (const cc of Object.keys(geoIndex.countries)) {
@@ -531,7 +541,7 @@
     await B.delete('cfg/storage_cache').catch(() => {});
     let publication = null;
     try { await dispatch('busdirect-publication'); publication = 'lancée'; } catch (e) { publication = e.message; }
-    return { deleted: doomed.length, bytes, cats, publication };
+    return { deleted: doomed.length, bytes, cats, publication, verified: true, remaining: 0 }; /* v441 */
   }
     if (p === '/storage/clean-deselected') { /* v439 */
       try { return json(await cleanDeselected(method !== 'POST')); } catch (e) { return err(e.message, 502); }
