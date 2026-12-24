@@ -216,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00455'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00456'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -778,8 +778,10 @@ function nearOn(){ return S.settings.nearestOnly!==false&&!window.__nearOff } //
 // ne garde que les parcours dont le dernier véhicule s'arrête à l'arrêt le plus proche (dest), quand la fonction est activée
 function onlyNearestStop(dest,orig,its){ if(!dest||dest.type!=='STOP'||!nearOn()||dest===orig) return its||[];
   const nm=typeof norm2==='function'?norm2(dest.name):String(dest.name).toLowerCase();
-  return (its||[]).filter(it=>{ const lt=[...(it.legs||[])].reverse().find(l=>l.mode!=='WALK'); if(!lt) return false;
-    return lt.to?.stopId===dest.id||(typeof norm2==='function'?norm2(lt.to?.name):String(lt.to?.name).toLowerCase())===nm }) }
+  const isDest=p=>p&&(p.stopId===dest.id||(typeof norm2==='function'?norm2(p.name):String(p.name).toLowerCase())===nm);
+  return (its||[]).filter(it=>{ const L=it.legs||[], lt=[...L].reverse().find(l=>l.mode!=='WALK'); if(!lt) return false;
+    /* v456 : parcours finissant à pied à l'arrêt le plus proche (dernier véhicule à un arrêt voisin, marche finale jusqu'à l'arrêt cible) accepté : à Prague le 24.12 à 20 h 31, l'arrêt le plus proche de la Place de la Vieille Ville n'était plus desservi le soir, le moteur arrivait par le métro Staroměstská puis à pied, et ce filtre rejetait tout (« Aucun départ », fast:true) */
+    return isDest(lt.to)||isDest(L[L.length-1]?.to) }) }
 function nearR(){ const r=+S.settings.nearR; return [250,500,750,1000].includes(r)?r:500 } // Distance des arrêts proches (Paramètres), 500 m par défaut
 function setNearR(r){ S.settings.nearR=r; save(); syncNearestUI();
   try{Object.keys(sessionStorage).filter(k=>k.startsWith('bd_jc_')).forEach(k=>sessionStorage.removeItem(k))}catch{}

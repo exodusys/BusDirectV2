@@ -1647,7 +1647,7 @@ async function fastPlan(env, from, to, origins, dests, t0, win, n, dbg, relaxWal
       if (i === 0) { const o = oByG.get(segs[0].c.from); if (o && o.d > 30) legs.push(walkLeg(from, { ...leg.from }, +new Date(leg.startTime) - walkSec(o.d) * 1000)); }
       if (prevTo && km(prevTo, leg.from) * 1000 > 30) legs.push(walkLeg({ ...prevTo }, { ...leg.from }, +new Date(prevTo.arrival)));
       legs.push(leg); prevTo = { ...leg.to, arrival: leg.endTime }; });
-    const dd = dByG.get(r.dest); if (dd && dd.d > 30) legs.push(walkLeg({ ...prevTo }, to, +new Date(prevTo.arrival)));
+    if (prevTo && km(prevTo, to) * 1000 > 30) legs.push(walkLeg({ ...prevTo }, to, +new Date(prevTo.arrival))); /* v456 : arrivée à l'arrêt cible par correspondance à pied (Prague 24.12 20 h 31 : métro Staroměstská → arrêt le plus proche Staroměstské náměstí, plus desservi le soir) : marche finale matérialisée, sinon le filtre « arrêt le plus proche » rejetait tous les parcours calculés */
     const st = legs[0].startTime, en = legs.at(-1).endTime;
     return { duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: Math.max(0, tl.length - 1), legs }; }));
   for (const b of built) if (b) out.push(b);
@@ -1763,7 +1763,7 @@ async function raptor(env, from, to, origins, dests, t0, _a, relaxWalk, dbg = {}
     }
   }
   if (!legs.length) return null;
-  if (best.d.d > 30) legs.push(walkLeg({ ...prevTo }, to, +new Date(prevTo.arrival)));
+  if (prevTo && km(prevTo, to) * 1000 > 30) legs.push(walkLeg({ ...prevTo }, to, +new Date(prevTo.arrival))); /* v456 : idem moteur classique, arrivée à pied à l'arrêt cible */
   const tl = legs.filter((l) => l.mode !== 'WALK');
   const st = legs[0].startTime, en = legs[legs.length - 1].endTime;
   return { duration: Math.round((new Date(en) - new Date(st)) / 1000), startTime: st, endTime: en, transfers: Math.max(0, tl.length - 1), legs };
