@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-23-00420'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00422'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -1212,7 +1212,7 @@ let bdRelT=null;
 function bdCancelRelease(){ if(bdRelT)clearTimeout(bdRelT); bdRelT=null }
 function bdScheduleRelease(){ bdCancelRelease();
   bdRelT=setTimeout(()=>{ bdRelT=null;
-    try{ if(loading||moreBusy||pastBusy){ bdScheduleRelease(); return } }catch{}
+    try{ if(loading||moreBusy||pastBusy||document.getElementById('mapView')?.classList.contains('open')){ bdScheduleRelease(); return } }catch{} /* v422 : pas de libération sous la carte ouverte, elle effaçait tracés/marches en RAM et forçait des redessins */
     try{ const s=window.bdMemStats?bdMemStats():{}; if(window.bdRelease) bdRelease(); else { gtfsIdx=[]; gtfsLoaded.clear(); gtfsDone=false; gtfsLoading=null; geoMem.shard.clear() } /* recherche seule, moteur jamais chargé */
       window.bdLog&&bdLog('cache mémoire : tout libéré 3 s après calcul ('+(s.sources||0)+' source(s), moteur ~'+Math.round((s.engBytes||0)/1048576*10)/10+' Mo, fichiers '+(Math.round((s.fileBytes||0)/1048576*10)/10)+' Mo, fichiers compressés du téléphone gardés)') }catch{} },3000); }
 // préchargement du moteur à l'ouverture : attendu 4 s (le temps que l'ancienne page soit libérée), et sauté si la visite précédente a planté
@@ -2942,7 +2942,7 @@ async function afterStyle(){ applyMapDark(); applyBuildings(); applyPoiFilter();
 async function toggleMapTheme(){
   mapDark=!mapDark; $('#btnTheme').textContent=mapDark?'☀️':'🌙';
   $('#map').classList.toggle('dk',mapDark);
-  if(!mlMap) return; mlMap.setStyle(await buildStyle(),{diff:false});
+  if(!mlMap) return; mlMap.setStyle(await buildStyle(),{diff:false}); mlMap._styleKey=(mapDark?'dk':'lt')+'|obj';
   await new Promise(r=>mlMap.once('style.load',r)); applyBuildings(); if(mapIt){ drawItinerary(mapIt); if(mapWalk!=null) setRouteDim(true) }
 }
 let is3D=false;  
@@ -3107,14 +3107,14 @@ async function openMap(it,walkLeg){ try{ bdCancelRelease() }catch{} /* v399 */ i
   $('#map').classList.toggle('dk',mapDark); $('#map').classList.add('loading');
   let style; try{style=await buildStyle()}catch{style=mapStyleUrl()}
   if(!mlMap){
-    mlMap=new maplibregl.Map({container:'map',style,center:[boardStop?.lon||6.14,boardStop?.lat||46.2],zoom:14,attributionControl:{compact:true}});
+    mlMap=new maplibregl.Map({container:'map',style,center:[boardStop?.lon||6.14,boardStop?.lat||46.2],zoom:14,attributionControl:{compact:true},fadeDuration:0,pixelRatio:Math.min(window.devicePixelRatio||1,2),maxTileCacheSize:256}); mlMap._styleKey=(mapDark?'dk':'lt')+'|'+(typeof style==='string'?style:'obj'); /* v422 : fondu de tuiles coupé et rendu plafonné à 2x, zoom/dézoom fluides sur iPhone */
     mlMap.on('zoom',updateLblZoom); ['resize','styledata','load'].forEach(ev=>mlMap.on(ev,()=>setTimeout(collapseAttrib,0)));
      
     ['dragstart','zoomstart','rotatestart','pitchstart','touchstart','wheel'].forEach(ev=>mlMap.on(ev,e=>{ if(navOn&&e.originalEvent) userMoved(); if(followVeh&&e.originalEvent) lastFollowGesture=Date.now(); }));
     ['dragend','zoomend','rotateend','pitchend','touchend'].forEach(ev=>mlMap.on(ev,e=>{ if(followVeh&&e.originalEvent) lastFollowGesture=Date.now() }));
     ['dragend','zoomend','rotateend','pitchend','touchend'].forEach(ev=>mlMap.on(ev,e=>{ if(navOn&&e.originalEvent) userMoved() }));
     await new Promise(r=>mlMap.once('load',r));
-  }else{ mlMap.setStyle(style,{diff:false}); await new Promise(r=>mlMap.once('style.load',r)); mlMap.resize() }
+  }else{ const sk=(mapDark?'dk':'lt')+'|'+(typeof style==='string'?style:'obj'); if(mlMap._styleKey!==sk){ mlMap.setStyle(style,{diff:false}); await new Promise(r=>mlMap.once('style.load',r)); mlMap._styleKey=sk } mlMap.resize() } /* v422 : style inchangé = aucun rechargement, tracés et tuiles gardés */
   if(typeof style==='string'){applyMapDark();applyPoiFilter()} applyBuildings();
   collapseAttrib(); mlMap.once('idle',()=>{ $('#map').classList.remove('loading'); collapseAttrib() }); setTimeout(()=>$('#map').classList.remove('loading'),2500);
   mlMap.resize();drawItinerary(mapIt); renderMapSteps();
@@ -3169,7 +3169,9 @@ function drawWalkFeat(list){ if(!list||!mlMap) return;
     const lv=f.t&&f.t.level?`Niveau ${esc(f.t.level)}`:f.t&&f.t.incline&&/^(up|down)$/.test(f.t.incline)?(f.t.incline==='up'?'Montée':'Descente'):'';
     const m=new maplibregl.Marker({element:el,subpixelPositioning:true}).setLngLat(f.p).setPopup(new maplibregl.Popup({offset:14}).setHTML(`<b>${name}</b>${lv?`<br><span style="color:var(--muted)">${lv}</span>`:''}`)).addTo(mlMap);
     m._stairKind=f.kind==='stairs'?'stairs':'other'; stairMks.route.push(m) } }
-function drawItinerary(it){
+function drawItinerary(it){ /* v422 : jamais de redessin complet pendant un zoom/déplacement, demandes coalescées à la fin du geste */
+  if(mlMap&&mlMap.isMoving&&mlMap.isMoving()&&$('#mapView')?.classList.contains('open')&&drawItinerary._ready){ drawItinerary._pending=it; if(!drawItinerary._bound){ drawItinerary._bound=1; mlMap.on('moveend',()=>{ const p=drawItinerary._pending; drawItinerary._pending=null; if(p&&mapIt===p&&$('#mapView')?.classList.contains('open')) drawItinerary(p) }) } return }
+  drawItinerary._ready=1;
   drawStairs('route',it.legs);
   const feats=[]; it.legs.forEach((l,idx)=>{ if(it._hideStartWalk&&idx===0&&l.mode==='WALK') return; const color=l.mode==='WALK'?'#0a84ff':lineColor(l)[0], walk=l.mode==='WALK'?1:0; let co=legCoords(l), dash=[];
     if(walk&&l.from?.lat!=null&&l.to?.lat!=null){   // marches : par les trottoirs (OpenStreetMap) quand c'est possible, jusqu'au quai exact
@@ -3441,10 +3443,10 @@ function stopLblHTML(p){ const r=p.ref; let time=p.time, tag='';
 function syncMinorLbls(){ if(!mlMap||stopLbls.length<=60) return; const b=mlMap.getBounds(), dx=(b.getEast()-b.getWest())*0.15, dy=(b.getNorth()-b.getSouth())*0.15; let n=0;
   for(const m of stopLbls){ if(!m._minor) continue; const ll=m.getLngLat(), inV=ll.lng>b.getWest()-dx&&ll.lng<b.getEast()+dx&&ll.lat>b.getSouth()-dy&&ll.lat<b.getNorth()+dy&&n<60;
     if(inV){ n++; if(!m._on){ m.addTo(mlMap); m._on=1 } } else if(m._on){ m.remove(); m._on=0 } } }
-function refreshStopLbls(){ stopLbls.forEach(m=>{ const el=m.getElement(); if(el._p) el.innerHTML=stopLblHTML(el._p) }); requestAnimationFrame(fitLabels) }
+function refreshStopLbls(){ let ch=false; stopLbls.forEach(m=>{ const el=m.getElement(); if(!el._p) return; const h=stopLblHTML(el._p); if(el._h!==h){ el._h=h; el.innerHTML=h; el._wh=null; ch=true } }); if(ch) requestAnimationFrame(fitLabels) } /* v422 */
  
 function collapseAttrib(){ document.querySelectorAll('#map .maplibregl-ctrl-attrib').forEach(a=>{ a.classList.remove('maplibregl-compact-show'); a.removeAttribute('open') }) }
-function updateLblZoom(){ if(mlMap) $('#map').classList.toggle('z-lo',mlMap.getZoom()<14.5) }
+function updateLblZoom(){ if(!mlMap) return; const lo=mlMap.getZoom()<14.5; if(updateLblZoom._lo!==lo){ updateLblZoom._lo=lo; $('#map').classList.toggle('z-lo',lo) } } /* v422 */
 function setMapOverview(on){ if(!on) setTimeout(fitLabels,650) }    
  
 let routeLinesLL=[];
@@ -3458,8 +3460,8 @@ function segHitsRect(a,b,r){
 /* Placement des étiquettes d'arrêt : jamais sur la ligne du parcours, jamais l'une sur l'autre. */
 function fitLabels(){ if(!mlMap) return; const W=$('#map').clientWidth, M=3, prj=co=>co.map(c=>{const p=mlMap.project(c);return {x:p.x,y:p.y}});
   const bb=mlMap.getBounds(), ex=(bb.getEast()-bb.getWest())*0.3, ey=(bb.getNorth()-bb.getSouth())*0.3, inB=c=>c[0]>bb.getWest()-ex&&c[0]<bb.getEast()+ex&&c[1]>bb.getSouth()-ey&&c[1]<bb.getNorth()+ey;
-  const lines=routeLinesLL.map(L=>L.filter((c,i)=>inB(c)||(L[i-1]&&inB(L[i-1]))||(L[i+1]&&inB(L[i+1])))).filter(L=>L.length>1).map(prj); /* seulement la partie du tracé visible (long parcours : des milliers de points) */ if(walkGeo&&walkGeo.length>1) lines.push(prj(walkGeo));
-  const items=stopLbls.filter(m=>m.getElement().offsetWidth).map(m=>{ const el=m.getElement(); return {m,pt:mlMap.project(m.getLngLat()),w:el.offsetWidth,h:el.offsetHeight,major:el.classList.contains('major')?1:0,sb:el._p?.sideBase} });
+  const lines=routeLinesLL.map(L=>{const f=L.filter((c,i)=>inB(c)||(L[i-1]&&inB(L[i-1]))||(L[i+1]&&inB(L[i+1]))); if(f.length>400){const st=Math.ceil(f.length/400),o=[]; for(let i=0;i<f.length;i+=st)o.push(f[i]); if(o[o.length-1]!==f[f.length-1])o.push(f[f.length-1]); return o} return f}).filter(L=>L.length>1).map(prj); /* v422 : au plus ~400 points projetés par tracé */ /* seulement la partie du tracé visible (long parcours : des milliers de points) */ if(walkGeo&&walkGeo.length>1) lines.push(prj(walkGeo));
+  const H=$('#map').clientHeight, items=[]; for(const m of stopLbls){ if(!m._on&&stopLbls.length>60) continue; const el=m.getElement(); if(!el.offsetWidth) continue; const pt=mlMap.project(m.getLngLat()); if(pt.x<-220||pt.x>W+220||pt.y<-120||pt.y>H+120) continue; if(!el._wh) el._wh=[el.offsetWidth,el.offsetHeight]; items.push({m,pt,w:el._wh[0],h:el._wh[1],major:el.classList.contains('major')?1:0,sb:el._p?.sideBase}) } /* v422 : tailles cachées (offsetWidth force un recalcul de mise en page), hors écran ignorées */
   items.sort((a,b)=>b.major-a.major);
   const dots=items.map(it=>({x0:it.pt.x-9,x1:it.pt.x+9,y0:it.pt.y-9,y1:it.pt.y+9,o:it})), placed=[];
   items.forEach(it=>{ const {pt,w,h}=it, g=it.major?14:9, v=h/2+2;
@@ -3816,7 +3818,8 @@ function drawApproachStops(trip,p,ft,show){
 }
  
 let apprIb=null, apprIbKey='';
-function updateApproachLive(){
+function updateApproachLive(){ /* v422 : avant, setData à chaque image (60/s) = retuilement permanent, cause principale des saccades */
+  const nowMs=Date.now(); if(nowMs-(updateApproachLive._t||0)<250) return; if(vehKm!=null&&updateApproachLive._km!=null&&Math.abs(vehKm-updateApproachLive._km)<0.005&&nowMs-(updateApproachLive._t||0)<2000) return; updateApproachLive._t=nowMs; updateApproachLive._km=vehKm;
   const src=mlMap?.getSource('approach'); if(!src||!vehState?.trip?.cum||vehKm==null||!mapIt) return;
   const ft=activeLeg(mapIt), trip=vehState.trip; if(!ft||Date.now()>=+new Date(ft.startTime)+30000){ src.setData({type:'FeatureCollection',features:[]}); return }
   const ep=ft._lineStart||[ft.from.lon,ft.from.lat], key=ft.tripId+'|'+ft.from.name+'|'+ep[0].toFixed(5)+','+ep[1].toFixed(5); if(key!==apprIbKey){ apprIbKey=key; apprIb=nearestIdx(trip.coords,ep) }
@@ -3854,7 +3857,7 @@ function activeLeg(it){
 }
 let vehLegKey='';
 function syncFollowBtn(){   // bouton du bus visible seulement si un véhicule est affiché sur la carte
-  const b=$('#btnFollow'); if(!b) return; const ok=!!(vehMk&&vehShown);
+  const b=$('#btnFollow'); if(!b) return; const ok=!!(vehMk&&vehShown); if(syncFollowBtn._ok===ok&&!followVeh) return; syncFollowBtn._ok=ok;
   b.style.display=ok?'':'none'; if(!ok&&followVeh){ followVeh=false; b.classList.remove('on') } }
 async function toggleFollowVeh(){
   const btn=$('#btnFollow');
@@ -3993,7 +3996,7 @@ function startMeAnim(){
       const k=kmDist(meShown,meTarget)>0.3?1:0.12; meShown=[meShown[0]+(meTarget[0]-meShown[0])*k, meShown[1]+(meTarget[1]-meShown[1])*k]; meMk.setLngLat(meShown) }
     if(bearTarget!=null){ if(bearShown==null) bearShown=bearTarget; bearShown=(bearShown+angDiff(bearShown,bearTarget)*0.15+360)%360; meMk.setRotation(bearShown) }
      
-    if(meShown&&walkGeo&&walkGeo.length>1){ const sn=snapOnLine(meShown,walkGeo); if(sn.d<0.03){ const src=mlMap.getSource('walkto'); if(src&&(!tick._t||Date.now()-tick._t>50)){ tick._t=Date.now(); src.setData({type:'Feature',geometry:{type:'LineString',coordinates:[meShown,...walkGeo.slice(sn.i)]}}) } } }
+    if(meShown&&walkGeo&&walkGeo.length>1){ const sn=snapOnLine(meShown,walkGeo); if(sn.d<0.03){ const src=mlMap.getSource('walkto'); if(src&&(!tick._t||Date.now()-tick._t>160)){ tick._t=Date.now(); src.setData({type:'Feature',geometry:{type:'LineString',coordinates:[meShown,...walkGeo.slice(sn.i)]}}) } } }
     if(navOn&&!userBusy()&&!mlMap.isEasing?.()&&meShown){ const o={center:meShown}; if(bearShown!=null) o.bearing=bearShown; mlMap.jumpTo(o) }
     meRaf=requestAnimationFrame(tick);
   };
