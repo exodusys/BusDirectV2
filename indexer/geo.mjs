@@ -488,7 +488,7 @@ export async function main(B) {
         await pbf(cc, `/tmp/geo-${cc}.osm.pbf`); // carte OSM téléchargée même si pfaedle est le seul type coché
         pfaedle = await buildPfaedle(B, feeds, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w)); }
         catch (e) { console.error(`${cc} pfaedle : ${e.message}`); st.errors[cc] = 'pfaedle : ' + e.message; failed.add('pfaedle'); } }
-      else await removePrefix(B, `geo/${cc}/pfaedle/`).catch(() => {}); // case décochée : tracés pfaedle retirés de R2
+      else if (((cfg.remove || {})[cc] || []).includes('pfaedle')) await removePrefix(B, `geo/${cc}/pfaedle/`).catch(() => {}); /* v423 : suppression seulement sur décochage explicite ; une indexation partielle (marche seule, capture ligne 20 du 24.12) ne doit plus effacer les tracés publiés */
       await Promise.all([shapesP, walkP]);
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
       PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
@@ -496,8 +496,8 @@ export async function main(B) {
       /* v396 : un type coché qui produit 0 est une erreur visible, jamais un succès silencieux */
       const zero = [['places', wc.places], ['addr', wc.streets], ['poi', wc.poi], ['colors', colors], ['shapes', shapes?.segs || 0], ['walk', walk?.tiles || 0], ['pfaedle', pfaedle?.count || 0]].filter(([t, n]) => TYPES.has(t) && !n && !failed.has(t)).map(([t]) => t);
       if (zero.length) { zero.forEach((t) => failed.add(t)); const m = 'aucun résultat pour : ' + zero.join(', ') + (zero.some((t) => t === 'shapes' || t === 'pfaedle') ? ' (horaire GTFS du pays installé ?)' : ''); console.error(cc + ' : ' + m); st.errors[cc] = (st.errors[cc] ? st.errors[cc] + ' ; ' : '') + m; }
-      wc.types = [...TYPES].filter((t) => !failed.has(t));
-      index.countries[cc] = { ...wc, ...(euActive ? { eu: true, euSig } : {}), colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, sizes: { ...(wc.sizes || {}), ...(colorsB ? { colors: colorsB } : {}), ...(shapes?.bytes ? { shapes: shapes.bytes } : {}), ...(pfaedle?.bytes ? { pfaedle: pfaedle.bytes } : (TYPES.has('pfaedle') && index.countries[cc]?.sizes?.pfaedle ? { pfaedle: index.countries[cc].sizes.pfaedle } : {})), ...(walk?.bytes ? { walk: walk.bytes } : {}) }, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
+      wc.types = [...TYPES].filter((t) => !failed.has(t)); const pfKeep = !TYPES.has('pfaedle') && (index.countries[cc]?.types || []).includes('pfaedle') && !((cfg.remove || {})[cc] || []).includes('pfaedle'); if (pfKeep) wc.types.push('pfaedle'); /* v423 : tracés existants conservés */
+      index.countries[cc] = { ...wc, ...(euActive ? { eu: true, euSig } : {}), colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, sizes: { ...(wc.sizes || {}), ...(colorsB ? { colors: colorsB } : {}), ...(shapes?.bytes ? { shapes: shapes.bytes } : {}), ...(pfaedle?.bytes ? { pfaedle: pfaedle.bytes } : ((TYPES.has('pfaedle') || pfKeep) && index.countries[cc]?.sizes?.pfaedle ? { pfaedle: index.countries[cc].sizes.pfaedle } : {})), ...(walk?.bytes ? { walk: walk.bytes } : {}) }, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
       await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
       st.done.push(cc); st.cpct = 100;
     } catch (e) { const why = e.cause?.code || e.cause?.message || ''; const msg = (st.cstep ? st.cstep + ' : ' : '') + e.message + (why ? ' (' + why + ')' : ''); console.error(`${cc} : ${msg}`, e); st.errors[cc] = msg; streets.clear(); places.clear(); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); }
