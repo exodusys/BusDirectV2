@@ -26,7 +26,7 @@ function clsOf(t) { const h = t.highway || '', sw = /both|left|right|yes|separat
   if (h === 'cycleway') return /yes|designated|permissive/.test(t.foot || '') ? 4 : 5;
   if (h === 'living_street') return 6; if (/residential|service|track|unclassified|road/.test(h)) return sw ? 7 : 8; return sw ? 9 : 10; }
 // Réseau piéton du pays → section binaire du moteur (plus de zones walk/ séparées).
-// Compression : coordonnées entières 1e-5°, tracés simplifiés (≈ 2 m) en gardant tous les carrefours, colonnes séparées, ordre géographique.
+// Compression v469 : coordonnées entières 1e-5° (≈1,1 m, avant 2e-5° ≈2,2 m), tracés simplifiés à ≈2,5 m (avant ≈6 m) en gardant tous les carrefours, colonnes séparées, ordre géographique. Le décodeur téléphone lit déjà l'unité (U=1 au lieu de 2).
 export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // stopsP : liste des arrêts ou promesse (tracés calculés en même temps)
   if (!pbf || !existsSync(pbf)) throw new Error('carte OpenStreetMap absente');
   const f = `/tmp/walk-${cc}.osm.pbf`;
@@ -38,11 +38,11 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
   for await (const line of createInterface({ input: ch.stdout })) {
     if (!line) continue; let ft; try { ft = JSON.parse(line); } catch { continue; }
     const p = ft.properties || {}, g = ft.geometry?.coordinates; if (ft.geometry?.type !== 'Point') seen++; /* v430 */
-    if (ft.geometry?.type === 'Point') { if (p.highway === 'elevator' && g) elev.push([Math.round(g[1] * 5e4), Math.round(g[0] * 5e4)]); continue; }
+    if (ft.geometry?.type === 'Point') { if (p.highway === 'elevator' && g) elev.push([Math.round(g[1] * 1e5), Math.round(g[0] * 1e5)]) /* v469 */; continue; }
     if (!g || g.length < 2) continue;
     if (/^(no|private)$/.test(p.foot || '') || /^(private|no)$/.test(p.access || '')) continue;
     const c = clsOf(p), pts = [];
-    for (const [lo, la] of g) { const a = Math.round(la * 5e4), b = Math.round(lo * 5e4), l = pts[pts.length - 1]; /* unités de 2e-5° (≈ 2 m) */ if (l && l[0] === a && l[1] === b) continue; pts.push([a, b]); }
+    for (const [lo, la] of g) { const a = Math.round(la * 1e5), b = Math.round(lo * 1e5), l = pts[pts.length - 1]; /* v469 : unités de 1e-5° (≈1,1 m) */ if (l && l[0] === a && l[1] === b) continue; pts.push([a, b]); }
     if (pts.length < 2) continue;
     ways.push([c, pts]);
     if (++n % 200000 === 0) prog(25 + Math.min(30, n / 200000), `chemins à pied : ${n.toLocaleString('fr-CH')} tronçons lus`);
@@ -56,7 +56,7 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
   { const stops = (await stopsP) || [], near = new Set();
     // cases de 0,0025° (≈ 280 m × 190 m) : arrêt ± 2 cases → chemins à environ 500 m d'un arrêt au plus
     for (const [lo, la] of stops) { const a = Math.floor(la * 400), b = Math.floor(lo * 400); for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) near.add((a + i) * 1000000 + (b + j)); }
-    if (near.size) { const beforeNear = ways.length; let k = 0; for (const w of ways) if (w[1].some(([a, b]) => near.has(Math.floor(a / 125) * 1000000 + Math.floor(b / 125)))) ways[k++] = w; ways.length = k;
+    if (near.size) { const beforeNear = ways.length; let k = 0; for (const w of ways) if (w[1].some(([a, b]) => near.has(Math.floor(a / 250) * 1000000 + Math.floor(b / 250)) /* v469 : case 0,0025° inchangée */)) ways[k++] = w; ways.length = k;
       console.log(`${cc} : chemins à pied — ${ways.length}/${beforeNear} tronçons à moins d'environ 500 m d'un arrêt (${stops.length} arrêts)`); /* v430 */
       if (beforeNear > 10000 && ways.length < beforeNear / 1000) throw new Error(`chemins à pied : presque rien près des arrêts (${ways.length}/${beforeNear}), ancien moteur conservé`);
       if (stops.length > 1000 && ways.length < 1000) throw new Error(`chemins à pied : ${ways.length} tronçons pour ${stops.length} arrêts, ancien moteur conservé`); } } /* v430 : filtre quasi vide ou export tronqué = échec, pas un succès (petits pays : seuil arrêts) */
@@ -77,17 +77,17 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
   prog(60, 'chemins à pied : simplification');
   // simplification entre carrefours (les points partagés par plusieurs tronçons sont toujours gardés : le réseau reste relié)
   let before = 0, after = 0;
-  for (const w of ways) { const p = w[1], kx = Math.cos(p[0][0] / 5e4 * Math.PI / 180), keep = new Uint8Array(p.length); before += p.length;
+  for (const w of ways) { const p = w[1], kx = Math.cos(p[0][0] / 1e5 * Math.PI / 180) /* v469 */, keep = new Uint8Array(p.length); before += p.length;
     keep[0] = keep[p.length - 1] = 1; for (let i = 1; i < p.length - 1; i++) if (use.get(K(p[i][0], p[i][1])) > 1) keep[i] = 1;
     let s = 0; for (let e = 1; e < p.length; e++) { if (!keep[e]) continue; const st = [[s, e]];
       while (st.length) { const [a, b] = st.pop(); const ax = p[a][1] * kx, ay = p[a][0], dx = p[b][1] * kx - ax, dy = p[b][0] - ay, L = dx * dx + dy * dy; let md = 0, mi = -1;
         for (let i = a + 1; i < b; i++) { const x = p[i][1] * kx, y = p[i][0]; let t = L ? ((x - ax) * dx + (y - ay) * dy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t; const ex = ax + t * dx - x, ey = ay + t * dy - y, d = ex * ex + ey * ey; if (d > md) { md = d; mi = i; } }
-        if (mi > 0 && md > 3 * 3) { keep[mi] = 1; st.push([a, mi], [mi, b]); } } // 3 unités de 2e-5° ≈ 6 m
+        if (mi > 0 && md > 2.25 * 2.25) { keep[mi] = 1; st.push([a, mi], [mi, b]); } } // v469 : 2,25 unités de 1e-5° ≈ 2,5 m (avant 3 × 2e-5° ≈ 6 m) : virages, trottoirs et passages suivis de plus près
       s = e; }
     w[1] = p.filter((_, i) => keep[i]); after += w[1].length; }
   use.clear();
   // ordre géographique (zones de 0,02°) : points voisins → petits écarts → meilleure compression
-  const tk = (w) => Math.floor(w[1][0][0] / 1000) * 100000 + Math.floor(w[1][0][1] / 1000);
+  const tk = (w) => Math.floor(w[1][0][0] / 2000) * 100000 + Math.floor(w[1][0][1] / 2000); /* v469 : tuile 0,02° inchangée */
   ways.sort((x, y) => tk(x) - tk(y) || x[1][0][0] - y[1][0][0]);
   const sec = encWalk(ways, elev);
   await removeWalk(B, cc).catch(() => {}); // anciennes zones séparées
@@ -102,12 +102,12 @@ export async function removeWalk(B, cc) {
   await Promise.all([...Array(Math.min(4, lots.length || 1))].map(async () => { while (nx < lots.length) await B.delete(lots[nx++]).catch(() => {}); }));
 }
 
-// Section « chemins à pied » du moteur (tronçons [classe, points en unités de 2e-5°], ascenseurs)
+// Section « chemins à pied » du moteur (tronçons [classe, points en unités de 1e-5°], ascenseurs)
 export function encWalk(ways, elev) {
   const Wr = () => { let b = new Uint8Array(1 << 20), m = 0; const g = (k) => { if (m + k > b.length) { const nb = new Uint8Array(Math.max(b.length * 2, m + k)); nb.set(b.subarray(0, m)); b = nb; } };
     return { byte(x) { g(1); b[m++] = x; }, put(x) { g(5); x >>>= 0; while (x > 127) { b[m++] = (x & 127) | 128; x >>>= 7; } b[m++] = x; }, zz(x) { this.put((x << 1) ^ (x >> 31)); }, out: () => b.subarray(0, m) }; };
   const Hd = Wr(), Cl = Wr(), Np = Wr(), Co = Wr(), Ev = Wr();
-  Hd.put(ways.length); Hd.put(2); let fa = 0, fb = 0; // 2 = unité des coordonnées (×1e-5°)
+  Hd.put(ways.length); Hd.put(1); let fa = 0, fb = 0; // v469 : 1 = unité des coordonnées (×1e-5°) ; ancien format 2 (×2e-5°) toujours lu par le téléphone
   for (const [c, p] of ways) { Cl.byte(c); Np.put(p.length - 2); Co.zz(p[0][0] - fa); Co.zz(p[0][1] - fb); fa = p[0][0]; fb = p[0][1];
     for (let i = 1; i < p.length; i++) { Co.zz(p[i][0] - p[i - 1][0]); Co.zz(p[i][1] - p[i - 1][1]); } }
   elev.sort((x, y) => x[0] - y[0]); Ev.put(elev.length); { let a = 0, b = 0; for (const [x, y] of elev) { Ev.zz(x - a); Ev.zz(y - b); a = x; b = y; } }

@@ -148,7 +148,7 @@ const pbfP = new Map(); /* v424 : un seul téléchargement partagé, lancé tôt
 async function pbf(cc, f) { if (existsSync(f)) return; if (!pbfP.has(cc)) pbfP.set(cc, download(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`, f)); try { await pbfP.get(cc); } finally { pbfP.delete(cc); } }
 /* v424 : empreinte des entrées du pays (extrait Geofabrik, swisstopo, types, format,
    meta GTFS si tracés) — pays inchangé = aucun retraitement (sauf bouton pays explicite) */
-const GEO_FMT = 'v465'; /* v465 : simplification tracés réduite, réindexation au passage planifié */ /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
+const GEO_FMT = 'v469'; /* v469 : marche détaillée (coordonnées 1e-5°, simplification ≈2,5 m) ; v465 : simplification tracés réduite */ /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
 async function headSig(url) { try { const h = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': 'BusDirect-indexer' }, signal: AbortSignal.timeout(20000), redirect: 'follow' });
   return h.ok ? (h.headers.get('etag') || '') + '|' + (h.headers.get('last-modified') || '') + '|' + (h.headers.get('content-length') || '') : ''; } catch { return ''; } }
 async function countryFp(B, env, cc, types) { const parts = [GEO_FMT, [...types].sort().join(',')];
@@ -366,8 +366,8 @@ async function writeCountry(B, cc, prev = {}) { /* v429 : prev = entrée geo/ind
   for (const s of streets.values()) { let la = 0, lo = 0; for (const h of s.h) { la += h[1]; lo += h[2]; } rg(rkOf(la / s.h.length, lo / s.h.length)).s.push(s); }
   for (const p of PL) if (!['p', 'l'].includes(p[6] || 'p')) rg(rkOf(p[2], p[3])).p.push(p); /* v443 : localités base seulement */
   for (const r of shapeRows || []) rg(rkOf(r[1][1], r[1][0])).sh.push(r);
-  if (walkData) { for (const w of walkData.ways) { const ks = new Set(); for (const [a, b] of w[1]) ks.add(rkOf(a / 5e4, b / 5e4)); for (const k of ks) rg(k).w.push(w); } // tronçon à cheval : dans les deux régions
-    for (const e of walkData.elev || []) rg(rkOf(e[0] / 5e4, e[1] / 5e4)).e.push(e); }
+  if (walkData) { for (const w of walkData.ways) { const ks = new Set(); for (const [a, b] of w[1]) ks.add(rkOf(a / 1e5, b / 1e5)); for (const k of ks) rg(k).w.push(w); } // tronçon à cheval : dans les deux régions
+    for (const e of walkData.elev || []) rg(rkOf(e[0] / 1e5, e[1] / 1e5)).e.push(e); }
   /* v384 : régions encodées/compressées 4 à la fois (Brotli global borné à 8),
      résultat rangé dans l'ordre trié d'origine : manifeste et empreinte hv
      identiques à l'exécution en série. */
@@ -378,7 +378,7 @@ async function writeCountry(B, cc, prev = {}) { /* v429 : prev = entrée geo/ind
       const idx = ri++, [k, x] = regEntries[idx];
       const e = encEng(x.s, x.p, [], null, null); if (x.sh.length) e.shParts = encShapes(x.sh);
       if (x.w.length) { const tiles = new Map(); // marche par tuile 0,02° : correspondance = tuiles autour des deux arrêts seulement
-        for (const w of x.w) { const ks = new Set(); for (const [a, b] of w[1]) ks.add(Math.floor(a / 1000) * 100000 + Math.floor(b / 1000)); for (const k of ks) { let t = tiles.get(k); if (!t) tiles.set(k, t = { w: [], e: [] }); t.w.push(w); } }
+        for (const w of x.w) { const ks = new Set(); for (const [a, b] of w[1]) ks.add(Math.floor(a / 2000) * 100000 + Math.floor(b / 2000) /* v469 : coordonnées 1e-5°, tuile 0,02° inchangée */); for (const k of ks) { let t = tiles.get(k); if (!t) tiles.set(k, t = { w: [], e: [] }); t.w.push(w); } }
         for (const ev of x.e) { const k = Math.floor(ev[0] / 1000) * 100000 + Math.floor(ev[1] / 1000); let t = tiles.get(k); if (!t) tiles.set(k, t = { w: [], e: [] }); t.e.push(ev); }
         const ks = [...tiles.keys()].sort((a, b) => a - b);
         e.walkParts = { keys: ks, segs: ks.map((k) => encWalk(tiles.get(k).w, tiles.get(k).e)) }; }
