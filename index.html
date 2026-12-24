@@ -136,7 +136,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
   RC=/\/pub\/country\/[A-Z]{2}\.json(\?|$)/, RR=/\/pub\/(region\/[A-Z]{2}_-?[0-9]+_-?[0-9]+|country\/[A-Z]{2})\.bin(\?|$)/ /* v331 : fichier pays unique, même cache que le fichier régional */; /* v316 : groupé pays (v314) et fichier régional (v315) gardés selon la durée Sources, sinon retéléchargés à chaque ouverture. Leur 404 n'est jamais gardé (voir get) : le fichier publié par l'indexation en cours doit rester visible dès sa parution. */
  const norm=u=>u.replace(/([?&])t=\d+&?/,'$1').replace(/([?&])cors=1&?/,'$1').replace(/[?&]$/,'');
  window.bdForgetR2=async u=>{ const k=norm(u); INF.delete(k); try{ const c=await caches.open(CN); await c.delete(k) }catch{} }; /* v367 : oublier copie téléphone + mémoire de visite */
- window.bdReleaseVisit=()=>INF.clear(); /* v398 : réponses gardées en RAM pendant la visite oubliées après calcul ; la copie compressée du téléphone reste, relue localement sans appel R2 */
+ window.bdReleaseVisit=()=>{ for(const k of [...INF.keys()]) if(!/\/(pub\/(stops|search|start|feeds)\.json|geo\/EU\/colors\.json)(\?|$)/.test(k)) INF.delete(k) }; /* v449 : libération RAM 3 s après calcul, mais listes/stops gardés mémoïsés pour la visite (capture 24.12 18 h 58 : stops.json 6 fois) ; le reste relu du cache téléphone compressé, 0 appel */ /* v398 : réponses gardées en RAM pendant la visite oubliées après calcul ; la copie compressée du téléphone reste, relue localement sans appel R2 */
  // La durée du Cache Storage téléphone est exactement celle du réglage Sources « Durée téléchargée par téléphone » (meta.rtb, en jours).
  const phoneCacheTtl=()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:DEFAULT_TTL }catch{ return DEFAULT_TTL } }; window.bdPhoneTtl=phoneCacheTtl;
  async function get(u,o,k,isB,force){ let c=null; try{ c=self.caches&&await caches.open(CN) }catch{}
@@ -145,7 +145,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
    const isG=RC.test(k)||RR.test(k), isR=RR.test(k); const fresh=!!(!force&&old&&at&&Date.now()-at<ttl&&(!(isB||isR)||old.headers.get('X-BD-Whole'))&&(!isG||old.status===200)); /* v316 : un 404 groupé/régional n'est jamais servi comme frais */ /* force = relecture après incohérence index/pack : on retélécharge et on remplace la copie */ /* .bin sans marque = ancienne section Range gardée par erreur : ignorée */
    const unwrap=async r=>{ if(r&&r.headers.get('X-BD-Gz')){ try{ const buf=await new Response(r.clone().body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); return new Response(buf,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/json','X-BD-At':r.headers.get('X-BD-At')||''}}) }catch{} } return r }; /* gros JSON gardés compressés dans le téléphone (v313 : le démarrage groupé décompressé pesait 22,4 Mo en « Autres ») */
    if(fresh) return unwrap(old);
-   try{ window.bdCountNet&&bdCountNet(u); const r=await F(u,o); if(r.ok&&c){ const b=await r.clone().blob(); if(/meta\.json/.test(u)) b.text().then(t=>{ const d=+JSON.parse(t).rtb; if(d>0) localStorage.setItem('bd_ttl',String(d*864e5)) }).catch(()=>{}); await (async()=>{ try{ let body=b,gz=false; /* v320 : écriture du cache attendue, sinon un pack pfaedle téléchargé puis page fermée aussitôt n'était pas gardé entre visites */ if(!isB&&!isR&&!RP.test(k)&&b.size>1024) /* v362 : moteur gardé compressé sur le téléphone */ /* v316 : le fichier régional n'est pas recompressé, ses sections sont déjà compressées */{ body=await new Response(b.stream().pipeThrough(new CompressionStream('gzip'))).blob(); gz=true } await c.put(k,new Response(body,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','X-BD-At':String(Date.now()),...(isB||isR?{'X-BD-Whole':'1'}:{}),...(gz?{'X-BD-Gz':'1'}:{})}})) }catch{} })(); prune(c) /* v359 : purge moteur aussi */ } else if(r.status===404&&c&&!isB&&!RP.test(k)&&!isG){ /* un pack pfaedle, un groupé pays ou un fichier régional absent n'est pas gardé : il peut être publié par l'indexation suivante */ /* l'absence est conservée pendant la durée configurée */ c.put(k,new Response('',{status:404,headers:{'X-BD-At':String(Date.now())}})).catch(()=>{}) } if(!r.ok&&old) return unwrap(old); return r }
+   try{ window.bdCountNet&&bdCountNet(u); const r=await F(u,o); if(r.ok&&c){ const b=await r.clone().blob(); if(/meta\.json/.test(u)) b.text().then(t=>{ const d=+JSON.parse(t).rtb; if(d>0) localStorage.setItem('bd_ttl',String(d*864e5)) }).catch(()=>{}); await (async()=>{ try{ let body=b,gz=false; /* v320 : écriture du cache attendue, sinon un pack pfaedle téléchargé puis page fermée aussitôt n'était pas gardé entre visites */ const _h=new Uint8Array(await b.slice(0,2).arrayBuffer()); if(!isB&&!isR&&!RP.test(k)&&b.size>1024&&(_h[0]===0x7b||_h[0]===0x5b)) /* v449 : déjà compressé (Brotli stops.json) gardé tel quel, pas de recompression gzip qui échouait en silence sur iOS */{ body=await new Response(b.stream().pipeThrough(new CompressionStream('gzip'))).blob(); gz=true } await c.put(k,new Response(body,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','X-BD-At':String(Date.now()),...(isB||isR?{'X-BD-Whole':'1'}:{}),...(gz?{'X-BD-Gz':'1'}:{})}})) }catch{} })(); prune(c) /* v359 : purge moteur aussi */ } else if(r.status===404&&c&&!isB&&!RP.test(k)&&!isG){ /* un pack pfaedle, un groupé pays ou un fichier régional absent n'est pas gardé : il peut être publié par l'indexation suivante */ /* l'absence est conservée pendant la durée configurée */ c.put(k,new Response('',{status:404,headers:{'X-BD-At':String(Date.now())}})).catch(()=>{}) } if(!r.ok&&old) return unwrap(old); return r }
    catch(e){ if(old) return unwrap(old); throw e } }
  let prT=0; async function prune(c){ if(Date.now()-prT<60e3) return; prT=Date.now(); try{ const all=await c.keys(), ks=all.filter(q=>RB.test(q.url)), kp=all.filter(q=>RP.test(q.url)), kg=all.filter(q=>RC.test(q.url)||RR.test(q.url));  /* au plus 40 fichiers adresses, 24 fichiers pfaedle (index + packs régionaux, packs en tronçons de 60 à 130 Ko mesurés le 2026-12-20) et 12 fichiers groupés pays/régionaux (v316) */
    const trim=async(list,max)=>{ const L=await Promise.all(list.map(async q=>[q,+((await c.match(q))?.headers.get('X-BD-At')||0)])); L.sort((a,b)=>a[1]-b[1]); for(const [q] of L.slice(0,Math.max(0,list.length-max))) await c.delete(q) }; const ke=all.filter(q=>/\/idx\/[^/]+\/o\//.test(q.url)); await trim(ke,8); /* v386 : retour v373, 8 sections moteur gardées sur le téléphone (Chris) */ /* v372 : 4 sections, les 2 semaines + base, sinon retéléchargement à chaque ouverture */
@@ -214,7 +214,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-24-00448'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-24-00449'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -242,8 +242,8 @@ async function r2fetch(k){
     // le navigateur décompresse les fichiers reçus : on les recompresse (gzip) avant de les garder → cache 3 à 6 fois plus petit.
     // L'app reconnaît les fichiers compressés et les décompresse à la lecture.
     const buf=await r.arrayBuffer(), u=new Uint8Array(buf);
-    (async()=>{ try{ const gz=(u[0]===0x1f&&u[1]===0x8b)?buf:await new Response(new Blob([buf]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
-      await c.put(k,new Response(gz,{headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','Content-Length':String(gz.byteLength),'X-BD-Gz':'1','X-BD-At':String(Date.now())}})) }catch{} })();
+    try{ const gz=(u[0]===0x1f&&u[1]===0x8b)?buf:await new Response(new Blob([buf]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+      await c.put(k,new Response(gz,{headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','Content-Length':String(gz.byteLength),'X-BD-Gz':'1','X-BD-At':String(Date.now())}})) }catch{} /* v449 : écriture cache téléphone attendue, sinon moteur retéléchargé après libération RAM */
     return new Response(buf,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream'}}) } }
   return r2fetchNet(k);
 }
@@ -465,7 +465,7 @@ async function r2fetchNet(k){
        meta déclaré absent sans demande, destination sans source, aucun départ.
        Le meta d'une source explicitement demandée (arrêt choisi) est lu directement
        sur R2, une seule demande ; le manifeste geo absent reste sans demande. */
-    if(b&&b.files&&!(k in b.files)&&/^geo\/(index\.json|[^/]+\/manifest\.json)$/.test(k))
+    if(b&&b.files&&!(k in b.files)&&/^geo\/(index\.json|EU\/colors\.json|[^/]+\/manifest\.json)$/.test(k)) /* v449 : couleurs Europe désinstallées (absentes du groupé/index) jamais demandées en direct */
       return new Response(null,{status:404}); /* v411 : geo et Europe dans le groupé, aucun appel geo séparé */
     const mm=/^idx\/([^/]+)\/meta\.json$/.exec(k);
     if(mm&&b&&b.files&&!(k in b.files)){ const fl=await bdFullList('pub/feeds.json').catch(()=>null); /* v435 : la liste du groupé ne contient que le pays des parcours sauvegardés (CH) : elle déclarait fr-83582 absente sans demande (Berlin-Spandau 24.12). La liste complète publiée fait foi, pas la copie filtrée. */
@@ -799,27 +799,21 @@ function loadStopIdx(){
   if(gtfsDone) return Promise.resolve(gtfsIdx);
   return gtfsLoading||=(async()=>{
     const t0=Date.now();
-    /* Sonde du groupé en parallèle, jamais attendue plus de 800 ms : absent (404,
-       cas actuel) ou lent = on continue le repli par source déjà commencé. */
-    let groupedP=null;
-    try{ groupedP=Promise.race([
-      fetch(r2url('pub/stops.json'),{method:'HEAD'}).then(r=>r.ok?'present':'absent').catch(()=>'absent'),
-      new Promise(r=>setTimeout(()=>r('lent'),800)) ]); }catch{ groupedP=Promise.resolve('absent') }
+    /* v449 : plus de sonde HEAD (comptée comme un appel, capture stops.json 6 fois) :
+       le groupé est lu directement, une fois par visite (bdPubMemo + cache téléphone),
+       repli par source seulement s'il est absent/illisible. */
+    const grouped=await r2json('pub/stops.json').catch(e=>{ gtfsErrs.push('fichier groupé : '+(e.message||e)); return null });
+    if(grouped&&Array.isArray(grouped.files)&&grouped.files.length&&!gtfsLoaded.size){
+      for(const F of grouped.files){ gtfsAddFile(F); gtfsLoaded.add(F.f) }
+      gtfsDone=true; gtfsTotal=gtfsLoaded.size; gtfsLog('recherche arrêts : fichier groupé, '+gtfsIdx.length+' arrêts en '+(Date.now()-t0)+' ms');
+      gtfsNotify(); return gtfsIdx;
+    }
     const list=await r2json('pub/search.json').catch(e=>{ gtfsErrs.push('liste des sources : '+(e.message||e)); gtfsLog('recherche arrêts : liste illisible '+(e.message||e)); return null })||[];
     const prio=x=>x.c==='CH'?0:x.c==='FR'?1:2;
     const queue=[...list].sort((a,b)=>prio(a)-prio(b)||(a.n||0)-(b.n||0));
     gtfsTotal=queue.length;
     gtfsLog('recherche arrêts : '+gtfsTotal+' sources à charger');
-    const groupedState=await groupedP;
-    if(groupedState==='present'&&!gtfsLoaded.size){
-      const grouped=await r2json('pub/stops.json').catch(e=>{ gtfsErrs.push('fichier groupé : '+(e.message||e)); return null });
-      if(grouped&&Array.isArray(grouped.files)&&grouped.files.length){
-        for(const F of grouped.files){ gtfsAddFile(F); gtfsLoaded.add(F.f) }
-        gtfsDone=true; gtfsLog('recherche arrêts : fichier groupé, '+gtfsIdx.length+' arrêts en '+(Date.now()-t0)+' ms');
-        gtfsNotify(); return gtfsIdx;
-      }
-      gtfsLog('recherche arrêts : fichier groupé illisible, repli par source');
-    } else gtfsLog('recherche arrêts : fichier groupé '+(groupedState==='absent'?'absent (404)':'lent')+', repli par source sans attendre');
+    gtfsLog('recherche arrêts : fichier groupé absent/illisible, repli par source');
     let largeChain=Promise.resolve();
     const loadOne=async x=>{
       if(gtfsLoaded.has(x.id)) return;
@@ -1144,7 +1138,7 @@ function localApi(){
       window.bdCrumb&&bdCrumb('lecture partielle '+k.split('/').pop()+' ('+Math.round(len/1024)+' Ko)');
       const r=await f0(r2url(k),{mode:'cors',credentials:'omit',headers:{Range:'bytes='+off+'-'+(off+len-1)}}); if(!r.ok) throw new Error('R2 '+r.status);
       let u=new Uint8Array(await r.arrayBuffer()); if(r.status===200&&u.length>len) u=u.slice(off,off+len);
-      if(c&&u.length===len) c.put(ck,new Response(u,{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); return u };
+      if(c&&u.length===len) await c.put(ck,new Response(u,{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); return u }; /* v449 : section moteur gardée avant libération RAM, sinon Range redemandé */
     const range=async(k,off,len)=>{ /* v414 : sections horaires semaine + calendrier embarquées dans le groupé ; moteur base/commun séparé Range/cache */ if(/^idx\/[^/]+\/o\//.test(k)&&bdHasTiles()) await bdStartLoad().catch(()=>null); /* v419 : toutes les parties moteur attendent le groupé avant cache/batch, sinon arrivées décalées et batch de 40 ms expiré entre base et communes (moteur 2 appels même fichier, capture 21 h 04) */ const sec=window.bdRegionSections&&window.bdRegionSections.get(k);
       if(sec&&off+len<=sec.length) return sec.slice(off,off+len);
       const sub=window.bdRegionSections&&window.bdRegionSections.get(k+'#'+off+'-'+len); if(sub&&sub.length===len) return sub.slice();
@@ -1171,7 +1165,7 @@ function localApi(){
             try{ const r=await f0(r2url(k),{mode:'cors',credentials:'omit',headers:{Range:'bytes='+cl.start+'-'+(cl.end-1)}}); if(!r.ok&&r.status!==206) throw new Error('R2 '+r.status);
               let whole=new Uint8Array(await r.arrayBuffer()); if(r.status===200&&whole.length>cl.end-cl.start) whole=whole.slice(cl.start,cl.end);
               for(const i of cl.items){ const u=whole.slice(i.off-cl.start,i.off-cl.start+i.len);
-                if(c&&u.length===i.len) c.put('https://bd-range.local/'+k+'?'+i.off+'-'+i.len,new Response(u,{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{});
+                if(c&&u.length===i.len) await c.put('https://bd-range.local/'+k+'?'+i.off+'-'+i.len,new Response(u,{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); /* v449 idem */
                 i.resolve(u) } }
             catch(e){ for(const i of cl.items) rangeOne(k,i.off,i.len).then(i.resolve,i.reject) } }
         }; rangeBatch.set(k,b) }
@@ -1189,7 +1183,7 @@ function localApi(){
        Stockage téléphone inchangé et compressé (gzip/Brotli, durée Sources, 8 sections
        moteur) : on ne vide que la RAM, jamais Cache Storage. */
     window.bdMemStats=()=>({files:MEM.size,fileBytes:memTot,...(m.memStats?m.memStats():{})});
-    window.bdReleaseParts=()=>{ const n=memTot; MEM.clear(); MEMSZ.clear(); memTot=0; bdPubMemo.clear(); bdFullMemo.clear(); window.bdReleaseVisit&&bdReleaseVisit(); geoBinMem.clear(); m.releaseParts&&m.releaseParts(); return n };
+    window.bdReleaseParts=()=>{ const n=memTot; MEM.clear(); MEMSZ.clear(); memTot=0; for(const k of [...bdPubMemo.keys()]) if(!/^pub\/(stops|search|start|feeds)\.json$/.test(k)) bdPubMemo.delete(k); /* v449 : stops/search/start une fois par visite, même après libération RAM */ window.bdReleaseVisit&&bdReleaseVisit(); geoBinMem.clear(); m.releaseParts&&m.releaseParts(); return n };
     window.bdRelease=()=>{ window.bdReleaseParts(); geoMem.eng={}; geoMem.shard.clear(); try{ walkEngMem.clear(); osmWalkCache.clear(); legWalkGeo.clear() }catch{} gtfsIdx=[]; gtfsLoaded.clear(); gtfsDone=false; gtfsLoading=null; m.releaseMem&&m.releaseMem() };
     return run;
   }).catch(e=>{ localApiP=null; throw e });
@@ -2117,7 +2111,8 @@ function loadOsmColors(){
        groupé chargé) — dans ce dernier cas c'est le seul appel geo. */
     const euSecs=[...(window.bdRegionSections||new Map()).entries()].filter(([k])=>/^geo\/EU\/colors-[A-Z]{2}\.json\.(br|gz)$/.test(k));
     for(const [k,sec] of euSecs){ euSeen.add(k); try{ const rows=await bdJsonBytes(sec); if(Array.isArray(rows)) all.push(...rows) }catch{} }
-    if(!euSecs.length) try{ let eu=await r2json('geo/EU/colors.json'); if(Array.isArray(eu)&&!eu.length){ await window.bdForgetR2(R2_PUBLIC+'/geo/EU/colors.json'); const r=await r2fetchDirect('geo/EU/colors.json'); if(r&&r.ok){ eu=await bdJsonBytes(new Uint8Array(await r.arrayBuffer())) } } if(Array.isArray(eu)) all.push(...eu) }catch{} /* v367 : couleurs vides oubliées et relues directement, repli ancien groupé seulement */
+    const euOn=(()=>{ try{ const eu=bdStart?.files?.['geo/index.json']?.countries?.EU; return !!(eu&&Array.isArray(eu.types)&&eu.types.includes('colors')) }catch{ return false } })();
+    if(!euSecs.length&&euOn) try{ const eu=await r2json('geo/EU/colors.json'); if(Array.isArray(eu)) all.push(...eu) }catch{} /* v449 : couleurs Europe désinstallées (EU absent de l'index geo publié, vérifié 24.12) jamais demandées ; plus de relecture directe en double si vide */
     const m=new Map(); for(const row of all){ const k=String(row[0]).toLowerCase().replace(/\s+/g,''); (m.get(k)||m.set(k,[]).get(k)).push(row) }
     OSMCOL.loading=null;
     if(m.size){ OSMCOL.rows=m; OSMCOL.tries=0; refreshColorsUI() }

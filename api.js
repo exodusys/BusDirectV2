@@ -1493,8 +1493,25 @@ async function rtPackFile(env, I, h, ymd) {
       } catch (e) { parts = null; }
     }
   }
-  const [ub, ug, uw, uc] = parts ? [parts[0], parts[1], parts[2], parts[3]]
-    : await Promise.all([packPart(env, I, HF, 'b', P.b, P.enc), packPart(env, I, HF, 'g', P.g, P.enc), packPart(env, I, HF, 'w' + k, P.w[k], P.enc), P.c ? packPart(env, I, HF, 'c', P.c, P.enc) : null]);
+  let ub, ug, uw, uc;
+  if (parts) [ub, ug, uw, uc] = parts;
+  else {
+    /* v449 : base + communes contiguës lues en UN seul Range déterministe (avant :
+       deux demandes séparées si elles arrivaient hors de la fenêtre de regroupement
+       du téléphone, moteur doublé sur la capture du 24.12 18 h 58). Semaine et
+       calendrier viennent du groupé régional quand il est là, sinon leurs plages. */
+    const bg = async () => {
+      const kb = I.id + '|' + HF + '|b', kg = I.id + '|' + HF + '|g';
+      if (PACKMEM.has(kb) || PACKMEM.has(kg) || !P.b || !P.g) return Promise.all([packPart(env, I, HF, 'b', P.b, P.enc), packPart(env, I, HF, 'g', P.g, P.enc)]);
+      const a = Math.min(P.b[0], P.g[0]), z = Math.max(P.b[0] + P.b[1], P.g[0] + P.g[1]);
+      if (z - a - P.b[1] - P.g[1] > 262144) return Promise.all([packPart(env, I, HF, 'b', P.b, P.enc), packPart(env, I, HF, 'g', P.g, P.enc)]);
+      const whole = await rangeOf(env, `idx/${I.id}/o/${HF}.json`, a, z - a);
+      if (!whole || whole.length !== z - a) throw new Error('lecture partielle impossible (base+communes)');
+      const dec = async (name, ol) => { const u = await unbr(whole.subarray(ol[0] - a, ol[0] - a + ol[1]), P.enc); PACKMEM.set(I.id + '|' + HF + '|' + name, Promise.resolve(u)); return u; };
+      return Promise.all([dec('b', P.b), dec('g', P.g)]);
+    };
+    [[ub, ug], uw, uc] = await Promise.all([bg(), packPart(env, I, HF, 'w' + k, P.w[k], P.enc), P.c ? packPart(env, I, HF, 'c', P.c, P.enc) : null]);
+  }
   // base (arrêts, lignes, directions, changements)
   let BX = lruTouch(BASEMEM, I.id + '|' + HF); if (!BX) { const J = JSON.parse(new TextDecoder().decode(ub)), st = stopRows(J.s); let chg = null; if (J.c) { chg = new Int32Array(st.length); for (const [g, t] of Object.entries(J.c)) chg[+g] = t; } BX = { s: st, r: J.r, h: J.h, chg }; BASEMEM.set(I.id + '|' + HF, BX); if (typeof window !== 'undefined') lruPrune(BASEMEM, 32, I.id + '|' + HF); } /* v393 */
   // morceau de la semaine : liste des courses communes de chaque jour, puis les courses propres à la semaine
