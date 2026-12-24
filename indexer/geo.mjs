@@ -541,6 +541,23 @@ export async function main(B) {
     /* v424 : pays inchangé (même extrait, mêmes types, même format) sauté en quelques
        HEAD au lieu de tout retraiter ; bouton pays explicite = forcé, comme avant */
     const ccT0 = Date.now();
+    /* v448 (Chris : déjà installé = sauter immédiatement au prochain fichier) :
+       en lancement manuel, un pays déjà installé avec exactement les mêmes
+       types et ses fichiers présents sur R2 est sauté sans même calculer
+       l'empreinte. Avant, l'empreinte incluait la version de format (bumpée
+       v443/v444), l'extrait Geofabrik du jour et l'etag du meta GTFS : la
+       Suisse installée à 16 h 22 était retraitée entièrement à 18 h 11
+       (71 % à 18 h 20) alors que rien n'avait été décoché ni ajouté.
+       Le rafraîchissement reste au passage automatique planifié (fréquence
+       Sources), qui garde le contrôle d'empreinte ci-dessous. Types ajoutés
+       ou retirés = retraitement, comme avant. */
+    if (process.env.GITHUB_EVENT_NAME !== 'schedule') {
+      const prevT = index.countries[cc]?.types || [];
+      if (prevT.length === TYPES.size && [...TYPES].every((t) => prevT.includes(t)) && await geoInstalled(B, env, cc, TYPES)) {
+        console.log(`${cc} : déjà installé (mêmes types, fichiers présents), sauté immédiatement en ${Date.now() - ccT0} ms`);
+        st.done.push(cc); st.cpct = 100; continue;
+      }
+    }
     const fp = await countryFp(B, env, cc, TYPES).catch(() => '');
     if (fp && index.countries[cc]?.fp === fp && (index.countries[cc].types || []).length === TYPES.size && [...TYPES].every((t) => (index.countries[cc].types || []).includes(t))) { /* v437/v447 : saut même bouton pays explicite, fichiers vérifiés présents */
       if (await geoInstalled(B, env, cc, TYPES)) { console.log(`${cc} : déjà installé (empreinte ${fp}), sauté immédiatement en ${Date.now() - ccT0} ms`); st.done.push(cc); st.cpct = 100; continue; }
