@@ -229,6 +229,24 @@ function encPoly(coords, prec = 6) {
   for (const [lon, lat] of coords) { const a = Math.round(lat * f), b = Math.round(lon * f); out += enc(a - pl) + enc(b - pn); pl = a; pn = b; }
   return out;
 }
+function decPoly(str, prec = 6) { const f = 10 ** prec; let i = 0, la = 0, lo = 0; const out = [];
+  const dec = () => { let r = 0, sh = 0, b; do { b = str.charCodeAt(i++) - 63; r |= (b & 0x1f) << sh; sh += 5; } while (b >= 0x20); return r & 1 ? ~(r >> 1) : r >> 1; };
+  while (i < str.length) { la += dec(); lo += dec(); out.push([lo / f, la / f]); } return out; }
+/* v432 : montée/descente déplacée vers un arrêt intermédiaire (trimEnds/cutLoops) : découper le tracé
+   réel déjà calculé au lieu de le remplacer par les arrêts en ligne droite (ligne 41 avant Les Quibières
+   et parcours principal droits le 24.12, alors que legshape/trip donnaient le tracé réel). */
+function sliceGeom(leg, stops) {
+  const straight = { points: encPoly(stops.map((x) => [x.lon, x.lat])), precision: 6 };
+  try { const g = leg.legGeometry; if (!g || !g.points || stops.length < 2) return straight;
+    const c = decPoly(g.points, g.precision || 6);
+    if (c.length <= stops.length) return straight; /* déjà droit : rien à découper */
+    let from = 0; const idx = stops.map((st) => { let bi = from, bd = Infinity;
+      for (let i = from; i < c.length; i++) { const d = (c[i][0] - st.lon) ** 2 + (c[i][1] - st.lat) ** 2; if (d < bd) { bd = d; bi = i; } }
+      from = bi; return bi; });
+    if (idx.at(-1) <= idx[0]) return straight;
+    const out = c.slice(idx[0], idx.at(-1) + 1);
+    return out.length > 1 ? { points: encPoly(out), precision: 6 } : straight;
+  } catch { return straight; } }
 // Tracé réel (shapes.txt) entre deux arrêts ; null si absent (on relie alors les arrêts en ligne droite)
 function decPoly5(str, a0) {
   const out = []; let i = 0, la = a0 ? Math.round(a0[1] * 1e5) : 0, lo = a0 ? Math.round(a0[0] * 1e5) : 0;
@@ -307,7 +325,9 @@ function shEngine(env, cc, rk) { const mk = 'eng:' + cc + '/' + (rk || ''); let 
     const n = get(), H = new Uint32Array(n), O = new Int32Array(n + 1); let ph = 0, pos = e.off.shi[1];
     for (let i = 0; i < n; i++) { H[i] = ph = (ph + get()) >>> 0; O[i] = pos; pos += get(); } O[n] = pos;
     return { H, O, n, all, cache: new Map() }; })().catch(() => null);
-  mem.geoSh.set(mk, p); return p; }
+  mem.geoSh.set(mk, p);
+  p.then((v) => { if (!v && mem.geoSh.get(mk) === p) mem.geoSh.delete(mk); }); /* v432 : absence non gardée pour la visite (comme pfaedle v427) : premier calcul avant l'arrivée du groupé/manifeste = tracés droits approche + parcours jusqu'à libération mémoire, repoussée carte ouverte. Réessai local, aucun appel R2 en plus si les sections sont là. */
+  return p; }
 async function shLookup(env, P, h, a) { let lo = 0, hi = P.n - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (P.H[m] < h) lo = m + 1; else if (P.H[m] > h) hi = m - 1; else {
     if (P.old) { const out = []; let la = Math.round(a[1] * 1e5), ln = Math.round(a[0] * 1e5); for (let k = P.S[m]; k < P.S[m + 1]; k++) { la += P.C[2 * k]; ln += P.C[2 * k + 1]; out.push([ln / 1e5, la / 1e5]); } return out; }
     let out = P.cache.get(h); if (out) return out;
@@ -538,7 +558,7 @@ function trimEnds(it) {
     t.intermediateStops.forEach((p, k) => { if (!p.departure) return; const d = est(o, p); if (d < bd) { bd = d; best = k; } });
     if (best >= 0) { const p = t.intermediateStops[best], dur = Math.max(30, Math.round(w0.duration * (cur > 0 ? bd / cur : 1))), t0 = +new Date(p.departure) - dur * 1000;
       const nl = { ...t, from: p, startTime: p.departure, scheduledStartTime: p.scheduledDeparture, intermediateStops: t.intermediateStops.slice(best + 1) };
-      nl.duration = Math.round((new Date(nl.endTime) - new Date(nl.startTime)) / 1000); nl.legGeometry = { points: encPoly([p, ...nl.intermediateStops, nl.to].map((x) => [x.lon, x.lat])), precision: 6 };
+      nl.duration = Math.round((new Date(nl.endTime) - new Date(nl.startTime)) / 1000); nl.legGeometry = sliceGeom(t, [p, ...nl.intermediateStops, nl.to]); /* v432 */
       const nw = walkLeg(o, p, t0); nw.duration = dur; nw.endTime = p.departure; nw.from = w0.from;
       L.splice(fi - 1, 2, nw, nl); }
   }
@@ -548,7 +568,7 @@ function trimEnds(it) {
     t.intermediateStops.forEach((p, k) => { if (!p.arrival) return; const e = +new Date(p.arrival) + est(p, dst) * 1000; if (e < be) { be = e; best = k; } });
     if (best >= 0) { const p = t.intermediateStops[best], dur = Math.max(30, Math.round(w1.duration * (cur > 0 ? est(p, dst) / cur : 1)));
       const nl = { ...t, to: p, endTime: p.arrival, scheduledEndTime: p.scheduledArrival, intermediateStops: t.intermediateStops.slice(0, best) };
-      nl.duration = Math.round((new Date(nl.endTime) - new Date(nl.startTime)) / 1000); nl.legGeometry = { points: encPoly([nl.from, ...nl.intermediateStops, p].map((x) => [x.lon, x.lat])), precision: 6 };
+      nl.duration = Math.round((new Date(nl.endTime) - new Date(nl.startTime)) / 1000); nl.legGeometry = sliceGeom(t, [nl.from, ...nl.intermediateStops, p]); /* v432 */
       const nw = walkLeg(p, dst, +new Date(p.arrival)); nw.duration = dur; nw.endTime = new Date(+new Date(p.arrival) + dur * 1000).toISOString(); nw.to = w1.to;
       L.splice(li, 2, nl, nw); }
   }
@@ -565,10 +585,10 @@ function cutLoops(it) {
         const nf = lj.intermediateStops[k], keepI = c > 0; // c=0 : on n'a pas besoin du trajet i du tout
         const nl = { ...lj, from: nf, startTime: nf.departure, scheduledStartTime: nf.scheduledDeparture, intermediateStops: lj.intermediateStops.slice(k + 1) };
         nl.duration = Math.round((new Date(nl.endTime) - new Date(nl.startTime)) / 1000);
-        nl.legGeometry = { points: encPoly([nf, ...nl.intermediateStops, nl.to].map((p) => [p.lon, p.lat])), precision: 6 };
+        nl.legGeometry = sliceGeom(lj, [nf, ...nl.intermediateStops, nl.to]); /* v432 */
         let pre = L.slice(0, i);
         if (keepI) { const ix = cands.indexOf(cands[c]); const ni = { ...li, to: cands[c], endTime: cands[c].arrival, scheduledEndTime: cands[c].scheduledArrival, intermediateStops: (li.intermediateStops || []).slice(0, ix - 1) };
-          ni.duration = Math.round((new Date(ni.endTime) - new Date(ni.startTime)) / 1000); ni.legGeometry = { points: encPoly([ni.from, ...ni.intermediateStops, ni.to].map((p) => [p.lon, p.lat])), precision: 6 }; pre.push(ni); }
+          ni.duration = Math.round((new Date(ni.endTime) - new Date(ni.startTime)) / 1000); ni.legGeometry = sliceGeom(li, [ni.from, ...ni.intermediateStops, ni.to]); /* v432 */ pre.push(ni); }
         else if (pre.length && pre.at(-1).mode === 'WALK') { const w = pre.pop(); pre.push(walkLeg(w.from, nf, +new Date(nf.departure) - w.duration * 1000)); }
         const legs = [...pre, nl, ...L.slice(j + 1)], tl = legs.filter((l) => l.mode !== 'WALK');
         return cutLoops({ ...it, legs, startTime: legs[0].startTime, duration: Math.round((new Date(it.endTime) - new Date(legs[0].startTime)) / 1000), transfers: Math.max(0, tl.length - 1) }); }
