@@ -2,7 +2,7 @@
 // Serveurs OSRM locaux dans GitHub Actions, construits à partir d'OpenStreetMap (© contributeurs OpenStreetMap, ODbL).
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { GEOFABRIK, download } from './geo.mjs';
+import { GEOFABRIK, download, pbfUrls } from './geo.mjs';
 import { existsSync, mkdirSync } from 'node:fs';
 
 const up = new Map(); let nextPort = 5100;
@@ -13,7 +13,7 @@ export function routerFor(cc, pbf) {
     const pc = nextPort++, pr = nextPort++, pf = nextPort++, D = `/tmp/osrm-${cc}`;
     // carte OpenStreetMap : celle déjà téléchargée pour les adresses, sinon téléchargement en 8 connexions
     if (!(pbf && existsSync(pbf)) && !existsSync(`${D}/map.osm.pbf`)) { mkdirSync(D, { recursive: true });
-      await download(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`, `${D}/map.osm.pbf`); } /* v429 : échec nommé, plus de préparation OSRM sur carte absente/tronquée */
+      await download(pbfUrls(cc), `${D}/map.osm.pbf`); /* v483 : même repli miroir que geo */ } /* v429 : échec nommé, plus de préparation OSRM sur carte absente/tronquée */
     /* v450 : sortie gardée (dernières lignes) pour nommer la cause dans l'erreur visible,
        au lieu du générique « OSRM indisponible » de la capture Andorre du 24.12. */
     const run = await new Promise((res) => {

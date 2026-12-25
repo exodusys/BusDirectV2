@@ -61,13 +61,36 @@ const stall = (ms = 60000) => { const ac = new AbortController(); let t = null;
    pbf() prenait ensuite pour bon (existsSync) et qui produisait un moteur quasi
    vide écrasant l'ancien. 3 essais espacés (15 s, 30 s) en plus des réessais par
    morceau ; taille finale vérifiée contre l'en-tête quand elle est connue. */
-export async function download(url, file) {
-  const part = file + '.part';
-  for (let t = 0; ; t++) { try { await downloadTry(url, part); renameSync(part, file); return; }
-    catch (e) { rmSync(part, { force: true }); const why = e.cause?.code || e.cause?.message || '';
-      console.error(`téléchargement ${url} : ${e.message}${why ? ' (' + why + ')' : ''} — essai ${t + 1}/3`);
-      if (t >= 2 || (e.status >= 400 && e.status < 500 && e.status !== 429)) throw new Error(`téléchargement impossible (${new URL(url).host}) : ${e.message}${why ? ' — ' + why : ''}`);
-      await new Promise((r) => setTimeout(r, 15000 * (t + 1))); } }
+/* v483 : Geofabrik peut refuser la connexion (ECONNREFUSED, capture Andorre
+   25.12 08 h 22) plus longtemps que les 3 essais v429 (15 s, 30 s). On réessaie
+   donc plus longtemps avec jitter, puis on bascule sur le miroir OSM France
+   quand il publie le pays (vérifié par HEAD le 25.12.2026 : CH DE FR IT AT NL
+   BE LU ES PT DK SE NO FI PL SK AD MC ; les autres pays restent Geofabrik seul
+   avec les réessais longs). Le miroir n'est jamais utilisé en premier : ses
+   extraits peuvent être plus anciens (Andorre 19.12) ou plus gros. Un fichier
+   .osm.pbf est validé (en-tête OSMHeader) avant renommage : une page HTML
+   d'erreur en HTTP 200 ne passe plus pour un extrait. */
+export const OSMFR = new Set(['CH','DE','FR','IT','AT','NL','BE','LU','ES','PT','DK','SE','NO','FI','PL','SK','AD','MC']);
+export function pbfUrls(cc) { const urls = [`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`];
+  if (OSMFR.has(cc)) urls.push(`https://download.openstreetmap.fr/extracts/europe/${GEOFABRIK[cc]}.osm.pbf`); return urls; }
+async function validPbf(part) { const fh = await open(part, 'r'); try { const b = Buffer.alloc(64); const { bytesRead } = await fh.read(b, 0, 64, 0);
+  return b.subarray(0, bytesRead).includes('OSMHeader'); } finally { await fh.close(); } }
+export async function download(url, file, opts = {}) {
+  const urls = Array.isArray(url) ? url : [url], part = file + '.part';
+  const delays = opts.delays || [15000, 30000, 60000, 120000, 180000];
+  let last = null;
+  for (let u = 0; u < urls.length; u++) {
+    const tries = u < urls.length - 1 ? 4 : delays.length + 1; /* source principale : 4 essais puis miroir ; dernière source : réessais longs */
+    for (let t = 0; t < tries; t++) { try { await downloadTry(urls[u], part);
+        if (file.endsWith('.osm.pbf') && !await validPbf(part)) throw new Error('fichier reçu sans en-tête OSMHeader (pas un extrait PBF)');
+        renameSync(part, file); if (u) console.log(`↓ ${file} via miroir ${new URL(urls[u]).host}`); return; }
+      catch (e) { last = e; rmSync(part, { force: true }); const why = e.cause?.code || e.cause?.message || '';
+        console.error(`téléchargement ${urls[u]} : ${e.message}${why ? ' (' + why + ')' : ''} — essai ${t + 1}/${tries}${u ? ' (miroir)' : ''}`);
+        if (e.status >= 400 && e.status < 500 && e.status !== 429) break; /* 404 etc. : passer à la source suivante sans attendre */
+        if (t < tries - 1) await new Promise((r) => setTimeout(r, (delays[Math.min(t, delays.length - 1)] || 0) * (0.8 + Math.random() * 0.4))); } }
+    if (u < urls.length - 1) console.error(`source ${new URL(urls[u]).host} injoignable, bascule miroir ${new URL(urls[u + 1]).host}`); }
+  const why = last?.cause?.code || last?.cause?.message || '';
+  throw new Error(`téléchargement impossible (${urls.map((x) => new URL(x).host).join(' puis ')}) : ${last?.message || 'échec'}${why ? ' — ' + why : ''}`);
 }
 // Téléchargement rapide : 8 connexions en parallèle sur des morceaux de 8 Mo (si le serveur l'accepte)
 async function downloadTry(url, file) {
@@ -145,12 +168,13 @@ async function swisstopo(cc, url) {
 const PLACE_W = { city: 9, town: 8, village: 7, suburb: 6, quarter: 5, neighbourhood: 5, hamlet: 4, locality: 3 };
 // Extrait OSM du pays : téléchargé une seule fois, partagé entre lieux / POI / arrêts / couleurs, supprimé après le pays
 const pbfP = new Map(); /* v424 : un seul téléchargement partagé, lancé tôt en parallèle */
-async function pbf(cc, f) { if (existsSync(f)) return; if (!pbfP.has(cc)) pbfP.set(cc, download(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`, f)); try { await pbfP.get(cc); } finally { pbfP.delete(cc); } }
+async function pbf(cc, f) { if (existsSync(f)) return; if (!pbfP.has(cc)) pbfP.set(cc, download(pbfUrls(cc), f)); try { await pbfP.get(cc); } finally { pbfP.delete(cc); } }
 /* v424 : empreinte des entrées du pays (extrait Geofabrik, swisstopo, types, format,
    meta GTFS si tracés) — pays inchangé = aucun retraitement (sauf bouton pays explicite) */
 const GEO_FMT = 'v478'; /* v478 : nom/from/to des relations couleurs conservés pour reconnaître les lignes par leurs termini */ /* v470 : tracés exacts, aucune simplification destructive (tous les sommets OSM/pfaedle/GTFS gardés, pfaedle binaire 1e-6°) ; v469 : marche détaillée (coordonnées 1e-5°, simplification ≈2,5 m) ; v465 : simplification tracés réduite */ /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
-async function headSig(url) { try { const h = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': 'BusDirect-indexer' }, signal: AbortSignal.timeout(20000), redirect: 'follow' });
-  return h.ok ? (h.headers.get('etag') || '') + '|' + (h.headers.get('last-modified') || '') + '|' + (h.headers.get('content-length') || '') : ''; } catch { return ''; } }
+async function headSig(url) { for (let t = 0; t < 3; t++) { try { const h = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': 'BusDirect-indexer' }, signal: AbortSignal.timeout(20000), redirect: 'follow' }); /* v483 : un HEAD refusé ne doit pas invalider l'empreinte au premier essai */
+  if (h.ok) return (h.headers.get('etag') || '') + '|' + (h.headers.get('last-modified') || '') + '|' + (h.headers.get('content-length') || ''); } catch {}
+  if (t < 2) await new Promise((r) => setTimeout(r, 5000 * (t + 1))); } return ''; }
 async function countryFp(B, env, cc, types) { const parts = [GEO_FMT, [...types].sort().join(',')];
   const needOsm = [...types].some((t) => t !== 'near');
   if (needOsm && GEOFABRIK[cc]) parts.push('osm:' + await headSig(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`));
