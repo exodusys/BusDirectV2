@@ -1250,8 +1250,10 @@ function renderEtat(){
      sauté) n'apparaît plus dans la barre État. */
   const geoItems=!run?[]:(st?.items?Object.values(st.items):(st?.countries||[]).map(c=>({country:c,state:st.current===c?'running':'queued',pct:st.current===c?st.cpct:0,step:st.current===c?(st.cstep||st.step):'En attente',types:ix[c]?.types||typesOf(c),startedAt:st.startedAt}))).filter(isActive);
   const runs=(window._ghRuns||[]).filter(isActive);
-  const gtfsRows=gtfs.length?gtfs:feeds.filter(f=>f.stat?.running||f.queued).map(f=>({id:f.id,name:f.name,country:f.country,state:f.stat?.running?'running':'queued',pct:f.stat?.pct,step:f.stat?.step||f.stat?.status,startedAt:f.stat?.startedAt}));
+  const gtfsStale=prog&&prog.phase!=='terminé'&&Date.now()-(prog.updatedAt||0)>3*60e3&&!(window._ghRuns||[]).length;
+  const gtfsRows=gtfsStale?[]:gtfs.length?gtfs:feeds.filter(f=>f.stat?.running||f.queued).map(f=>({id:f.id,name:f.name,country:f.country,state:f.stat?.running?'running':'queued',pct:f.stat?.pct,step:f.stat?.step||f.stat?.status,startedAt:f.stat?.startedAt}));
   const active=launching||geoItems.length>0||gtfsRows.length>0||!!pub||runs.length>0;
+  if(gtfsStale&&!runs.length)h+='<div class="meta" style="margin-top:6px">⏸ Indexation GTFS figée : aucun run GitHub en cours, dernière nouvelle il y a '+etatDur(prog.updatedAt)+'. Relance « Tout mettre à jour ».</div>';
   let h='<b>État — installations en cours</b>';
   if(launching)h+='<div class="pbar"><i class="indet"></i></div><div class="meta">⏳ Démarrage sur GitHub Actions… (environ 1 minute)</div>';
   if(geoItems.length){ h+=`<div style="margin-top:12px"><b>Adresses &amp; lieux</b> <span class="meta">${geoPct(st)} % · début ${etatWhen(st.startedAt)} · depuis ${etatDur(st.startedAt)}</span></div>`;
@@ -1528,10 +1530,10 @@ async function loadGithub(){
   const el=$('ghRun'), w=LS('wurl'); if(!w)return;
   try{
     const j=await (await fetch(w+'/github',{cache:'no-store'})).json();
-    if(!j.configured){window._ghRuns=[];pubStopPaint();el.textContent='GitHub Actions : ajoute le jeton GitHub dans les réglages pour voir et arrêter l’indexation d’ici.';return}
+    if(!j.configured){window._ghRuns=[];pubStopPaint();if(window._lastProg)renderProg(window._lastProg);el.textContent='GitHub Actions : ajoute le jeton GitHub dans les réglages pour voir et arrêter l’indexation d’ici.';return}
     if(j.error){window._ghRuns=[];pubStopPaint();el.textContent='GitHub Actions : '+j.error;return}
     window._ghRuns=j.runs||[]; pubStopPaint(); /* v426 */
-    el.innerHTML=ghRunsHTML(j.runs); const g2=$('ghRunGeo'); if(g2) g2.innerHTML=el.innerHTML; if(geoData)renderEtat(); /* v446 : actifs seulement */
+    el.innerHTML=ghRunsHTML(j.runs); const g2=$('ghRunGeo'); if(g2) g2.innerHTML=el.innerHTML; if(geoData)renderEtat(); if(window._lastProg)renderProg(window._lastProg); /* v481 : figé ou vivant selon les runs réels */
   }catch(e){el.textContent=''}
 }
 
@@ -1540,7 +1542,14 @@ async function loadGithub(){
    les 5 s par une seule lecture légère /feeds tant que ça tourne. */
 let progTimer=null;
 function renderProg(P){
+  window._lastProg=P;
   const fresh=P&&P.items&&Object.keys(P.items).length&&(Date.now()-(P.updatedAt||0)<15*60e3||P.phase!=='terminé'&&Date.now()-(P.updatedAt||0)<6*3600e3);
+  /* v481 : statut figé — progression sans nouvelles depuis 3 min et aucun
+     run GitHub actif connu (ou 10 min sans pouvoir vérifier) : ce n'est pas
+     une indexation en cours, c'est un reste d'un lancement qui n'est jamais
+     parti. On le dit et on arrête de l'afficher comme « en cours ». */
+  const ghKnown=Array.isArray(window._ghRuns), ghActive=ghKnown&&window._ghRuns.length>0;
+  const stale=fresh&&P.phase!=='terminé'&&Date.now()-(P.updatedAt||0)>(ghKnown&&!ghActive?3*60e3:10*60e3)&&!ghActive;
   window._progFresh=!!fresh;
   if(!fresh){ $('progList').innerHTML=''; return; }
   const items=Object.entries(P.items).map(([id,it])=>({id,...it}));
@@ -1552,12 +1561,13 @@ function renderProg(P){
   $('progErr').style.width=(err/items.length*100)+'%';
   $('progRun').style.width=Math.max(0,global-done/items.length*100-err/items.length*100)+'%';
   const el=P.startedAt?Math.max(0,Math.round((Date.now()-P.startedAt)/60000)):0;
-  $('progTxt').textContent=global+' % · '+done+' terminé(s)'+(run?' · '+run+' en cours':'')+(wait?' · '+wait+' en attente':'')+(err?' · '+err+' en erreur':'')+' sur '+items.length+(el?' · depuis '+el+' min':'')+(P.phase==='terminé'?' · terminé ✅':'');
-  $('progNow').textContent=P.phase==='publication'?'Publication en cours…':run?run+' source(s) en indexation en parallèle':'';
+  $('progTxt').textContent=global+' % · '+done+' terminé(s)'+(run?' · '+run+(stale?' figée(s)':' en cours'):'')+(wait?' · '+wait+' en attente':'')+(err?' · '+err+' en erreur':'')+' sur '+items.length+(el?' · depuis '+el+' min':'')+(P.phase==='terminé'?' · terminé ✅':'');
+  $('progNow').textContent=stale?'⏸ Statut figé : aucune indexation GitHub en cours, dernière nouvelle il y a '+Math.round((Date.now()-(P.updatedAt||0))/60000)+' min. Relance « Tout mettre à jour » — si le jeton GitHub manque dans ce navigateur, l’erreur s’affichera.'
+    :P.phase==='publication'?'Publication en cours…':run?run+' source(s) en indexation en parallèle':'';
   const ago=t=>t?Math.max(0,Math.round((Date.now()-t)/1000))+' s':'';
   $('progList').innerHTML=items.map(it=>{
     const col=it.state==='done'?'#22c55e':it.state==='error'?'#ef4444':it.state==='running'?'#3b82f6':'#888';
-    const ico=it.state==='done'?'✅':it.state==='error'?'⚠️':it.state==='running'?'🟡':'⏳';
+    const ico=it.state==='done'?'✅':it.state==='error'?'⚠️':it.state==='running'?(stale?'⏸':'🟡'):'⏳';
     return `<div style="margin-top:8px"><div style="display:flex;justify-content:space-between;gap:8px"><span>${ico} <b>${esc(it.name||it.id)}</b></span><b>${it.pct||0} %</b></div>
     <div class="pbar"><i style="width:${it.pct||0}%;background:${col}"></i></div>
     <div class="meta">${esc(it.step||'')}${it.sub?' · '+esc(it.sub):''}${it.state==='running'&&it.updatedAt?' · il y a '+ago(it.updatedAt):''}</div></div>`;
@@ -1567,6 +1577,16 @@ function renderProg(P){
     try{ const j=await (await fetch(LS('wurl')+'/feeds',{cache:'no-store'})).json(); renderProg(j.progress);
       if(j.progress&&j.progress.phase==='terminé') loadInst(); }catch(e){ progTimer=setTimeout(()=>renderProg(P),15000); }
   },5000);
+}
+/* v481 : un lancement n'est « lancé » que si le corps le confirme (ok:true,
+   run vérifié côté admin.js). Avant, seul le statut HTTP était lu : un
+   dispatch refusé affichait « Mise à jour générale lancée ». */
+async function launchRefresh(url){
+  const r=await fetch(url,{method:'POST',headers:auth()});
+  const j=await r.json().catch(()=>({}));
+  log(j.message||(r.ok?'Mise à jour lancée.':'❌ Erreur '+r.status+' : '+(j.error||'jeton GitHub absent ou refusé dans ce navigateur')));
+  loadGithub(); setTimeout(loadInst,3000);
+  return r.ok&&j.ok!==false;
 }
 async function loadInst(){
   clearTimeout(iTimer);loadStorage();loadGithub();loadFreq();
@@ -1755,9 +1775,8 @@ async function act(a,f,card){
     }
     if(a==='up'){ /* v383 : confirmation, et uniquement cette source */
       if(!confirm('Mettre à jour uniquement « '+f.name+' » ?\n\nSeule cette source sera téléchargée et réindexée, pas les autres.'))return;
-      const r=await fetch(w+'/refresh?id='+enc+'&force=1',{method:'POST',headers:auth()});
-      log(r.ok?'Mise à jour forcée lancée : '+f.name:'Erreur '+r.status+' (jeton ?)');
-      inst=inst.map(x=>x.id===f.id?{...x,stat:null}:x);renderInst();setTimeout(loadInst,8000);return;
+      inst=inst.map(x=>x.id===f.id?{...x,stat:null}:x);renderInst();
+      await launchRefresh(w+'/refresh?id='+enc+'&force=1');return;
     }
     if(a==='ed'){
       const name=prompt('Nom affiché :',f.name); if(name==null)return;
@@ -1829,7 +1848,7 @@ $('iSaveUpd').onclick=async()=>{ const b=$('iSaveUpd'); if(!LS('wurl')){ alert('
   if(!confirm('Enregistrer ces réglages et mettre à jour toutes les sources installées ?'))return;
   b.disabled=true; b.textContent='⏳ Enregistrement…';
   try{ await saveAuto(); b.textContent='⏳ Lancement de la mise à jour…';
-    const r=await fetch(LS('wurl')+'/refresh',{method:'POST',headers:auth()}); log(r.ok?'🔄 Mise à jour générale lancée avec les nouveaux réglages.':'Erreur '+r.status+' (jeton ?)'); setTimeout(loadInst,8000) }
+    await launchRefresh(LS('wurl')+'/refresh') }
   catch(e){ log('Erreur : '+e.message) }
   finally{ b.disabled=false; b.textContent='💾 Sauvegarder et mettre à jour' } };
 $('iRts').onchange=()=>{ autoTxt(); depTxt(); saveAuto() };
@@ -1861,11 +1880,11 @@ $('iPubTest').onclick=async()=>{
 $('iRefresh').onclick=()=>{ if(confirm('Actualiser la liste des sources installées ?')) loadInst() }; /* v383 : confirmation aussi pour Actualiser */$('iq').oninput=renderInst;
 $('iForce').onclick=async()=>{ /* v480 : forçage GTFS manuel clair, aucun saut inchangé */
   if(!confirm('Tout réindexer de force ?\n\nToutes les sources GTFS installées seront retéléchargées et réindexées, même inchangées, modes téléphérique/funiculaire recalculés. Ça peut prendre longtemps pour les gros pays.'))return;
-  try{const r=await fetch(LS('wurl')+'/refresh?force=1',{method:'POST',headers:auth()});const j=await r.json().catch(()=>({}));log(r.ok&&j.ok!==false?'Réindexation forcée lancée.':'Erreur : '+(j.message||r.status+' (jeton ?)'));setTimeout(loadInst,8000)}catch(e){log('Erreur : '+e.message)}
+  try{await launchRefresh(LS('wurl')+'/refresh?force=1')}catch(e){log('❌ Erreur : '+e.message)}
 };
 $('iAll').onclick=async()=>{ /* v383 : confirmation avant mise à jour générale */
   if(!confirm('Mettre à jour toutes les sources installées ?\n\nChaque source GTFS sera vérifiée et réindexée si elle a changé. Ça peut prendre longtemps pour les gros pays.'))return;
-  try{const r=await fetch(LS('wurl')+'/refresh',{method:'POST',headers:auth()});log(r.ok?'Mise à jour générale lancée.':'Erreur '+r.status+' (jeton ?)');setTimeout(loadInst,8000)}catch(e){log('Erreur : '+e.message)}
+  try{await launchRefresh(LS('wurl')+'/refresh')}catch(e){log('❌ Erreur : '+e.message)}
 };
 
 try{feeds=JSON.parse(LS('cache2')||'[]').map(enrich).filter(f=>!EXCL.test([f.name,f.network,f.url,f.id].join(' '))&&!/gbfs/i.test(f.id+f.url))}catch(e){}

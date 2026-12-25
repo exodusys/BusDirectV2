@@ -164,34 +164,68 @@
   const ghRepo = () => (LS('ghrepo') || 'exodusys/BusDirectV2').trim();
   const ghTok = () => LS('ghtok').trim();
   async function gh(path, opt = {}) {
-    if (!ghTok()) throw new Error('Configure le jeton GitHub dans les réglages (onglet Catalogues).');
+    if (!ghTok()) throw new Error('Jeton GitHub absent dans CE navigateur : colle-le dans les réglages Sources (onglet Catalogues) de cet appareil, puis relance. Sans lui, GitHub ne reçoit aucun lancement.');
     return realFetch('https://api.github.com/repos/' + ghRepo() + path, { ...opt,
       headers: { Authorization: 'Bearer ' + ghTok(), Accept: 'application/vnd.github+json', ...(opt.headers || {}) } });
   }
   // Déclenchement en workflow_dispatch : un jeton fin avec la seule permission
   // « Actions : Read and write » suffit (repository_dispatch exigerait « Contents : write »).
-  const WF = { 'busdirect-index': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'gtfs' }],
-               'busdirect-geo': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'adresses' }],
-               'busdirect-usage': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'consommation' }],
-               'busdirect-rt': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'temps-reel' }],
-               'busdirect-publication': [['busdirect-index.yml', 'workflow-busdirect-index.yml'], { what: 'publication' }] };
+  const WF = { 'busdirect-index': [['workflow-busdirect-index.yml', 'busdirect-index.yml'], { what: 'gtfs' }],
+               'busdirect-geo': [['workflow-busdirect-index.yml', 'busdirect-index.yml'], { what: 'adresses' }],
+               'busdirect-usage': [['workflow-busdirect-index.yml', 'busdirect-index.yml'], { what: 'consommation' }],
+               'busdirect-rt': [['workflow-busdirect-index.yml', 'busdirect-index.yml'], { what: 'temps-reel' }],
+               'busdirect-publication': [['workflow-busdirect-index.yml', 'busdirect-index.yml'], { what: 'publication' }] };
   let ghBranch = null;
-  async function dispatch(type) {
+  async function ghErr(r) {
+    let m = ''; try { m = (await r.json())?.message || ''; } catch (e) {}
+    return 'GitHub ' + r.status + (m ? ' : ' + m : '') +
+      (r.status === 401 ? ' — jeton invalide ou expiré dans ce navigateur'
+       : r.status === 403 ? ' — le jeton n’a pas la permission « Actions : Read and write » sur ' + ghRepo()
+       : r.status === 404 ? ' — dépôt ou workflow introuvable (' + ghRepo() + '), ou jeton sans accès à ce dépôt'
+       : r.status === 422 ? ' — lancement refusé (branche ou entrées du workflow)' : '');
+  }
+  async function dispatch(type, verify) {
     const [files, inputs] = WF[type] || [];
     if (!files) throw new Error('workflow inconnu : ' + type);
-    if (!ghBranch) { const r = await gh(''); ghBranch = (r.ok && (await r.json()).default_branch) || 'main'; }
-    let last = 0;
+    if (!ghBranch) { const r = await gh(''); if (!r.ok) throw new Error(await ghErr(r)); ghBranch = (await r.json()).default_branch || 'main'; }
+    const t0 = Date.now() - 10000;
+    let lastErr = '';
     for (const file of files) {
       const r = await gh('/actions/workflows/' + file + '/dispatches', { method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(inputs ? { ref: ghBranch, inputs } : { ref: ghBranch }) });
-      if (r.ok) return true;
-      last = r.status;
-      if (r.status !== 404) break; // 404 = ce nom de fichier n'existe pas dans le dépôt : essayer l'autre
+      if (r.ok) {
+        if (!verify) return true;
+        /* v481 : un 204 ne prouve pas qu'un run existe. On relit les runs
+           jusqu'à voir celui-ci, sinon l'erreur est dite, pas masquée. */
+        for (let i = 0; i < 6; i++) {
+          await new Promise((ok) => setTimeout(ok, 2500));
+          try {
+            const rr = await gh('/actions/runs?event=workflow_dispatch&per_page=10');
+            if (rr.ok) {
+              const run = ((await rr.json()).workflow_runs || []).find((x) =>
+                Date.parse(x.created_at) >= t0 && String(x.path || '').includes(file));
+              if (run) return { id: run.id, url: run.html_url, status: run.status };
+            }
+          } catch (e) {}
+        }
+        throw new Error('GitHub a accepté le lancement mais aucun run n’est apparu en 15 s : vérifie l’onglet Actions du dépôt ' + ghRepo() + ' avant de relancer.');
+      }
+      lastErr = await ghErr(r);
+      if (r.status !== 404) break; // 404 = ce nom de fichier n'existe pas : essayer l'autre
     }
-    throw new Error('GitHub ' + last + ' : vérifie le dépôt (' + ghRepo() + '), la présence de .github/workflows/' + files[0] + ' sur la branche ' + ghBranch + ' et la permission « Actions : Read and write » du jeton');
+    throw new Error(lastErr + ' (workflow .github/workflows/' + files[0] + ', branche ' + ghBranch + ')');
   }
-  const kickIndex = async () => { try { await dispatch('busdirect-index'); return null; } catch (e) { console.warn(e.message); return e.message; } };
+  /* v481 : relance fiable — si une indexation tourne déjà, on la nomme au
+     lieu d'en empiler une deuxième ; sinon dispatch vérifié par relecture. */
+  const kickIndex = async () => {
+    try {
+      const runs = await indexRuns().catch(() => null);
+      const busy = (runs || []).find((r) => (r.jobs || []).some((j) => /^index$/i.test(j.name || '')));
+      if (busy) return { run: busy, already: true };
+      return { run: await dispatch('busdirect-index', true) };
+    } catch (e) { console.warn(e.message); return { error: e.message }; }
+  };
   /* v417 (Chris) : bouton de publication manuelle dans Sources (remplace la
      suppression v380) + lancement automatique une seule fois quand la signature
      publiée (cfg/pub_sig, écrite par publish.js) ne correspond plus à la version
@@ -856,8 +890,9 @@
         { const cur = JSON.parse((await CFG.get('only_pending').catch(() => null)) || '[]');
           await CFG.put('only_pending', JSON.stringify([...new Set([...cur, f.id])])); }
         await setStatus(f.id, null); await queue([f.id]);
-        const ko = await kickIndex();
-        return json({ ok: !ko, message: ko ? 'En file, mais le workflow n\'a pas démarré : ' + ko : 'Mise à jour de ' + f.name + ' lancée sur GitHub Actions' });
+        const k = await kickIndex();
+        if (k.error) return json({ ok: false, queued: true, message: '❌ ' + f.name + ' est en file, mais l’indexation n’a PAS démarré : ' + k.error }, 502);
+        return json({ ok: true, run: k.run, message: (k.already ? '⏳ Indexation déjà en cours (run #' + k.run.id + ') : ' + f.name + ' sera traitée par ce run.' : '✅ Mise à jour de ' + f.name + ' lancée, run #' + k.run.id + ' vérifié sur GitHub.') });
       }
       await CFG.put('only_pending', '[]'); /* v383 : mise à jour générale, plus d'exclusivité */
       const forceAll = url.searchParams.get('force') === '1'; /* v480 : bouton Tout réindexer (forcé), même sources inchangées */
@@ -865,8 +900,10 @@
       if (forceAll) await CFG.put('force_pending', JSON.stringify(ids));
       await publish(); // génère aussi les moteurs combinés manquants, sans attendre GitHub
       await queue(ids);
-      const ko = await kickIndex();
-      return json({ ok: !ko, message: ko ? 'En file, mais le workflow n\'a pas démarré : ' + ko : (forceAll ? 'Réindexation forcée de toutes les sources confiée à GitHub Actions' : 'Mise à jour confiée à GitHub Actions') });
+      const k = await kickIndex();
+      if (k.error) return json({ ok: false, queued: ids.length, message: '❌ ' + ids.length + ' source(s) en file, mais l’indexation n’a PAS démarré : ' + k.error }, 502);
+      return json({ ok: true, run: k.run, message: k.already ? '⏳ Indexation déjà en cours (run #' + k.run.id + ') : les sources en file seront traitées par ce run, rien à relancer.'
+        : '✅ ' + (forceAll ? 'Réindexation forcée' : 'Mise à jour') + ' lancée, run #' + k.run.id + ' vérifié sur GitHub.' });
     }
     if (p.startsWith('/gtfs/')) {
       const o = await B.get(p.slice(1));
