@@ -70,9 +70,22 @@ const stall = (ms = 60000) => { const ac = new AbortController(); let t = null;
    extraits peuvent être plus anciens (Andorre 19.12) ou plus gros. Un fichier
    .osm.pbf est validé (en-tête OSMHeader) avant renommage : une page HTML
    d'erreur en HTTP 200 ne passe plus pour un extrait. */
-export const OSMFR = new Set(['CH','DE','FR','IT','AT','NL','BE','LU','ES','PT','DK','SE','NO','FI','PL','SK','AD','MC']);
+/* v484 : l'Irlande manquait au miroir (capture 25.12 08 h 47, ECONNREFUSED sans
+   repli) et son slug miroir diffère : « ireland » (200 vérifié), pas
+   « ireland-and-northern-ireland » (404). CZ/LV/LT et les autres absents du
+   miroir restent Geofabrik seul (404 vérifiés le 25.12). */
+export const OSMFR = { CH:'switzerland', DE:'germany', FR:'france', IT:'italy', AT:'austria', NL:'netherlands', BE:'belgium', LU:'luxembourg',
+  ES:'spain', PT:'portugal', DK:'denmark', SE:'sweden', NO:'norway', FI:'finland', PL:'poland', SK:'slovakia', AD:'andorra', MC:'monaco', IE:'ireland' };
 export function pbfUrls(cc) { const urls = [`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`];
-  if (OSMFR.has(cc)) urls.push(`https://download.openstreetmap.fr/extracts/europe/${GEOFABRIK[cc]}.osm.pbf`); return urls; }
+  if (OSMFR[cc]) urls.push(`https://download.openstreetmap.fr/extracts/europe/${OSMFR[cc]}.osm.pbf`); return urls; }
+/* v484 : un hôte qui refuse la connexion (ECONNREFUSED) le refuse pour tous les
+   pays du run : on le marque en panne 30 min et les pays suivants passent
+   directement au miroir, au lieu de perdre 15+30+60 s par pays en série
+   (run geo très long du 25.12 au matin). Sans miroir, les réessais longs
+   restent, mais un seul essai rapide d'abord si l'hôte vient de refuser. */
+const hostDown = new Map();
+export const isFatal = (e) => !!e?.fatal; /* v485 */
+const connRefused = (e) => ['ECONNREFUSED','ENOTFOUND','EAI_AGAIN','ETIMEDOUT','ECONNRESET'].includes(e?.cause?.code) || /ECONNREFUSED|fetch failed/i.test(e?.message || '');
 async function validPbf(part) { const fh = await open(part, 'r'); try { const b = Buffer.alloc(64); const { bytesRead } = await fh.read(b, 0, 64, 0);
   return b.subarray(0, bytesRead).includes('OSMHeader'); } finally { await fh.close(); } }
 export async function download(url, file, opts = {}) {
@@ -80,12 +93,16 @@ export async function download(url, file, opts = {}) {
   const delays = opts.delays || [15000, 30000, 60000, 120000, 180000];
   let last = null;
   for (let u = 0; u < urls.length; u++) {
+    const host = new URL(urls[u]).host;
+    if (u < urls.length - 1 && (hostDown.get(host) || 0) > Date.now()) { console.error(`source ${host} en panne connue, miroir direct`); continue; } /* v484 */
     const tries = u < urls.length - 1 ? 4 : delays.length + 1; /* source principale : 4 essais puis miroir ; dernière source : réessais longs */
     for (let t = 0; t < tries; t++) { try { await downloadTry(urls[u], part);
         if (file.endsWith('.osm.pbf') && !await validPbf(part)) throw new Error('fichier reçu sans en-tête OSMHeader (pas un extrait PBF)');
         renameSync(part, file); if (u) console.log(`↓ ${file} via miroir ${new URL(urls[u]).host}`); return; }
       catch (e) { last = e; rmSync(part, { force: true }); const why = e.cause?.code || e.cause?.message || '';
         console.error(`téléchargement ${urls[u]} : ${e.message}${why ? ' (' + why + ')' : ''} — essai ${t + 1}/${tries}${u ? ' (miroir)' : ''}`);
+        if (connRefused(e) && host === 'download.geofabrik.de') { const f = new Error(`Geofabrik refuse la connexion (${why || e.message}) : arrêt du run, aucun autre pays traité`); f.fatal = true; f.cause = e.cause; throw f; } /* v485 : règle Chris 25.12 — refus Geofabrik = arrêt du run, pas de miroir, pas de pays suivant (tous les pays en erreur en série) */
+        if (connRefused(e)) { hostDown.set(host, Date.now() + 30 * 60000); if (u < urls.length - 1) break; } /* v484 */
         if (e.status >= 400 && e.status < 500 && e.status !== 429) break; /* 404 etc. : passer à la source suivante sans attendre */
         if (t < tries - 1) await new Promise((r) => setTimeout(r, (delays[Math.min(t, delays.length - 1)] || 0) * (0.8 + Math.random() * 0.4))); } }
     if (u < urls.length - 1) console.error(`source ${new URL(urls[u]).host} injoignable, bascule miroir ${new URL(urls[u + 1]).host}`); }
@@ -610,8 +627,9 @@ export async function main(B) {
           console.log(`${cc} : seul pfaedle coché, ancien moteur supprimé de R2`); }
         await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
         st.done.push(cc); st.cpct = 100;
-      } catch (e) { console.error(`${cc} pfaedle : ${e.message}`); st.errors[cc] = 'pfaedle : ' + e.message; }
+      } catch (e) { console.error(`${cc} pfaedle : ${e.message}`); st.errors[cc] = 'pfaedle : ' + e.message; if (e.fatal) st.fatal = e.message; }
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
+      if (st.fatal) break; /* v485 */
       continue;
     }
     try {
@@ -639,20 +657,20 @@ export async function main(B) {
         const { buildShapes } = await import('./osrm.mjs');
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
         try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); shapeRows = shapes?.rows || null; }
-        catch (e) { console.error(`${cc} tracés : ${e.message}`); st.errors[cc] = 'tracés : ' + e.message; failed.add('shapes'); }
+        catch (e) { if (e.fatal) throw e; console.error(`${cc} tracés : ${e.message}`); st.errors[cc] = 'tracés : ' + e.message; failed.add('shapes'); }
       } /* v429 : anciens paquets sh/ supprimés seulement après écriture réussie (plus bas) */ })();
       const walkP = (async () => { const W = await import('./walk.mjs');
         if (TYPES.has('walk')) {
           const stopsP = shapesP.then(() => { const s = [...walkStops]; for (const p of places.values()) if (p[6] === 's') s.push([p[3], p[2]]); if (shapes?.stops) for (const x of shapes.stops) s.push(x); return s; });
           try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopsP); walkData = walk ? { ways: walk.ways, elev: walk.elev } : null; }
-          catch (e) { console.error(`${cc} chemins à pied : ${e.message}`); st.errors[cc] = 'chemins à pied : ' + e.message; failed.add('walk'); } }
+          catch (e) { if (e.fatal) throw e; console.error(`${cc} chemins à pied : ${e.message}`); st.errors[cc] = 'chemins à pied : ' + e.message; failed.add('walk'); } }
         /* v429 : anciennes zones walk/ supprimées seulement après écriture réussie */ })();
       let pfaedle = null;
       if (TYPES.has('pfaedle')) { try { const { buildPfaedle } = await import('./pfaedle.mjs');
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
         await pbf(cc, `/tmp/geo-${cc}.osm.pbf`); // carte OSM téléchargée même si pfaedle est le seul type coché
         pfaedle = await buildPfaedle(B, feeds, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w)); }
-        catch (e) { console.error(`${cc} pfaedle : ${e.message}`); st.errors[cc] = 'pfaedle : ' + e.message; failed.add('pfaedle'); } }
+        catch (e) { if (e.fatal) throw e; console.error(`${cc} pfaedle : ${e.message}`); st.errors[cc] = 'pfaedle : ' + e.message; failed.add('pfaedle'); } }
       /* v429 : suppression pfaedle (décochage explicite v423) différée après écriture réussie */
       await Promise.all([shapesP, walkP]);
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
@@ -696,7 +714,8 @@ export async function main(B) {
       if (pfRemove) await removePrefix(B, `geo/${cc}/pfaedle/`).catch(() => {}); /* v437 : décochage explicite (v423) ou pays individuel sans pfaedle */
       console.log(`${cc} : indexation totale ${Math.round((Date.now() - ccT0) / 1000)} s`); /* v424 : durées par pays dans le journal du run */
       st.done.push(cc); st.cpct = 100;
-    } catch (e) { const why = e.cause?.code || e.cause?.message || ''; const msg = (st.cstep ? st.cstep + ' : ' : '') + e.message + (why ? ' (' + why + ')' : '') + (index.countries[cc]?.eng ? ' — ancien moteur conservé' : ''); /* v429 */ console.error(`${cc} : ${msg}`, e); st.errors[cc] = msg; streets.clear(); places.clear(); filtP.delete(cc); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); if (existsSync(`/tmp/geo-${cc}-f.osm.pbf`)) rmSync(`/tmp/geo-${cc}-f.osm.pbf`); }
+    } catch (e) { const why = e.cause?.code || e.cause?.message || ''; const msg = (st.cstep ? st.cstep + ' : ' : '') + e.message + (why ? ' (' + why + ')' : '') + (index.countries[cc]?.eng ? ' — ancien moteur conservé' : ''); /* v429 */ console.error(`${cc} : ${msg}`, e); st.errors[cc] = msg; streets.clear(); places.clear(); filtP.delete(cc); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); if (existsSync(`/tmp/geo-${cc}-f.osm.pbf`)) rmSync(`/tmp/geo-${cc}-f.osm.pbf`);
+      if (e.fatal) { st.fatal = msg; break; } /* v485 : arrêt du run, les pays suivants ne sont pas traités */ }
   }
   if (euActive) { const failedCC = euCountries.filter((c) => st.errors[c]);
     index.countries.EU = { ...(index.countries.EU || {}), at: new Date().toISOString(), types: euTypes, pending: euPending, skipped: euSkipped, euDone: euCountries.filter((c) => st.done.includes(c)).length, euTotal: euCountries.length };
@@ -708,8 +727,9 @@ export async function main(B) {
   if (geoDirty && st.done?.length) await env.CFG.put('pub_pending', '1') /* v447 */.catch(() => {}); /* v335 : idem adresses & lieux */
   for (const cc of list) { const x = index.countries[cc], err = st.errors[cc], done = st.done.includes(cc);
     geoItem(cc, { state: err && !done ? 'error' : done ? 'done' : 'queued', pct: done ? 100 : (st.items[cc]?.pct || 0), step: err && !done ? 'Erreur' : done ? 'Terminé' : 'À reprendre', endedAt: Date.now(), size: x ? Object.values(x.sizes || {}).reduce((a, v) => a + (+v || 0), 0) || x.eng || x.bytes || null : null, types: x?.types || st.items[cc]?.types || [], typePct: Object.fromEntries((x?.types || st.items[cc]?.types || []).map((t) => [t, done && !err ? 100 : (st.items[cc]?.typePct?.[t] || 0)])) }); } /* v445 */
-  st.running = false; st.endedAt = new Date().toISOString(); await status('terminé');
+  st.running = false; st.endedAt = new Date().toISOString(); await status(st.fatal ? 'arrêté : ' + st.fatal : 'terminé');
   await env.CFG.put('geo_stop', 'false');
+  if (st.fatal) throw new Error(st.fatal); /* v485 : job geo en échec = run arrêté, publication non lancée (workflow) */
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
