@@ -38,12 +38,15 @@ build_retry() { # $1 dossier, $2 profil, $3 option d'environnement, $4 libellé
 # copie « libre » du profil bus : sens uniques ignorés (pour repérer les voies de bus à contresens absentes d'OpenStreetMap)
 rm -rf "$D/free/prof" && cp -r "$D/car/prof" "$D/free/prof"
 # v425 : les 3 profils (bus, libre, rail) se construisent en parallèle au lieu d'en série
-# (extract+partition+customize chacun) ; gros extraits (> 1,5 Go) en série pour la mémoire du runner
+# (extract+partition+customize chacun) ; gros extraits en série pour la mémoire du runner
+# v487 : seuil abaissé 1,5 Go -> 600 Mo. Run #623 (25.12) tué SIGTERM (exit 143)
+# pendant « Parse ways and nodes » : 3 osrm-extract en parallèle + marche osmium
+# + Node (tas 12 Go) dépassaient la mémoire du runner GitHub (16 Go).
 # v450 : bus essentiel ; libre et rail optionnels. Un petit pays sans voies ferrées (Andorre,
 # Malte, Chypre, Islande...) ne doit pas perdre ses tracés bus parce que le graphe rail est vide.
 SZ=$(stat -c%s "$D/map.osm.pbf" 2>/dev/null || echo 0)
 rm -f "$D/free.unavailable" "$D/rail.unavailable"
-if [ "$SZ" -gt 1500000000 ]; then
+if [ "$SZ" -gt 600000000 ]; then
   CAR_OK=0; build_retry car "$CARP" "" bus || CAR_OK=$?
   FREE_OK=0; build_retry free /data/prof/bus.lua BD_FREE=1 libre || FREE_OK=$?
   RAIL_OK=0; build_retry rail /data/rail.lua "" rail || RAIL_OK=$?

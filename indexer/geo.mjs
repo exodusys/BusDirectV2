@@ -652,19 +652,19 @@ export async function main(B) {
       // sont cochés, osm() ne télécharge rien et la marche échouait sur « carte absente » (run #468,
       // 2026-12-20 : types [pfaedle, walk], walk 0, moteur vide).
       if (TYPES.has('walk') || TYPES.has('shapes') || TYPES.has('pfaedle')) await pbf(cc, `/tmp/geo-${cc}.osm.pbf`);
-      const shapesP = (async () => { if (TYPES.has('shapes')) { // tracés des lignes qui suivent la route / les voies (OSRM)
+      const shapesRun = async () => { if (TYPES.has('shapes')) { // tracés des lignes qui suivent la route / les voies (OSRM)
         await status(`${cc} : tracés des lignes et chemins à pied`, cc);
         const { buildShapes } = await import('./osrm.mjs');
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
         try { shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); shapeRows = shapes?.rows || null; }
         catch (e) { if (e.fatal) throw e; console.error(`${cc} tracés : ${e.message}`); st.errors[cc] = 'tracés : ' + e.message; failed.add('shapes'); }
-      } /* v429 : anciens paquets sh/ supprimés seulement après écriture réussie (plus bas) */ })();
-      const walkP = (async () => { const W = await import('./walk.mjs');
+      } /* v429 : anciens paquets sh/ supprimés seulement après écriture réussie (plus bas) */ };
+      const walkRun = async () => { const W = await import('./walk.mjs');
         if (TYPES.has('walk')) {
           const stopsP = shapesP.then(() => { const s = [...walkStops]; for (const p of places.values()) if (p[6] === 's') s.push([p[3], p[2]]); if (shapes?.stops) for (const x of shapes.stops) s.push(x); return s; });
           try { walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopsP); walkData = walk ? { ways: walk.ways, elev: walk.elev } : null; }
           catch (e) { if (e.fatal) throw e; console.error(`${cc} chemins à pied : ${e.message}`); st.errors[cc] = 'chemins à pied : ' + e.message; failed.add('walk'); } }
-        /* v429 : anciennes zones walk/ supprimées seulement après écriture réussie */ })();
+        /* v429 : anciennes zones walk/ supprimées seulement après écriture réussie */ };
       let pfaedle = null;
       if (TYPES.has('pfaedle')) { try { const { buildPfaedle } = await import('./pfaedle.mjs');
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
@@ -672,7 +672,13 @@ export async function main(B) {
         pfaedle = await buildPfaedle(B, feeds, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w)); }
         catch (e) { if (e.fatal) throw e; console.error(`${cc} pfaedle : ${e.message}`); st.errors[cc] = 'pfaedle : ' + e.message; failed.add('pfaedle'); } }
       /* v429 : suppression pfaedle (décochage explicite v423) différée après écriture réussie */
-      await Promise.all([shapesP, walkP]);
+      /* v487 : gros extrait (> 600 Mo) = tracés puis marche en série, pas en
+         parallèle (run #623 tué SIGTERM exit 143 pendant osrm-extract :
+         mémoire du runner saturée par OSRM + osmium + Node en même temps) */
+      const pbfBytes = existsSync(`/tmp/geo-${cc}.osm.pbf`) ? statSync(`/tmp/geo-${cc}.osm.pbf`).size : 0;
+      let shapesP;
+      if (pbfBytes > 600e6) { shapesP = shapesRun(); await shapesP; await walkRun(); }
+      else { shapesP = shapesRun(); await Promise.all([shapesP, walkRun()]); }
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
       /* v429 : contrôles AVANT toute écriture. Avant, writeCountry tournait même
          avec un type en échec : le moteur était réécrit sans tracés/marche et les
