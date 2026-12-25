@@ -27,7 +27,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 330
     steps:
+      # v489 : toujours le dernier main. Un re-run ou un run en file repartait
+      # sur le commit d'origine (run #622 : 1e53afa, v483) : les correctifs
+      # v487/v488 déployés n'étaient jamais appliqués, exit 143 répété.
       - uses: actions/checkout@v5
+        with:
+          ref: main
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -62,7 +67,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 340
     steps:
+      # v489 : toujours le dernier main. Un re-run ou un run en file repartait
+      # sur le commit d'origine (run #622 : 1e53afa, v483) : les correctifs
+      # v487/v488 déployés n'étaient jamais appliqués, exit 143 répété.
       - uses: actions/checkout@v5
+        with:
+          ref: main
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -79,7 +89,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool unzip
           npm install --no-save --no-package-lock @aws-sdk/client-s3
       - name: Préparer les adresses, lieux et POI
-        run: node --max-old-space-size=12000 indexer/geo.mjs
+        run: node --max-old-space-size=8192 indexer/geo.mjs # v489 : tas borné, RAM laissée à OSRM/osmium (runner 16 Go)
         env:
           UV_THREADPOOL_SIZE: 16   # v384 : Brotli 11 des régions/packs en parallèle (pool borné à 8 dans geo.mjs)
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
@@ -96,7 +106,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # v489 : toujours le dernier main. Un re-run ou un run en file repartait
+      # sur le commit d'origine (run #622 : 1e53afa, v483) : les correctifs
+      # v487/v488 déployés n'étaient jamais appliqués, exit 143 répété.
       - uses: actions/checkout@v5
+        with:
+          ref: main
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -128,7 +143,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 65
     steps:
+      # v489 : toujours le dernier main. Un re-run ou un run en file repartait
+      # sur le commit d'origine (run #622 : 1e53afa, v483) : les correctifs
+      # v487/v488 déployés n'étaient jamais appliqués, exit 143 répété.
       - uses: actions/checkout@v5
+        with:
+          ref: main
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -169,7 +189,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # v489 : toujours le dernier main. Un re-run ou un run en file repartait
+      # sur le commit d'origine (run #622 : 1e53afa, v483) : les correctifs
+      # v487/v488 déployés n'étaient jamais appliqués, exit 143 répété.
       - uses: actions/checkout@v5
+        with:
+          ref: main
       - uses: actions/setup-node@v5
         with:
           node-version: 22
