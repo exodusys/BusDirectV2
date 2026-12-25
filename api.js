@@ -681,7 +681,30 @@ function skipBack(it) {
       return { ...it, legs, startTime: st, endTime: en, duration: Math.round((new Date(en) - new Date(st)) / 1000), transfers: T.length - 1 - k }; } }
   return it;
 }
-function dedupLoops(its) { const seen = new Set(); return its.map(cutLoops).map(skipBack).map(trimEnds).filter((it) => { const k = it.legs.filter((l) => l.mode !== 'WALK').map((l) => l.tripId + '@' + l.from.name).join('>') + '|' + it.endTime; if (seen.has(k)) return false; seen.add(k); return true; }); }
+function dedupLoops(its) { const seen = new Set(); return its.map(cutLoops).map(skipBack).map(trimEnds).map(nearerBoard).filter((it) => { const k = it.legs.filter((l) => l.mode !== 'WALK').map((l) => l.tripId + '@' + l.from.name).join('>') + '|' + it.endTime; if (seen.has(k)) return false; seen.add(k); return true; }); }
+// Correspondance à l'arrêt le plus proche (v486) : si la course suivante passe ensuite par un arrêt
+// plus proche du point de descente, on monte là (moins de marche, départ plus tard, même arrivée).
+// Ex. descente Genève 15:54, le 8 monté aux Grottes 16:05 repasse à gare Cornavin 16:08, à côté du train.
+// Le moteur (arrivée au plus tôt par arrêt) montait au premier arrêt atteint à pied ; trimEnds ne
+// corrigeait que la première étape. Ici toutes les correspondances, marche vérifiée possible.
+function nearerBoard(it) {
+  let L = it.legs.slice(), changed = false;
+  for (let i = 0; i < L.length; i++) { const t = L[i]; if (!t || t.mode === 'WALK' || !(t.intermediateStops || []).length) continue;
+    let pi = i - 1; while (pi >= 0 && L[pi].mode === 'WALK') pi--; const prev = L[pi]; if (!prev || prev.mode === 'WALK') continue;
+    const from = prev.to, prevEnd = +new Date(prev.endTime), cur = walkSec(km(from, t.from) * 1000);
+    let best = -1, bd = cur - 60; // au moins 1 min de marche en moins
+    t.intermediateStops.forEach((p, k) => { if (!p.departure || p.cancelled) return; const d = walkSec(km(from, p) * 1000);
+      if (d < bd && prevEnd + d * 1000 <= +new Date(p.departure)) { bd = d; best = k; } });
+    if (best < 0) continue;
+    const p = t.intermediateStops[best];
+    const nl = { ...t, from: p, startTime: p.departure, scheduledStartTime: p.scheduledDeparture, intermediateStops: t.intermediateStops.slice(best + 1) };
+    nl.duration = Math.round((new Date(nl.endTime) - new Date(nl.startTime)) / 1000);
+    nl.legGeometry = sliceGeom(t, [p, ...nl.intermediateStops, nl.to]); /* v432 */
+    const w = walkLeg({ ...from }, { ...p }, prevEnd);
+    L.splice(pi + 1, i - pi, w, nl); i = pi + 2; changed = true; }
+  if (!changed) return it;
+  return { ...it, legs: L, startTime: L[0].startTime, endTime: L[L.length - 1].endTime, duration: Math.round((new Date(L[L.length - 1].endTime) - new Date(L[0].startTime)) / 1000) };
+}
 // Monter à l'arrêt le plus proche : si le bus passe ensuite par un arrêt plus proche de moi (ex. 41 à Sierne puis Les Quibières),
 // on y monte directement (moins de marche, départ plus tard, même arrivée). Pareil à la fin : descendre là où il reste le moins à marcher.
 function trimEnds(it) {
