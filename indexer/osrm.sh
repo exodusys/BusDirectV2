@@ -7,7 +7,22 @@ D=/tmp/osrm-$CC; IMG=ghcr.io/project-osrm/osrm-backend:v5.27.1
 mkdir -p "$D/car" "$D/rail" "$D/free"
 [ -n "$PBF" ] && [ -f "$PBF" ] && [ ! -f "$D/map.osm.pbf" ] && ln -f "$PBF" "$D/map.osm.pbf" 2>/dev/null || cp "$PBF" "$D/map.osm.pbf" 2>/dev/null || true
 [ -f "$D/map.osm.pbf" ] || curl -sSfL --retry 3 -o "$D/map.osm.pbf" "https://download.geofabrik.de/europe/$NAME-latest.osm.pbf"
-ln -f "$D/map.osm.pbf" "$D/car/map.osm.pbf"; ln -f "$D/map.osm.pbf" "$D/rail/map.osm.pbf"; ln -f "$D/map.osm.pbf" "$D/free/map.osm.pbf"
+# v488 : gros pays (France) — osrm-extract sur l'extrait complet (bâtiments,
+# adresses, POI : 21 M d'éléments) sature les 16 Go du runner malgré la série
+# v487, tué SIGTERM exit 143 pendant « Parse ways and nodes ». On filtre
+# d'abord les seules voies utiles aux profils (routes, rails, téléphériques,
+# ferries, restrictions), nœuds référencés gardés (jamais -R) : l'extraction
+# ne voit plus qu'une fraction du fichier.
+SZ0=$(stat -c%s "$D/map.osm.pbf" 2>/dev/null || echo 0)
+SRC="$D/map.osm.pbf"
+if [ "$SZ0" -gt 600000000 ] && command -v osmium >/dev/null 2>&1; then
+  if osmium tags-filter -o "$D/map-routes.osm.pbf" --overwrite "$D/map.osm.pbf" \
+      nwr/highway nwr/railway nwr/aerialway nwr/route=ferry \
+      r/type=restriction r/type=route 2>/dev/null && [ -s "$D/map-routes.osm.pbf" ]; then
+    SRC="$D/map-routes.osm.pbf"; echo "OSRM $CC : extrait filtré voies seules ($(stat -c%s "$SRC") octets contre $SZ0)"
+  else echo "OSRM $CC : filtrage voies impossible, extrait complet utilisé" >&2; fi
+fi
+ln -f "$SRC" "$D/car/map.osm.pbf"; ln -f "$SRC" "$D/rail/map.osm.pbf"; ln -f "$SRC" "$D/free/map.osm.pbf"
 cp "$(dirname "$0")/rail.lua" "$D/rail/rail.lua"
 # profil « bus » : profil voiture d'OSRM + voies réservées aux bus (access=bus/psv, highway=busway, sens unique levé pour les bus)
 docker image inspect "$IMG" >/dev/null 2>&1 || docker pull -q "$IMG" >/dev/null
