@@ -36,9 +36,13 @@ sed -i "0,/motorway *= *90,/s//busway = 30, motorway = 90,/" "$B"
 if grep -q "'bus', 'psv'" "$B"; then echo "profil bus prêt"; else echo "ERREUR : profil bus impossible à préparer" >&2; exit 1; fi
 else echo "ERREUR : profil bus introuvable" >&2; exit 1; fi
 docker image inspect "$IMG" >/dev/null 2>&1 || docker pull -q "$IMG" >/dev/null
+# v489 : gros extrait = extraction OSRM à 2 fils (chaque fil duplique des
+# tampons de parsing ; à 4 fils la France saturait encore le runner).
+THR=4; [ "$SZ0" -gt 600000000 ] && THR=2
+echo "OSRM $CC : extraction $THR fils, extrait $(stat -c%s "$SRC") octets"
 build() { # $1 dossier, $2 profil, $3 option d'environnement
   [ -f "$D/$1/map.osrm.mldgr" ] && return 0
-  docker run --rm ${3:+-e "$3"} -v "$D/$1:/data" "$IMG" osrm-extract -p "$2" /data/map.osm.pbf &&
+  docker run --rm ${3:+-e "$3"} -v "$D/$1:/data" "$IMG" osrm-extract -t "$THR" -p "$2" /data/map.osm.pbf &&
   docker run --rm -v "$D/$1:/data" "$IMG" osrm-partition /data/map.osrm &&
   docker run --rm -v "$D/$1:/data" "$IMG" osrm-customize /data/map.osrm
 }
