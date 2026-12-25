@@ -1,4 +1,4 @@
--- Profil OSRM « voies ferrées » pour BusDirect : trains, trams, métros, funiculaires (OpenStreetMap)
+-- Profil OSRM « voies ferrées » pour BusDirect : trains, trams, métros, funiculaires et téléphériques (OpenStreetMap)
 api_version = 4
 function setup()
   return {
@@ -7,11 +7,11 @@ function setup()
   }
 end
 local SPEED = { rail = 100, light_rail = 60, subway = 60, tram = 40, narrow_gauge = 70, funicular = 15, monorail = 40 }
+local AERIAL_SPEED = { cable_car = 25, gondola = 20, chair_lift = 12, mixed_lift = 20 } -- v479
 function process_node(profile, node, result, relations) end
 function process_way(profile, way, result, relations)
   local r = way:get_value_by_key('railway')
-  if not r then return end
-  local sp = SPEED[r]
+  local sp = r and SPEED[r] or AERIAL_SPEED[way:get_value_by_key('aerialway') or ''] -- v479 : téléphériques
   if not sp then return end
   local svc = way:get_value_by_key('service')
   if svc == 'siding' or svc == 'yard' or svc == 'spur' or svc == 'crossover' then sp = 15 end

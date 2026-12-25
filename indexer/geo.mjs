@@ -148,7 +148,7 @@ const pbfP = new Map(); /* v424 : un seul téléchargement partagé, lancé tôt
 async function pbf(cc, f) { if (existsSync(f)) return; if (!pbfP.has(cc)) pbfP.set(cc, download(`https://download.geofabrik.de/europe/${GEOFABRIK[cc]}-latest.osm.pbf`, f)); try { await pbfP.get(cc); } finally { pbfP.delete(cc); } }
 /* v424 : empreinte des entrées du pays (extrait Geofabrik, swisstopo, types, format,
    meta GTFS si tracés) — pays inchangé = aucun retraitement (sauf bouton pays explicite) */
-const GEO_FMT = 'v470'; /* v470 : tracés exacts, aucune simplification destructive (tous les sommets OSM/pfaedle/GTFS gardés, pfaedle binaire 1e-6°) ; v469 : marche détaillée (coordonnées 1e-5°, simplification ≈2,5 m) ; v465 : simplification tracés réduite */ /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
+const GEO_FMT = 'v478'; /* v478 : nom/from/to des relations couleurs conservés pour reconnaître les lignes par leurs termini */ /* v470 : tracés exacts, aucune simplification destructive (tous les sommets OSM/pfaedle/GTFS gardés, pfaedle binaire 1e-6°) ; v469 : marche détaillée (coordonnées 1e-5°, simplification ≈2,5 m) ; v465 : simplification tracés réduite */ /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
 async function headSig(url) { try { const h = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': 'BusDirect-indexer' }, signal: AbortSignal.timeout(20000), redirect: 'follow' });
   return h.ok ? (h.headers.get('etag') || '') + '|' + (h.headers.get('last-modified') || '') + '|' + (h.headers.get('content-length') || '') : ''; } catch { return ''; } }
 async function countryFp(B, env, cc, types) { const parts = [GEO_FMT, [...types].sort().join(',')];
@@ -219,7 +219,7 @@ async function osmColors(cc) {
     if (line[0] !== 'r') continue; const m = / T(\S*)/.exec(line); if (!m) continue; /* v425 : relations seulement dans le fichier partagé */
     const t = {}; for (const kv of m[1].split(',')) { const i = kv.indexOf('='); if (i > 0) t[dec(kv.slice(0, i))] = dec(kv.slice(i + 1)); }
     const col = t.colour || t.color; if (!t.ref || !col) continue;
-    const row = [t.ref, t.network || '', t.operator || '', t.route, col, t['colour:text'] || t.text_colour || '', cc]; /* v444 : pays en 7e champ */
+    const row = [t.ref, t.network || '', t.operator || '', t.route, col, t['colour:text'] || t.text_colour || '', cc, t.name || '', t.from || '', t.to || '']; /* v478 : nom/from/to pour désambiguïser les refs identiques */
     seen.set(row.slice(0, 4).join('|') + '|' + col, row);
   }
   const rows = [...seen.values()];
@@ -239,7 +239,7 @@ async function europeColors(B, prog, prevRows = 0) {
       const r = await fetch(EPS[(ep + essai) % EPS.length], /* v425 : réessai sur l'autre instance */ { method: 'POST', signal: AbortSignal.timeout(150000), /* v384 : requête Overpass bornée à 120 s côté serveur */ headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'BusDirect-indexer' }, body: 'data=' + encodeURIComponent(q) });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       for (const el of (await r.json()).elements || []) { const t = el.tags || {}, col = t.colour || t.color; if (!t.ref || !col) continue;
-        const row = [t.ref, t.network || '', t.operator || '', t.route, col, t['colour:text'] || t.text_colour || '', cc]; seen.set(row.slice(0, 4).join('|') + '|' + col + '|' + cc, row); }
+        const row = [t.ref, t.network || '', t.operator || '', t.route, col, t['colour:text'] || t.text_colour || '', cc, t.name || '', t.from || '', t.to || '']; seen.set(row.slice(0, 4).join('|') + '|' + col + '|' + cc, row); }
       okCc = true; break; } catch (e) { console.error(`couleurs Europe ${cc} (essai ${essai + 1}) : ${e.message}`); if (essai < 2) await new Promise((r) => setTimeout(r, 20000 * (essai + 1))); /* v384 : pas d'attente après le dernier essai (60 s perdues par pays en échec) */ } }
     if (!okCc) failed++; } }; await Promise.all([worker(0),worker(1)]); /* v425 : 2 pays en parallèle sur 2 instances, jamais 2 requêtes sur la même */
   const rows = [...seen.values()];

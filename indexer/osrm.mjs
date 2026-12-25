@@ -53,7 +53,7 @@ export async function routeLine(base, pts) {
 export const segKey = (kind, a, b) => kind + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5);
 export const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
 const isBus = (t) => t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900);
-const isRail = (t) => t === 0 || t === 1 || t === 2 || t === 5 || t === 7 || t === 12 || (t >= 100 && t < 200) || (t >= 400 && t < 500) || (t >= 900 && t < 1000) || t === 1400;
+const isRail = (t) => t === 0 || t === 1 || t === 2 || t === 5 || t === 6 || t === 7 || t === 12 || (t >= 100 && t < 200) || (t >= 400 && t < 500) || (t >= 900 && t < 1000) || (t >= 1300 && t < 1400) || t === 1400; /* v479 : téléphériques tracés comme les funiculaires */
 export const kindOf = (t) => (isBus(t) ? 'C' : isRail(t) ? 'R' : null); // v2 (majuscules) : tracé complet posé sur la route, arrêts compris
 function enc5(coords, a0) { let out = '', pl = Math.round(a0[1] * 1e5), pn = Math.round(a0[0] * 1e5); // relatif à l'arrêt de départ
   const e = (v) => { v = v < 0 ? ~(v << 1) : v << 1; let s = ''; while (v >= 0x20) { s += String.fromCharCode((0x20 | (v & 0x1f)) + 63); v >>= 5; } return s + String.fromCharCode(v + 63); };
