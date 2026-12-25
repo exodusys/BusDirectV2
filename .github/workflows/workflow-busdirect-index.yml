@@ -161,7 +161,8 @@ jobs:
     # Après une indexation, elle part toujours automatiquement (v380), même si
     # l'indexation a échoué (always, sauf annulation), comme l'ancien pas intégré.
     needs: [index, geo]
-    if: always() && github.event.inputs.what != 'consommation' && needs.index.result != 'cancelled' && needs.geo.result != 'cancelled'
+    # v485 : geo en échec (refus Geofabrik) = arrêt du run, pas de publication
+    if: always() && github.event.inputs.what != 'consommation' && needs.index.result != 'cancelled' && needs.geo.result != 'cancelled' && needs.geo.result != 'failure'
     concurrency:
       group: busdirect-publication
       cancel-in-progress: false
