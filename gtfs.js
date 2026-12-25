@@ -669,7 +669,7 @@ async function buildIndexInner(B, f, progress) {
   }
   console.log(`${f.id} : ${written} fichier(s) écrit(s), ${skipped} inchangé(s), ${gone.length} supprimé(s)`);
   // Modes réellement présents (route_type) et réseaux (agences)
-  const M = (t) => (t === 0 || t === 1 || (t >= 400 && t < 500) || (t >= 900 && t < 1000) ? 'tram' : t === 2 || t === 7 || t === 12 || (t >= 100 && t < 200) || t === 1400 ? 'train' : t === 4 || (t >= 1000 && t < 1300) ? 'bateau' : t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'bus' : 'autre');
+  const M = (t) => (t === 5 || t === 6 || (t >= 1300 && t < 1400) ? 'telepherique' : t === 7 || t === 1400 ? 'funiculaire' : t === 0 || t === 1 || (t >= 400 && t < 500) || (t >= 900 && t < 1000) ? 'tram' : t === 2 || t === 12 || (t >= 100 && t < 200) ? 'train' : t === 4 || (t >= 1000 && t < 1300) ? 'bateau' : t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'bus' : 'autre'); /* v479 : téléphériques GTFS 5/6/1300-1399, funiculaires 7/1400 */
   const modes = [...new Set(routes.map((r) => M(r[2])))];
   const calDays = Object.keys(months).sort().flatMap((m) => Object.keys(months[m]).sort().map((d) => +(m + d))), zipSize = (await B.head('gtfs/' + f.id + '.zip').catch(() => null))?.size || null;
   let engBytes = 0; for (const k of used) engBytes += haveSize.get(k) || 0; /* v384 : taille du moteur complet, sans re-lister R2 */

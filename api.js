@@ -299,7 +299,7 @@ async function shapeSlice(env, I, sh, A, Bs, mids) {
   return clipExact(c, [[A[3], A[2]], ...mids.map((m) => [m[3], m[2]]), [Bs[3], Bs[2]]]); /* v475 */
 }
 // Tracés « Adresses & lieux » (OSRM) : un par tronçon arrêt → arrêt suivant, mêmes clés que indexer/osrm.mjs
-const segKind = (t) => (t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'C' : t === 0 || t === 1 || t === 2 || t === 5 || t === 7 || t === 12 || (t >= 100 && t < 200) || (t >= 400 && t < 500) || (t >= 900 && t < 1000) || t === 1400 ? 'R' : null);
+const segKind = (t) => (t === 3 || t === 11 || (t >= 200 && t < 300) || (t >= 700 && t < 900) ? 'C' : t === 0 || t === 1 || t === 2 || t === 5 || t === 6 || t === 7 || t === 12 || (t >= 100 && t < 200) || (t >= 400 && t < 500) || (t >= 900 && t < 1000) || (t >= 1300 && t < 1400) || t === 1400 ? 'R' /* v479 : téléphérique inclus */ : null);
 const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
 // Tronçon d'un arrêt à l'autre : retire les détours au départ et à l'arrivée (arrêt accroché à la mauvaise chaussée → boucle ou demi-tour) :
 // on repart du dernier passage près de l'arrêt de départ et on s'arrête au premier passage près de l'arrêt d'arrivée.
@@ -366,11 +366,18 @@ function despikeGeom(c) {
   }
   return res.length > 1 ? res : c;
 }
-function sanitizeSeg(c, a, b) {
+/* v476 (R12 Baulmes -> Ste-Croix 25.12 00 h 56, tracé droit hors rails) : une voie ferrée
+   en lacets fait légitimement beaucoup plus que la distance à vol d'oiseau entre deux gares
+   (Vuiteboeuf -> Ste-Croix : ratio > 1,75). Le seuil anti-boucle v442/v474, pensé pour les
+   boucles bus/tram en ville, remplaçait alors le tracé rails par un segment direct. Train,
+   métro, funiculaire et téléphérique : aucun seuil de détour, jamais de droite à la place
+   des rails ; bus/tram inchangés (rectangle v474 rejeté). */
+const railType476 = (t) => t === 2 || (t >= 100 && t < 200) || t === 1 || (t >= 400 && t < 500) || t === 7 || t === 1400 || t === 5 || t === 6 || (t >= 1300 && t < 1400);
+function sanitizeSeg(c, a, b, rtype) {
   if (!c || c.length < 3) return c;
   const kx = Math.cos(a[1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320;
   const plen = (x) => { let L = 0; for (let i = 1; i < x.length; i++) L += dm(x[i - 1], x[i]); return L; };
-  const direct = dm(a, b), limit = direct * 1.75 + 300; /* v474 : rectangle Grange-Canal rejeté ; v465 giratoire gardé (détour court), grand détour hors route = segment direct ou OSM routé */
+  const direct = dm(a, b), limit = railType476(rtype) ? Infinity : direct * 1.75 + 300; /* v476 : rails jamais remplacés par une droite, quel que soit le ratio lacets/direct ; v474 rectangle bus/tram rejeté */
   if (plen(c) <= limit) return despikeGeom(c); /* v471 : éperon aller-retour retiré, giratoire gardé */
   /* dépassement : le tracé passe près de l'arrêt d'arrivée puis repart (boucle terminus) :
      couper au premier passage près de b, après le dernier passage près de a */
@@ -378,14 +385,14 @@ function sanitizeSeg(c, a, b) {
   for (let i = ia + 1; i < c.length; i++) if (dm(c[i], b) < 60) { const sub = [a, ...c.slice(ia + 1, i), b]; if (plen(sub) <= limit) return sub; break; }
   return [a, b]; /* boucle entre les deux arrêts : segment direct, pas de boucle dessinée */
 }
-function sanitizeGeom(c, pts) { /* même contrôle sur un tracé entier (pfaedle/GTFS), tronçon par tronçon entre arrêts */
+function sanitizeGeom(c, pts, rtype) { /* même contrôle sur un tracé entier (pfaedle/GTFS), tronçon par tronçon entre arrêts */
   if (!c || c.length < 3 || !pts || pts.length < 2) return c;
   const kx = Math.cos(pts[0][1] * Math.PI / 180), dm = (p, q) => Math.hypot((p[0] - q[0]) * kx, p[1] - q[1]) * 111320;
   const idx = []; let from = 0;
   for (const st of pts) { let bi = from, bd = Infinity; for (let i = from; i < c.length; i++) { const d = dm(c[i], st); if (d < bd) { bd = d; bi = i; } } idx.push(bi); from = bi; }
   if (idx.at(-1) <= idx[0]) return c;
   const out = [];
-  for (let j = 0; j + 1 < pts.length; j++) { const sub = sanitizeSeg(c.slice(idx[j], idx[j + 1] + 1), pts[j], pts[j + 1]);
+  for (let j = 0; j + 1 < pts.length; j++) { const sub = sanitizeSeg(c.slice(idx[j], idx[j + 1] + 1), pts[j], pts[j + 1], rtype); /* v476 */
     for (const pt of sub) { const last = out[out.length - 1]; if (!last || dm(last, pt) > 1) out.push(pt); } }
   return out.length > 1 ? clipExact(out, pts) : c; /* v475 : jamais au-delà de la descente */
 }
@@ -430,7 +437,7 @@ async function geoShape(env, I, rtype, pts) {
     const pack = await shEngine(env, cc, Math.floor(a[1] * 2) + '_' + Math.floor(a[0] * 2)); // région de l'arrêt de départ du tronçon
     let enc = pack && await shLookup(env, pack, h, a);
     if (!enc) { /* retour identique à l'aller : seul l'aller est stocké (dans la région de l'autre arrêt), lu à l'envers */ const hr = fnv(k + b[0].toFixed(5) + ',' + b[1].toFixed(5) + ';' + a[0].toFixed(5) + ',' + a[1].toFixed(5)), pb = await shEngine(env, cc, Math.floor(b[1] * 2) + '_' + Math.floor(b[0] * 2)), er = pb && await shLookup(env, pb, hr, b); if (er) enc = er.slice().reverse(); }
-    if (enc) { const sg = sanitizeSeg(trimSeg(enc, a, b), a, b), /* v442 */ dm0 = (p, q) => Math.hypot((p[0] - q[0]) * Math.cos(q[1] * Math.PI / 180), p[1] - q[1]) * 111320;
+    if (enc) { const sg = sanitizeSeg(trimSeg(enc, a, b), a, b, rtype), /* v476 : type transmis, rails non droits */ /* v442 */ dm0 = (p, q) => Math.hypot((p[0] - q[0]) * Math.cos(q[1] * Math.PI / 180), p[1] - q[1]) * 111320;
       /* tracé calculé sur la carte d'un seul pays : il s'arrête à la frontière → on rejoint l'arrêt (sinon la ligne s'arrête « n'importe où ») */
       const fa = sg.length ? dm0(sg[0], a) : 1e9, fb = sg.length ? dm0(sg[sg.length - 1], b) : 1e9;
       if (fa > 2000 && fb > 2000) { out.push(a, b); mem.shMiss = (mem.shMiss || 0) + 1; continue; } // tronçon entièrement hors de la carte du pays (ex. Aix → Chambéry tracé près de la frontière suisse) : ligne droite
@@ -557,7 +564,7 @@ async function legShape(env, I, tr, r, B, i0, i1) {
   // tracé de la source s'il est détaillé (il suit le vrai parcours du bus, ex. TPG) ; sinon celui posé sur la route / les voies
   const pf = await pfaedleShape(env, I, tr, B, i0, i1).catch(() => null);
   const pts = st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]]);
-  if (pf && pf.length >= 2) { const pf2 = sanitizeGeom(pf, pts); /* v442 */
+  if (pf && pf.length >= 2) { const pf2 = sanitizeGeom(pf, pts, r[2]); /* v476 */ /* v442 */
     /* v468 (Sierne 24.12 : approche verte coupant le giratoire, marche bleue suivant les chemins) :
        un tracé pfaedle grossier (longues cordes dans les virages, simplification ancienne) ne doit pas
        écraser la géométrie OSM déjà téléchargée dans le groupé si celle-ci suit le même itinéraire en
@@ -571,7 +578,7 @@ async function legShape(env, I, tr, r, B, i0, i1) {
        largement la distance entre arrêts et que l'OSM déjà téléchargé suit les arrêts en
        nettement plus court, l'OSM gagne, même si les points du rectangle sont loin de lui. */
     const direct474 = pts.slice(1).reduce((L,p,i)=>L+dm468(pts[i],p),0);
-    if (sp.L > direct474*1.6+250) { const g474 = await geoShape(env, I, r[2], pts).catch(()=>null);
+    if (!railType476(r[2]) && sp.L > direct474*1.6+250) { /* v476 : un pfaedle rails en lacets n'est jamais remplacé par un OSM plus court */ const g474 = await geoShape(env, I, r[2], pts).catch(()=>null);
       if (g474 && g474.length>=2) { const sg474=stats468(g474);
         if (sg474.L < sp.L*0.75 && sg474.L <= direct474*1.5+250) { mem.shSrc='OSM routé (pfaedle détour rejeté)';
           if (typeof window!=='undefined' && window.bdLog) window.bdLog('tracé : OSM routé, détour pfaedle rejeté ('+Math.round(sp.L)+' m contre '+Math.round(sg474.L)+' m)');
@@ -598,7 +605,7 @@ async function legShape(env, I, tr, r, B, i0, i1) {
   const g = await geoShape(env, I, r[2], pts).catch(() => null);
   if (g && g.length >= 2) { mem.shSrc = 'OSRM (' + g.length + ' pts)'; if (typeof window !== 'undefined' && window.bdLog) window.bdLog('tracé : OSM ' + g.length + ' pts'); return clipExact(g, pts); }
   const src = tr[5] >= 0 ? await shapeSlice(env, I, tr[5], S(i0), S(i1), st.slice(i0 + 1, i1).map((s) => B.s[s[0]])).catch(() => null) : null;
-  const src2 = src ? sanitizeGeom(src, st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])) : src; /* v442 */
+  const src2 = src ? sanitizeGeom(src, st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]]), r[2]) : src; /* v476 */ /* v442 */
   mem.shSrc = src2 ? 'GTFS shapes.txt (' + src2.length + ' pts)' : 'aucun : lignes droites';
   return src2 ? clipExact(src2, pts) : src2;
 }
@@ -635,6 +642,7 @@ async function nearerAlight(env, it) {
 }
 async function transitLeg(env, I, ti, ymd, i0, i1) {
   const T0 = await trip(env, I, ti); if (!T0) return null; const { tr, B } = T0, st = tr[4], base = dayBase(I.tz, ymd);
+  const feed = (await config(env).catch(() => [])).find((f) => f.id === I.id) || {}; /* v478 : pays/réseau/ville pour reconnaître la couleur OSM, Europe comprise */
   const live = applyRt(rtFor(await realtime(env, I.country), tr, st, base, B), st, base, B);
   const sched = st.map((s) => ({ a: base + s[1] * 1000, d: base + s[2] * 1000 })), L = live.stops;
   const r = B.r[tr[1]] || ['', '', 3, '', '', ''], S = (j) => B.s[st[j][0]];
@@ -643,8 +651,9 @@ async function transitLeg(env, I, ti, ymd, i0, i1) {
     mode: modeOf(r[2]), from: P(i0), to: P(i1),
     startTime: iso(L[i0].d), endTime: iso(L[i1].a), scheduledStartTime: iso(sched[i0].d), scheduledEndTime: iso(sched[i1].a),
     duration: Math.round((L[i1].a - L[i0].d) / 1000), realTime: live.rt,
-    routeShortName: r[0] || r[1], displayName: r[0] || r[1], routeColor: r[3] || undefined, routeTextColor: r[4] || undefined,
-    agencyName: I.agencies?.[r[5]] || Object.values(I.agencies || {})[0] || '', headsign: B.h[tr[3]] || S(st.length - 1)[1],
+    routeShortName: r[0] || r[1], routeLongName: r[1] || undefined, displayName: r[0] || r[1], routeColor: r[3] || undefined, routeTextColor: r[4] || undefined,
+    agencyName: I.agencies?.[r[5]] || Object.values(I.agencies || {})[0] || '', country: I.country || feed.country || undefined,
+    network: feed.network || undefined, city: feed.city || undefined, headsign: B.h[tr[3]] || S(st.length - 1)[1],
     tripId: `${I.id}|${ti}|${ymd}`,
     intermediateStops: st.slice(i0 + 1, i1).map((_, k) => P(i0 + 1 + k)),
     legGeometry: { points: encPoly((await legShape(env, I, tr, r, B, i0, i1)) || st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]])), precision: 6 },

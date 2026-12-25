@@ -97,6 +97,8 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <label><input type="checkbox" value="tram" checked> 🚋 Tram</label>
     <label><input type="checkbox" value="train" checked> 🚆 Train</label>
     <label><input type="checkbox" value="bateau" checked> ⛴️ Bateau</label>
+    <label><input type="checkbox" value="telepherique" checked> 🚠 Téléphérique</label>
+    <label><input type="checkbox" value="funiculaire" checked> 🚞 Funiculaire</label>
   </div>
   <div class="row"><label class="inst-toggle"><input type="checkbox" id="showInst"> Afficher les sources déjà installées <span class="meta" id="instCount"></span></label></div>
   <div class="row"><label class="inst-toggle"><input type="checkbox" id="showOld"> Afficher aussi les anciennes versions <span class="meta" id="oldCount"></span></label></div>
@@ -401,7 +403,7 @@ function lic(l){
   return l;
 }
 // ---------- Modes de transport ----------
-const MODE_ICON={bus:'🚌 Bus',tram:'🚋 Tram',train:'🚆 Train',bateau:'⛴️ Bateau'};
+const MODE_ICON={bus:'🚌 Bus',tram:'🚋 Tram',train:'🚆 Train',bateau:'⛴️ Bateau',telepherique:'🚠 Téléphérique',funiculaire:'🚞 Funiculaire'}; /* v479 */
 // Filtres en haut (type de source, réseau) : mêmes valeurs dans Catalogues et Installées
 const isSiri=f=>/siri/i.test((f.url||'')+' '+(f.name||'')+' '+(f.format||''));
 function fmtOk(f){ const v=LS('fFmt')||'all'; if(v==='all') return true; const rt=f.kind==='rt';
@@ -422,8 +424,10 @@ function detectModes(t){
   t=nrm(t); const m=new Set();
   if(/\b(bus|busse|autobus|bussen|car postal|postauto|autopostale|coach|trolley\w*|filobus)\b/.test(t))m.add('bus');
   if(/\b(tram|tramway|trams|strassenbahn|tranvia|metro|u-?bahn|subway|light ?rail|stadtbahn)\b/.test(t))m.add('tram');
-  if(/\b(train|trains|rail|railway|bahn|sncf|sbb|cff|ffs|db|oebb|obb|trenitalia|renfe|ns|nmbs|sncb|cp|pkp|cd|mav|zssk|vr|sj|dsb|nsb|vy|ter|transilien|s-?bahn|regio\w*|chemin de fer|ferrovi\w*|eisenbahn|funicul\w*|zahnrad)\b/.test(t))m.add('train');
+  if(/\b(train|trains|rail|railway|bahn|sncf|sbb|cff|ffs|db|oebb|obb|trenitalia|renfe|ns|nmbs|sncb|cp|pkp|cd|mav|zssk|vr|sj|dsb|nsb|vy|ter|transilien|s-?bahn|regio\w*|chemin de fer|ferrovi\w*|eisenbahn|zahnrad)\b/.test(t))m.add('train');
   if(/\b(ferry|ferries|ferrys|bateau|bateaux|boat|ship|schiff\w*|navigation|cgn|bac|faehre|fahre|vaporetto|traghett\w*|lake|lac|see)\b/.test(t))m.add('bateau');
+  if(/\b(telepherique|telepheriques|seilbahn|gondelbahn|gondola|cable ?car|aerialway|aerial ?lift|funivia|teleferico|telesiege|chair ?lift)\b/.test(t))m.add('telepherique'); /* v479 */
+  if(/\b(funiculaire|funiculaires|funicular|standseilbahn|funical|funicolare)\b/.test(t))m.add('funiculaire');
   return [...m];
 }
 // Complète réseau, ville et modes à partir des informations disponibles
@@ -547,10 +551,10 @@ async function loadSwiss(){
   const key=LS('otdkey'), H=key?{Authorization:'Bearer '+key}:null, Y=new Date().getFullYear();
   const base={cat:'opendata.swiss',country:'CH',license:'opentransportdata.swiss',attribution:'opentransportdata.swiss'};
   const out=[
-    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],id:'ch-otd-gtfs-'+Y,name:'Horaire suisse '+Y+' (tous les transports publics)',url:`https://data.opentransportdata.swiss/dataset/timetable-${Y}-gtfs2020/permalink`,kind:'static',place:'national, très volumineux'},
-    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],id:'ch-otd-gtfs-'+(Y+1),name:'Horaire suisse '+(Y+1)+' (tous les transports publics)',url:`https://data.opentransportdata.swiss/dataset/timetable-${Y+1}-gtfs2020/permalink`,kind:'static',place:'national, très volumineux'},
-    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer ',id:'ch-otd-gtfs-rt',name:'Temps réel suisse – retards (GTFS-RT)',url:'https://api.opentransportdata.swiss/la/gtfs-rt',kind:'rt',key:true,headers:H},
-    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau'],authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer ',id:'ch-otd-gtfs-sa',name:'Temps réel suisse – perturbations (GTFS-RT Service Alerts)',url:'https://api.opentransportdata.swiss/la/gtfs-sa',kind:'rt',key:true,headers:H},
+    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau','telepherique','funiculaire'],id:'ch-otd-gtfs-'+Y,name:'Horaire suisse '+Y+' (tous les transports publics)',url:`https://data.opentransportdata.swiss/dataset/timetable-${Y}-gtfs2020/permalink`,kind:'static',place:'national, très volumineux'},
+    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau','telepherique','funiculaire'],id:'ch-otd-gtfs-'+(Y+1),name:'Horaire suisse '+(Y+1)+' (tous les transports publics)',url:`https://data.opentransportdata.swiss/dataset/timetable-${Y+1}-gtfs2020/permalink`,kind:'static',place:'national, très volumineux'},
+    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau','telepherique','funiculaire'],authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer ',id:'ch-otd-gtfs-rt',name:'Temps réel suisse – retards (GTFS-RT)',url:'https://api.opentransportdata.swiss/la/gtfs-rt',kind:'rt',key:true,headers:H},
+    {...base,network:'Tous les réseaux suisses',city:'Suisse entière',modes:['bus','tram','train','bateau','telepherique','funiculaire'],authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer ',id:'ch-otd-gtfs-sa',name:'Temps réel suisse – perturbations (GTFS-RT Service Alerts)',url:'https://api.opentransportdata.swiss/la/gtfs-sa',kind:'rt',key:true,headers:H},
   ];
   try{
     const j=JSON.parse(await getText('https://ckan.opendata.swiss/api/3/action/package_search?q=gtfs&rows=200'));
@@ -587,9 +591,9 @@ async function loadFrance(){
 // Sélection vérifiée : flux nationaux et grandes villes avec adresse de téléchargement directe
 const CURATED=[
  // Suisse
- ['CH','Suisse – horaire geOps (converti du HAFAS : sans temps réel ni tracés)','https://gtfs.geops.ch/dl/gtfs_complete.zip','static','opentransportdata.swiss','opentransportdata.swiss / geOps','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau']],
- ['CH','Suisse – temps réel retards (GTFS-RT)','https://api.opentransportdata.swiss/la/gtfs-rt','rt','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau'],{key:1,authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer '}],
- ['CH','Suisse – perturbations (GTFS-RT Service Alerts)','https://api.opentransportdata.swiss/la/gtfs-sa','rt','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau'],{key:1,authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer '}],
+ ['CH','Suisse – horaire geOps (converti du HAFAS : sans temps réel ni tracés)','https://gtfs.geops.ch/dl/gtfs_complete.zip','static','opentransportdata.swiss','opentransportdata.swiss / geOps','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau','telepherique','funiculaire']],
+ ['CH','Suisse – temps réel retards (GTFS-RT)','https://api.opentransportdata.swiss/la/gtfs-rt','rt','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau','telepherique','funiculaire'],{key:1,authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer '}],
+ ['CH','Suisse – perturbations (GTFS-RT Service Alerts)','https://api.opentransportdata.swiss/la/gtfs-sa','rt','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau','telepherique','funiculaire'],{key:1,authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer '}],
  // Europe : flux nationaux
  ['NO','Norvège – tous les transports (Entur)','https://storage.googleapis.com/marduk-production/outbound/gtfs/rb_norway-aggregated-gtfs.zip','static','NLOD-2.0','Entur','Tous les réseaux norvégiens','Norvège entière',['bus','tram','train','bateau']],
  ['NO','Norvège – temps réel retards (Entur)','https://api.entur.io/realtime/v1/gtfs-rt/trip-updates','rt','NLOD-2.0','Entur','Tous les réseaux norvégiens','Norvège entière',['bus','tram','train','bateau']],
@@ -642,9 +646,9 @@ const CURATED=[
 // communautaire, et aucune entrée en information : tout ce qui s'affiche se coche.
 const OFFICIAL=[
  // Suisse et voisins
- ['CH','Suisse – horaire officiel (tous les transports publics, Liechtenstein inclus)','https://data.opentransportdata.swiss/dataset/timetable-2027-gtfs2020/permalink','static','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau'],{note:'zip officiel ~134 Mo mesuré le 21/12/2026'}],
- ['CH','Suisse – temps réel retards officiel (GTFS-RT)','https://api.opentransportdata.swiss/la/gtfs-rt','rt','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau'],{key:1,authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer '}],
- ['CH','Suisse – perturbations officiel (GTFS-RT Service Alerts)','https://api.opentransportdata.swiss/la/gtfs-sa','rt','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau'],{key:1,authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer '}],
+ ['CH','Suisse – horaire officiel (tous les transports publics, Liechtenstein inclus)','https://data.opentransportdata.swiss/dataset/timetable-2027-gtfs2020/permalink','static','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau','telepherique','funiculaire'],{note:'zip officiel ~134 Mo mesuré le 21/12/2026'}],
+ ['CH','Suisse – temps réel retards officiel (GTFS-RT)','https://api.opentransportdata.swiss/la/gtfs-rt','rt','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau','telepherique','funiculaire'],{key:1,authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer '}],
+ ['CH','Suisse – perturbations officiel (GTFS-RT Service Alerts)','https://api.opentransportdata.swiss/la/gtfs-sa','rt','opentransportdata.swiss','opentransportdata.swiss','Tous les réseaux suisses','Suisse entière',['bus','tram','train','bateau','telepherique','funiculaire'],{key:1,authInfo:'https://api-manager.opentransportdata.swiss/',authType:'header',authName:'Authorization',authPrefix:'Bearer '}],
  // France, Belgique, Pays-Bas
  ['FR','France – trains SNCF officiel (TGV, Intercités, TER)','https://eu.ftp.opendatasoft.com/sncf/plandata/Export_OpenData_SNCF_GTFS_NewTripId.zip','static','','SNCF Voyageurs','SNCF Voyageurs','France entière',['train','bus']],
  ['FR','France – trains SNCF temps réel officiel (GTFS-RT)','https://proxy.transport.data.gouv.fr/resource/sncf-gtfs-rt-trip-updates','rt','','SNCF Voyageurs','SNCF Voyageurs','France entière',['train']],
