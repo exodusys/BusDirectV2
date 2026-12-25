@@ -216,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-25-00481'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-25-00482'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -287,9 +287,9 @@ const bdHasTiles=()=>{ try{ const d=JSON.parse(localStorage.getItem('bd_dests')|
    selon durée Sources via l'intercepteur), seulement quand la destination, le
    couloir ou la recherche toutes sources l'exige : parcours local inchangé. */
 const bdFullMemo=new Map();
-async function bdFullList(k){
+async function bdFullList(k,fresh){
   let p=bdFullMemo.get(k);
-  if(!p){ p=(async()=>{ const r=await r2fetchDirectOnce(k,true); if(!r||!r.ok) return null;
+  if(!p){ p=(async()=>{ const r=await r2fetchDirectOnce(k,true,fresh); /* v482 : fresh = relecture forcée une fois/heure max (cibles expirées), sinon cache téléphone */ if(!r||!r.ok) return null;
       const j=await r.json().catch(()=>null); return Array.isArray(j)?j:null })().catch(()=>null);
     bdFullMemo.set(k,p); p.then(v=>{ if(!v&&bdFullMemo.get(k)===p) bdFullMemo.delete(k) }); }
   return p;
@@ -339,9 +339,9 @@ async function bdRegionLoad(){
     if(!pts.length) return null;
     const sig=pts.map(p=>p.lat.toFixed(3)+','+p.lon.toFixed(3)).sort().join(';');
     let byCc=null, searchList=null, binSizes={}, binOff={}; /* v455 : positions régions dans le bundle */ /* v420 : tailles groupés publiées, choix pays/régions sans appel */
-    try{ const m=JSON.parse(localStorage.getItem('bd_country_targets')||'null'); if(m&&m.sig===sig&&m.v===455){ byCc=m.byCc; binSizes=m.binSizes||{}; binOff=m.binOff||{} } }catch{} /* v351 : ancienne correspondance par bbox fausse, jetée */
+    try{ const m=JSON.parse(localStorage.getItem('bd_country_targets')||'null'); if(m&&m.sig===sig&&m.v===482&&Date.now()-(m.at||0)<3600e3){ byCc=m.byCc; binSizes=m.binSizes||{}; binOff=m.binOff||{} } /* v482 : correspondance relue au plus 1 fois/heure, sinon une republication (tracés exacts v470) ne voyait jamais le téléphone : tailles périmées, aucun contrôle ne se déclenchait, « mis à jour et rien changé » Sierne 25.12 */ }catch{} /* v351 : ancienne correspondance par bbox fausse, jetée */
     if(!byCc){
-      const list=await bdFullList('pub/search.json'); if(!list) return null; /* v435 : idem */
+      const list=await bdFullList('pub/search.json',true); if(!list) return null; /* v435 : idem ; v482 : liste fraîche, tailles groupés à jour */
       searchList=list; byCc={}; for(const x of list||[]) if(x.c&&x.bin){ binSizes[String(x.c).toUpperCase()]=x.bin; if(x.bin.o) binOff[String(x.c).toUpperCase()]=x.bin.o }
       const hasRegs=(list||[]).some(x=>Array.isArray(x.regs)); /* v351 : voir bdCountryLoad, bbox fausses */
       for(const x of list||[]){ const b=x.bbox; if(!x.c) continue;
@@ -350,7 +350,7 @@ async function bdRegionLoad(){
           if(ok){ const cc=String(x.c).toUpperCase();
             (byCc[cc]=byCc[cc]||[]); if(!byCc[cc].includes(rk)) byCc[cc].push(rk); } } }
       if(!Object.keys(byCc).length) return null;
-      try{ localStorage.setItem('bd_country_targets',JSON.stringify({sig,byCc,binSizes,binOff,v:455})) }catch{}
+      try{ localStorage.setItem('bd_country_targets',JSON.stringify({sig,byCc,binSizes,binOff,v:482,at:Date.now()})) }catch{}
     }
     const sections=new Map(), files={}; let absorbAt=0, absorbHead=null, absorbLen=0; /* v464 : contrôle du commun reçu (taille, sections) */
     const absorb=async buf=>{
@@ -405,6 +405,19 @@ async function bdRegionLoad(){
         if(r&&r.status===404) markAbsent(k);
         if(r&&r.ok&&await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false)) return true;
         return false };
+      /* v482 : région ancienne gardée dans le téléphone (durée Sources) alors qu'une republication
+         a réécrit les tracés : taille différente de celle publiée dans search.json (fraîche, relue
+         au plus 1 fois/heure) = relecture forcée UNE fois, cache remplacé. Avant, seul le commun
+         était contrôlé et les tailles de référence n'expiraient jamais : Sierne gardait l'ancien
+         tracé simplifié après la mise à jour Adresses & lieux du 25.12. */
+      const fetchRegion=async rk=>{ const k='pub/region/'+cc+'_'+rk+'.bin', expect=+(binSizes[cc]?.r?.[rk]||0);
+        const ok=await fetchBin(k);
+        if(ok&&expect>0&&absorbLen>0&&absorbLen!==expect){ try{ window.bdLog&&bdLog('groupé région '+cc+'_'+rk+' incohérent (taille '+absorbLen+' ≠ publiée '+expect+'), relecture forcée');
+          await window.bdForgetR2(r2url(k)).catch(()=>{});
+          const r=await fetch(r2url(k),{mode:'cors',credentials:'omit',cache:'reload'}).catch(()=>null);
+          if(r&&r.ok) return await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false);
+        }catch{} }
+        return ok };
       let done=await fetchBin('pub/country/'+cc+'-common.bin');
       if(done){ /* v464 : commun ancien gardé dans le téléphone (durée Sources) alors qu'une republication a ajouté les couleurs : incohérence détectée sans appel (index geo du commun annonce des couleurs mais base absente du commun, ou taille différente de celle publiée dans search.json), relecture forcée UNE fois, cache téléphone remplacé. Cas lignes 20/8 rouges 24.12 21 h 53 malgré commun publié correct (1 905 couleurs). */
         const manH=files[`geo/${cc}/manifest.json`]?.engine?.h, colN=+(files['geo/index.json']?.countries?.[cc]?.colors||0);
@@ -445,10 +458,10 @@ async function bdRegionLoad(){
               bundled=got===want.length; if(bundled) try{ localStorage.setItem('bd_multirange','1') }catch{} }
             else { try{ await r.body?.cancel() }catch{} if(r.status===200) try{ localStorage.setItem('bd_multirange','0') }catch{} }
           }catch{} }
-        if(!bundled) for(const rk of rks) await fetchBin('pub/region/'+cc+'_'+rk+'.bin');
-        else for(const rk of rks) if(!want.includes(rk)) await fetchBin('pub/region/'+cc+'_'+rk+'.bin'); }
+        if(!bundled) for(const rk of rks) await fetchRegion(rk);
+        else for(const rk of rks) if(!want.includes(rk)) await fetchRegion(rk); }
       else { let doneRegions=0;
-        for(const rk of rks) if(await fetchBin('pub/region/'+cc+'_'+rk+'.bin')) doneRegions++;
+        for(const rk of rks) if(await fetchRegion(rk)) doneRegions++;
         if(doneRegions<rks.length) await fetchBin('pub/country/'+cc+'.bin'); }
     }
     if(!sections.size) return null;
@@ -529,7 +542,7 @@ async function r2fetchDirect(k){
     return new Response(m.buf.slice(0),{status:m.status||404,headers:{'Content-Type':m.ct,'Content-Length':String(m.buf.byteLength)}}); }
   return r2fetchDirectOnce(k);
 }
-async function r2fetchDirectOnce(k,full){
+async function r2fetchDirectOnce(k,full,fresh){
   if(!full&&bdStart&&bdStart.files&&bdStart.files[k]!==undefined&&(k==='pub/feeds.json'||k==='pub/search.json'||k==='geo/index.json')){ /* v349 : déjà dans le fichier régional, aucun appel R2 en plus ; v435 : full = liste complète directe, copie filtrée du groupé ignorée */
     return new Response(JSON.stringify(bdStart.files[k]),{status:200,headers:{'Content-Type':'application/json'}}); }
   if(window.bdRegionSections&&window.bdRegionSections.has(k)){
@@ -542,7 +555,7 @@ async function r2fetchDirectOnce(k,full){
   for(let a=0;a<4;a++){
     await r2Slot();
     try{
-      const r=await f0(r2url(k),{mode:'cors',credentials:'omit',cache:'default'});
+      const r=await f0(r2url(k),{mode:'cors',credentials:'omit',cache:fresh?'reload':'default'}); /* v482 */
       if(r.status===429||r.status>=500) lastErr=new Error('HTTP '+r.status); else return r;
     } catch(e){ lastErr=e } finally{ r2Free() }
     await new Promise(r=>setTimeout(r,400*(a+1)*(a+1)));
@@ -3517,7 +3530,7 @@ function drawItinerary(it){ /* v422 : jamais de redessin complet pendant un zoom
   const src={type:'FeatureCollection',features:feats}; routeLinesLL=feats.map(f=>f.geometry.coordinates);
   if(mlMap.getSource('route')) mlMap.getSource('route').setData(src);
   else{
-    mlMap.addSource('route',{type:'geojson',data:src});
+    mlMap.addSource('route',{type:'geojson',tolerance:0,data:src}) /* v482 : tous les sommets dessinés, MapLibre ne simplifie plus les virages (Sierne 25.12) */;
     mlMap.addLayer({id:'route-casing',type:'line',source:'route',filter:['all',['==','walk',0],['!=','dev',1]],paint:{'line-color':'#fff','line-width':9},layout:{'line-cap':'round','line-join':'round'}});
     mlMap.addLayer({id:'route-line',type:'line',source:'route',filter:['all',['==','walk',0],['!=','dev',1]],paint:{'line-color':['get','color'],'line-width':6},layout:{'line-cap':'round','line-join':'round'}});
     mlMap.addLayer({id:'route-dev-casing',type:'line',source:'route',filter:['==','dev',1],paint:{'line-color':'#fff','line-width':9,'line-dasharray':[1.4,1]},layout:{'line-cap':'butt','line-join':'round'}});
@@ -3526,7 +3539,7 @@ function drawItinerary(it){ /* v422 : jamais de redessin complet pendant un zoom
     mlMap.addLayer({id:'route-walk',type:'line',source:'route',filter:['==','walk',1],paint:{'line-color':'#8cc4f2','line-width':['interpolate',['linear'],['zoom'],12,2.5,16,4.5,19,7]},layout:{'line-cap':'round','line-join':'round'}});    
   }
   if(!mlMap.getSource('walkto')){
-    mlMap.addSource('walkto',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
+    mlMap.addSource('walkto',{type:'geojson',tolerance:0,data:{type:'FeatureCollection',features:[]}});
     mlMap.addLayer({id:'walkto-casing',type:'line',source:'walkto',paint:{'line-color':'#ffffff','line-width':['interpolate',['linear'],['zoom'],12,4,16,7,19,10]},layout:{'line-cap':'round','line-join':'round'}});
     mlMap.addLayer({id:'walkto',type:'line',source:'walkto',paint:{'line-color':'#8cc4f2','line-width':['interpolate',['linear'],['zoom'],12,2.5,16,4.5,19,7]},layout:{'line-cap':'round','line-join':'round'}});
   }
@@ -4203,7 +4216,7 @@ function drawApproach(trip,p,ft){ // trait d'approche : du véhicule jusqu'à mo
         else { apprTotal=0; for(let i=1;i<line.length;i++) apprTotal+=kmDist(line[i-1],line[i]); apprKb=apprTotal }
         const data={type:'Feature',properties:{},geometry:{type:'LineString',coordinates:line}};
         if(src) src.setData(data);
-        else mlMap.addSource('approach',{type:'geojson',lineMetrics:true,data});
+        else mlMap.addSource('approach',{type:'geojson',tolerance:0,lineMetrics:true,data}) /* v482 idem approche */;
         if(!mlMap.getLayer('approach')) mlMap.addLayer({id:'approach',type:'line',source:'approach',paint:{'line-color':color,'line-gradient':apprGradient(color,0),'line-width':4,'line-opacity':.9},layout:{'line-cap':'round','line-join':'round'}},mlMap.getLayer('stops-minor')?'stops-minor':undefined);
       }
       const prog=apprKb&&vehKm!=null&&vehKmTrip===trip?(vehKm>=apprKb?1:vehKm/(apprTotal||apprKb)):(trip.cum&&apprTotal?trip.cum[iv]/apprTotal:iv/Math.max(1,ib));
