@@ -860,10 +860,13 @@
         return json({ ok: !ko, message: ko ? 'En file, mais le workflow n\'a pas démarré : ' + ko : 'Mise à jour de ' + f.name + ' lancée sur GitHub Actions' });
       }
       await CFG.put('only_pending', '[]'); /* v383 : mise à jour générale, plus d'exclusivité */
+      const forceAll = url.searchParams.get('force') === '1'; /* v480 : bouton Tout réindexer (forcé), même sources inchangées */
+      const ids = (await getConfig()).filter((f) => f.kind === 'static').map((f) => f.id);
+      if (forceAll) await CFG.put('force_pending', JSON.stringify(ids));
       await publish(); // génère aussi les moteurs combinés manquants, sans attendre GitHub
-      await queue((await getConfig()).filter((f) => f.kind === 'static').map((f) => f.id));
+      await queue(ids);
       const ko = await kickIndex();
-      return json({ ok: !ko, message: ko ? 'En file, mais le workflow n\'a pas démarré : ' + ko : 'Mise à jour confiée à GitHub Actions' });
+      return json({ ok: !ko, message: ko ? 'En file, mais le workflow n\'a pas démarré : ' + ko : (forceAll ? 'Réindexation forcée de toutes les sources confiée à GitHub Actions' : 'Mise à jour confiée à GitHub Actions') });
     }
     if (p.startsWith('/gtfs/')) {
       const o = await B.get(p.slice(1));

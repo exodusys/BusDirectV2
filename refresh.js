@@ -1,4 +1,4 @@
-export const INDEX_FMT = 15; // format de l'index (changer ce nombre provoque une réindexation)
+export const INDEX_FMT = 16; /* v480 : bumpé pour réindexer une fois toutes les sources et recalculer les modes (téléphérique/funiculaire v479), même zip inchangé */
 // Logique de téléchargement / indexation, exécutée par GitHub Actions.
 import { buildSearch, buildIndex } from './gtfs.js';
 import { withAuth } from './auth.js';
@@ -227,7 +227,7 @@ async function refreshInner(env, f, force) {
     const zipTag = zipHead ? (zipHead.httpEtag || '') + ':' + (zipHead.size || 0) : null;
     /* v381 : fichier importé inchangé (même empreinte R2) = pas de réindexation ;
        remplacé à la main = empreinte différente, réindexé même sans forçage. */
-    if (m.indexed && m.zipTag && m.zipTag === zipTag /* v447 : déjà installé = saut immédiat, même bouton explicite ; empreinte absente = un passage pour l'enregistrer */ && curM && curM.fmt === INDEX_FMT && curM.agencies && Object.keys(curM.agencies).length && !(await rtStale(env, f.id))) return { id: f.id, status: 'inchangé' };
+    if (!force && m.indexed && m.zipTag && m.zipTag === zipTag /* v447 : déjà installé = saut immédiat, même bouton explicite ; empreinte absente = un passage pour l'enregistrer */ && curM && curM.fmt === INDEX_FMT && curM.agencies && Object.keys(curM.agencies).length && !(await rtStale(env, f.id))) return { id: f.id, status: 'inchangé' };
     await prog(16, 'Indexation du fichier importé');
     const stats = await build(env, f, prog);
     await putCfgMeta(env, f.id, { indexed: true, zipTag, updated: m.updated || new Date().toISOString() });
@@ -246,7 +246,7 @@ async function refreshInner(env, f, force) {
      HEAD fournisseur avant tout téléchargement. ETag ou Last-Modified identique
      (+ taille si connue) et moteur valide = aucun GET, aucune indexation,
      même bouton Mettre à jour / Préparer / force=oui. */
-  if (installedOk && !needZip && (meta.etag || meta.lastModified)) {
+  if (!force && installedOk && !needZip && (meta.etag || meta.lastModified)) { /* v480 : forçage manuel explicite = aucun saut inchangé */
     try {
       const [hu, hh] = withAuth(f, f.url, { 'User-Agent': 'BusDirect-GTFS-sync' });
       const hr = await fetch(hu, { method: 'HEAD', headers: hh, redirect: 'follow', signal: AbortSignal.timeout(20000) });
@@ -256,8 +256,8 @@ async function refreshInner(env, f, force) {
       if (hr.ok && (sameEtag || sameLm)) { console.log(f.id + ' : déjà installé (HEAD identique), sauté immédiatement'); return { id: f.id, status: 'inchangé' }; }
     } catch {}
   }
-  if (meta.etag && !needZip) h['If-None-Match'] = meta.etag;
-  if (meta.lastModified && !needZip) h['If-Modified-Since'] = meta.lastModified;
+  if (meta.etag && !needZip && !force) h['If-None-Match'] = meta.etag;
+  if (meta.lastModified && !needZip && !force) h['If-Modified-Since'] = meta.lastModified;
   const [fu, fh] = withAuth(f, f.url, h);
   const dl = stall(); /* v384 : timeout d'inactivité, relancé à chaque morceau */
   let r;
@@ -267,10 +267,10 @@ async function refreshInner(env, f, force) {
   if (r.status === 401 || r.status === 403) return early({ id: f.id, status: 'erreur ' + r.status + ' : clé API manquante ou refusée' });
   if (r.status === 304) {
     const m = await getIdxMeta(env, f.id); /* v384 : déjà lu par rtStale */
-    if (m && m.fmt === INDEX_FMT && !stale) return early({ id: f.id, status: 'inchangé' });
+    if (!force && m && m.fmt === INDEX_FMT && !stale) return early({ id: f.id, status: 'inchangé' });
   }
   if (r.status === 304 && !meta.nozip) { dl.stop(); const stats = await build(env, f, prog); return { id: f.id, status: 'indexé', ...stats }; }
-  if (r.status === 304) return early({ id: f.id, status: 'inchangé' });
+  if (r.status === 304 && !force) return early({ id: f.id, status: 'inchangé' });
   if (!r.ok) return early({ id: f.id, status: 'erreur ' + r.status });
   // R2 exige une longueur connue : flux de longueur fixe si le serveur la donne, sinon lecture complète
   const len = +r.headers.get('Content-Length') || 0, enc = r.headers.get('Content-Encoding');
@@ -343,7 +343,7 @@ async function refreshInner(env, f, force) {
       }
     } catch {}
   }
-  if (zipHash && meta.zipHash === zipHash && !stale) { /* v447 : empreinte identique = saut, même forcé */
+  if (!force && zipHash && meta.zipHash === zipHash && !stale) { /* v447 : empreinte identique = saut, même forcé */
     const mm = await getIdxMeta(env, f.id); /* v384 : meta partagé */
     if (mm && mm.fmt === INDEX_FMT && mm.agencies && Object.keys(mm.agencies).length) {
       await putCfgMeta(env, f.id, { ...meta, etag: r.headers.get('ETag') || meta.etag, lastModified: r.headers.get('Last-Modified') || meta.lastModified, zipHash, zipLen: len || body.byteLength || meta.zipLen || 0, nozip: true });
@@ -398,8 +398,9 @@ export async function runBatch(env, opt = {}) {
   /* v383 : bouton « Mettre à jour » d'une source = cette source uniquement,
      même si d'autres sont dues selon la fréquence Sources */
   const onlyPend = JSON.parse((await env.CFG.get('only_pending').catch(() => null)) || '[]').filter((id) => byId.has(id));
+  const forcePend = new Set(JSON.parse((await env.CFG.get('force_pending').catch(() => null)) || '[]').filter((id) => byId.has(id))); /* v480 : bouton Tout réindexer (forcé) */
   if (onlyPend.length) await env.CFG.put('only_pending', '[]');
-  const todo = onlyPend.length ? onlyPend : opt.forceAll ? feeds.map((f) => f.id) /* v381 : forçage manuel (workflow, force=oui) : tout, même inchangé */ : [...new Set([...pending.filter((id) => byId.has(id)),
+  const todo = onlyPend.length ? onlyPend : opt.forceAll ? feeds.map((f) => f.id) : forcePend.size ? [...new Set([...forcePend, ...pending.filter((id) => byId.has(id))])] /* v381 : forçage manuel (workflow, force=oui) : tout, même inchangé */ : [...new Set([...pending.filter((id) => byId.has(id)),
     ...feeds.filter((f) => !st[f.id]).map((f) => f.id),
     ...feeds.filter((f) => st[f.id] && !st[f.id].running && st[f.id].fmt !== INDEX_FMT && !/^erreur/.test(st[f.id].status || '')).map((f) => f.id), // ancien format d'index
     ...feeds.filter((f) => st[f.id] && !st[f.id].running && st[f.id].fmt === INDEX_FMT && st[f.id].search == null && !/^erreur/.test(st[f.id].status || '')).map((f) => f.id), // fichier de recherche des arrêts à créer
@@ -418,13 +419,14 @@ export async function runBatch(env, opt = {}) {
       if (Date.now() - t0 > MAX_MS) return; // le reste passera au prochain passage
       if (+((await env.CFG.get('stop')) || 0) > t0) return; // arrêt demandé depuis sources.html
       const id = lot[next++];
-      const r = await refreshOne(env, byId.get(id), !!opt.forceAll || pending.includes(id)); res.push(r); done.push(id);
+      const r = await refreshOne(env, byId.get(id), !!opt.forceAll || forcePend.has(id)); /* v480 : pending seul ne force plus, sinon Tout mettre à jour perdrait le saut inchangé */ res.push(r); done.push(id);
       const err = /^erreur/.test(r.status || '');
       await P.set(id, { state: err ? 'error' : 'done', pct: 100, step: r.status, phase: err ? 'erreur' : 'terminé', endedAt: Date.now(), error: err ? r.status : null, stops: r.stops ?? null, trips: r.trips ?? null }, true); /* v445 */
     }
   };
   await Promise.all([...Array(Math.min(PAR, lot.length || 1))].map(lane));
   const left = JSON.parse((await env.CFG.get('pending')) || '[]').filter((id) => !done.includes(id));
+  await env.CFG.put('force_pending', JSON.stringify([...forcePend].filter((id) => !done.includes(id)))); /* v480 */
   await env.CFG.put('lock', '0');
   await env.CFG.put('pending', JSON.stringify(left));
   const prev = JSON.parse((await env.CFG.get('lastRun')) || 'null');

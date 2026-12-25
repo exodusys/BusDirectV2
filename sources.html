@@ -110,6 +110,7 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <div class="row">
       <button id="iRefresh">Actualiser</button>
       <button class="pri" id="iAll">Tout mettre à jour</button>
+      <button id="iForce" title="Réindexer toutes les sources même inchangées (recalcule aussi les modes téléphérique/funiculaire)">🔄 Tout réindexer (forcé)</button>
       <button id="iStop" style="border-color:#ef4444;color:#ef4444">⏹ Arrêter</button>
       <button id="iPubTest" title="Vérifier que l’app peut lire le compartiment public R2 (règle CORS)">🔍 Tester R2 public</button>
       <button id="iPurge" title="Supprimer les index, copies temps réel et fichiers orphelins de R2" style="border-color:#ef4444;color:#ef4444">🗑️ Nettoyer</button>
@@ -1858,6 +1859,10 @@ $('iPubTest').onclick=async()=>{
   }catch(e){ log('Erreur : '+e.message) }
 };
 $('iRefresh').onclick=()=>{ if(confirm('Actualiser la liste des sources installées ?')) loadInst() }; /* v383 : confirmation aussi pour Actualiser */$('iq').oninput=renderInst;
+$('iForce').onclick=async()=>{ /* v480 : forçage GTFS manuel clair, aucun saut inchangé */
+  if(!confirm('Tout réindexer de force ?\n\nToutes les sources GTFS installées seront retéléchargées et réindexées, même inchangées, modes téléphérique/funiculaire recalculés. Ça peut prendre longtemps pour les gros pays.'))return;
+  try{const r=await fetch(LS('wurl')+'/refresh?force=1',{method:'POST',headers:auth()});const j=await r.json().catch(()=>({}));log(r.ok&&j.ok!==false?'Réindexation forcée lancée.':'Erreur : '+(j.message||r.status+' (jeton ?)'));setTimeout(loadInst,8000)}catch(e){log('Erreur : '+e.message)}
+};
 $('iAll').onclick=async()=>{ /* v383 : confirmation avant mise à jour générale */
   if(!confirm('Mettre à jour toutes les sources installées ?\n\nChaque source GTFS sera vérifiée et réindexée si elle a changé. Ça peut prendre longtemps pour les gros pays.'))return;
   try{const r=await fetch(LS('wurl')+'/refresh',{method:'POST',headers:auth()});log(r.ok?'Mise à jour générale lancée.':'Erreur '+r.status+' (jeton ?)');setTimeout(loadInst,8000)}catch(e){log('Erreur : '+e.message)}
