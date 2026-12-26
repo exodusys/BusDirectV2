@@ -221,7 +221,11 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
      deux chaussées séparées ou un sens unique (écarts de 10 m et plus) gardent leurs deux tracés → toujours du bon côté */
   const dSeg = (p, a, b) => { const r = Math.PI / 180, kx = Math.cos(p[1] * r) * 111320, ky = 111320, ax = (a[0] - p[0]) * kx, ay = (a[1] - p[1]) * ky, bx = (b[0] - p[0]) * kx, by = (b[1] - p[1]) * ky, dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy; let t = L ? -(ax * dx + ay * dy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t; return Math.hypot(ax + t * dx, ay + t * dy); };
   const near = (A, Bp, tol) => { for (const p of A) { let m = Infinity; for (let i = 1; i < Bp.length && m > tol; i++) m = Math.min(m, dSeg(p, Bp[i - 1], Bp[i])); if (m > tol) return false; } return true; };
-  const same = (c1, c2r) => { const l1 = len(c1), l2 = len(c2r); if (!l1 || Math.abs(l1 - l2) > Math.max(20, 0.02 * l1)) return false; return near(c1, c2r, 5) && near(c2r, c1, 5); };
+  const bbox = (c) => { let a = 1e9, b = -1e9, d = 1e9, e = -1e9; for (const p of c) { if (p[0] < a) a = p[0]; if (p[0] > b) b = p[0]; if (p[1] < d) d = p[1]; if (p[1] > e) e = p[1]; } return [a, b, d, e]; };
+  const same = (c1, c2r) => { const l1 = len(c1), l2 = len(c2r); if (!l1 || Math.abs(l1 - l2) > Math.max(20, 0.02 * l1)) return false;
+    const A = bbox(c1), Bq = bbox(c2r), T = 6e-5; /* v502 : rejet rapide par boîte englobante (~6 m) avant le test point à point O(n·m) */
+    if (Math.abs(A[0] - Bq[0]) > T || Math.abs(A[1] - Bq[1]) > T || Math.abs(A[2] - Bq[2]) > T || Math.abs(A[3] - Bq[3]) > T) return false;
+    return near(c1, c2r, 5) && near(c2r, c1, 5); };
   let twin = 0;
   for (const [key, [, a, coords]] of best) { const rk = revKey(key), o = rk && best.get(rk);
     if (o && rk < key && same(coords, o[2].slice().reverse())) { twin++; continue; } // l'autre sens (déjà gardé) sert pour celui-ci

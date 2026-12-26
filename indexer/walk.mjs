@@ -34,7 +34,7 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
   await run('osmium', ['tags-filter', pbf, `w/highway=${HW}`, 'w/railway=platform', 'w/public_transport=platform', 'n/highway=elevator', '-t', '-f', 'pbf,compress=lz4', '-o', f, '--overwrite']); /* v430 : -t retire les étiquettes des nœuds référencés ; v425 avait mis -R (--omit-referenced) qui SUPPRIME ces nœuds : les chemins perdaient leur géométrie, Suisse publiée avec 3 tronçons à pied le 24.12 à 04 h 02 */
   prog(25, 'chemins à pied : lecture');
   const ways = [], elev = [], K = (a, b) => (a + 9e6) * 4e7 + (b + 1.8e7); let n = 0, seen = 0; /* v430 : seen = tronçons exportés par osmium, avant tout filtre */
-  const ch = spawn('osmium', ['export', f, '-f', 'geojsonseq', '--geometry-types=linestring,point', '-x', 'print_record_separator=false', '-o', '-'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const ch = spawn('osmium', ['export', f, '-f', 'geojsonseq', '--geometry-types=linestring,point', '-x', 'print_record_separator=false', '-o', '-'], { stdio: ['ignore', 'pipe', 'inherit'] }); ch.stdout._readableState.highWaterMark = 1 << 20; /* v502 */
   for await (const line of createInterface({ input: ch.stdout })) {
     if (!line) continue; let ft; try { ft = JSON.parse(line); } catch { continue; }
     const p = ft.properties || {}, g = ft.geometry?.coordinates; if (ft.geometry?.type !== 'Point') seen++; /* v430 */

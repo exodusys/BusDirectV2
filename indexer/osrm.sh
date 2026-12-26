@@ -15,9 +15,15 @@ mkdir -p "$D/car" "$D/rail" "$D/free"
 # ne voit plus qu'une fraction du fichier.
 SZ0=$(stat -c%s "$D/map.osm.pbf" 2>/dev/null || echo 0)
 SRC="$D/map.osm.pbf"
-if [ "$SZ0" -gt 600000000 ] && command -v osmium >/dev/null 2>&1; then
+# v502 : seuil 600 Mo -> 50 Mo. La Suisse (550 Mo) extrayait 3 profils OSRM sur
+# l'extrait complet (bâtiments/adresses/POI parsés 3 fois pour rien). Le filtre
+# garde tout ce que les profils lisent : voies, rails, téléphériques, ferries,
+# restrictions, barrières et quais (nœuds référencés gardés avec leurs tags,
+# jamais -R) ; même filtre déjà utilisé pour les gros pays depuis v488.
+if [ "$SZ0" -gt 50000000 ] && command -v osmium >/dev/null 2>&1; then
   if osmium tags-filter -o "$D/map-routes.osm.pbf" --overwrite "$D/map.osm.pbf" \
-      nwr/highway nwr/railway nwr/aerialway nwr/route=ferry \
+      nwr/highway nwr/railway nwr/aerialway nwr/route=ferry nwr/barrier \
+      nwr/man_made=pier nwr/public_transport=platform \
       r/type=restriction r/type=route 2>/dev/null && [ -s "$D/map-routes.osm.pbf" ]; then
     SRC="$D/map-routes.osm.pbf"; echo "OSRM $CC : extrait filtré voies seules ($(stat -c%s "$SRC") octets contre $SZ0)"
   else echo "OSRM $CC : filtrage voies impossible, extrait complet utilisé" >&2; fi
@@ -92,7 +98,12 @@ check_server() { # $1 nom conteneur, $2 port, $3 libellé
   done
   echo "OSRM $CC : serveur $3 sans réponse après 120 s" >&2; return 1
 }
-check_server "osrm-car-$CC" "$PCAR" bus || exit 1
-if [ ! -f "$D/rail.unavailable" ]; then check_server "osrm-rail-$CC" "$PRAIL" rail || touch "$D/rail.unavailable"; fi
-if [ ! -f "$D/free.unavailable" ]; then check_server "osrm-free-$CC" "$PFREE" libre || touch "$D/free.unavailable"; fi
+# v502 : contrôles de santé des 3 serveurs en parallèle
+check_server "osrm-car-$CC" "$PCAR" bus & HC=$!
+HR=""; HF=""
+if [ ! -f "$D/rail.unavailable" ]; then check_server "osrm-rail-$CC" "$PRAIL" rail & HR=$!; fi
+if [ ! -f "$D/free.unavailable" ]; then check_server "osrm-free-$CC" "$PFREE" libre & HF=$!; fi
+wait $HC || exit 1
+[ -z "$HR" ] || wait $HR || touch "$D/rail.unavailable"
+[ -z "$HF" ] || wait $HF || touch "$D/free.unavailable"
 echo "OSRM $CC prêt (bus :$PCAR$([ -f "$D/rail.unavailable" ] && echo ', rail indisponible' || echo ", rail :$PRAIL")$([ -f "$D/free.unavailable" ] && echo ', libre indisponible'))"
