@@ -216,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-26-00500'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-26-00502'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -385,11 +385,11 @@ async function bdRegionLoad(){
        fichier voulu, la liste est relue une fois pour vérifier (aucun appel sinon). */
     const clearAbsentFromSearch=list=>{ let changed=false;
       for(const x of list||[]){ if(!x.c||!Array.isArray(x.regs)||!x.regs.length) continue; const cc=String(x.c).toUpperCase();
-        for(const k of ['pub/country/'+cc+'.bin',...x.regs.map(rk=>'pub/region/'+cc+'_'+rk+'.bin')])
+        for(const k of ['pub/country/'+cc+'.bin','pub/country/'+cc+'-common.bin','pub/country/'+cc+'-regions.bin']) /* v501 : bundle canonique, pub/region supprimé */
           if(absent[k]){ delete absent[k]; changed=true } }
       if(changed) try{ localStorage.setItem('bd_region_absent',JSON.stringify(absent)) }catch{} };
     if(searchList) clearAbsentFromSearch(searchList);
-    else if(Object.entries(byCc).some(([cc,rks])=>rks.some(rk=>isAbsent('pub/region/'+cc+'_'+rk+'.bin')))){ /* v420 : régions gardées */
+    else if(Object.keys(byCc).some(cc=>isAbsent('pub/country/'+cc+'-regions.bin'))){ /* v501 */
       clearAbsentFromSearch(await bdFullList('pub/search.json').catch(()=>null)); } /* v435 : idem */
     const markAbsent=k=>{ absent[k]=Date.now(); try{ localStorage.setItem('bd_region_absent',JSON.stringify(absent)) }catch{} };
     for(const [cc,rks] of Object.entries(byCc)){
@@ -410,14 +410,28 @@ async function bdRegionLoad(){
          au plus 1 fois/heure) = relecture forcée UNE fois, cache remplacé. Avant, seul le commun
          était contrôlé et les tailles de référence n'expiraient jamais : Sierne gardait l'ancien
          tracé simplifié après la mise à jour Adresses & lieux du 25.12. */
-      const fetchRegion=async rk=>{ const k='pub/region/'+cc+'_'+rk+'.bin', expect=+(binSizes[cc]?.r?.[rk]||0);
-        const ok=await fetchBin(k);
-        if(ok&&expect>0&&absorbLen>0&&absorbLen!==expect){ try{ window.bdLog&&bdLog('groupé région '+cc+'_'+rk+' incohérent (taille '+absorbLen+' ≠ publiée '+expect+'), relecture forcée');
-          await window.bdForgetR2(r2url(k)).catch(()=>{});
-          const r=await fetch(r2url(k),{mode:'cors',credentials:'omit',cache:'reload'}).catch(()=>null);
-          if(r&&r.ok) return await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false);
-        }catch{} }
-        return ok };
+      /* v501 (Chris : « Supprimer les copies R2 ») : plus aucun fichier
+         pub/region individuel, la région est lue en Range dans le bundle
+         canonique pub/country/<cc>-regions.bin (positions bin.o de
+         pub/search.json, relue une fois si absentes de la correspondance
+         gardée). Région reçue gardée dans le cache téléphone sous son
+         nom habituel, visite chaude inchangée. */
+      const fetchRegion=async rk=>{
+        let off=(binOff[cc]||{})[rk];
+        if(!Array.isArray(off)){ const list=await bdFullList('pub/search.json',true).catch(()=>null);
+          for(const x of list||[]) if(x.c&&x.bin){ const c2=String(x.c).toUpperCase(); binSizes[c2]=x.bin; if(x.bin.o) binOff[c2]=x.bin.o }
+          off=(binOff[cc]||{})[rk]; }
+        if(!Array.isArray(off)) return false;
+        try{ const r=await fetch(r2url('pub/country/'+cc+'-regions.bin'),{mode:'cors',credentials:'omit',headers:{Range:'bytes='+off[0]+'-'+(off[0]+off[1]-1)}});
+          if(r.status===404) markAbsent('pub/country/'+cc+'-regions.bin');
+          if(r.status!==206&&r.status!==200){ try{ await r.body?.cancel() }catch{} return false }
+          const buf=new Uint8Array(await r.arrayBuffer()), base=r.status===206?off[0]:0;
+          const sec=buf.subarray(off[0]-base,off[0]-base+off[1]);
+          if(sec.length!==off[1]) return false;
+          const ok=await absorb(sec.slice()).catch(()=>false);
+          if(ok) try{ const c=await caches.open('bd-small'); await c.put(r2url('pub/region/'+cc+'_'+rk+'.bin'),new Response(sec.slice(),{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now()),'X-BD-Whole':'1'}})) }catch{}
+          return ok;
+        }catch{ return false } };
       let done=await fetchBin('pub/country/'+cc+'-common.bin');
       if(done){ /* v464 : commun ancien gardé dans le téléphone (durée Sources) alors qu'une republication a ajouté les couleurs : incohérence détectée sans appel (index geo du commun annonce des couleurs mais base absente du commun, ou taille différente de celle publiée dans search.json), relecture forcée UNE fois, cache téléphone remplacé. Cas lignes 20/8 rouges 24.12 21 h 53 malgré commun publié correct (1 905 couleurs). */
         const manH=files[`geo/${cc}/manifest.json`]?.engine?.h, colN=+(files['geo/index.json']?.countries?.[cc]?.colors||0);
@@ -499,14 +513,20 @@ window.bdMapGrouped=async(cc,rk)=>{ if(!cc||!rk) return false;
   await bdStartLoad().catch(()=>null); /* v418 : couverture voisines pas encore connue si la carte part avant le groupé : second appel région évité */
   if(window.bdGroupedCover&&window.bdGroupedCover.has(cc+'_'+rk)) return true; /* v416 : région déjà embarquée (voisines du groupé chargé), aucun second appel région */ /* v410 : groupé Adresses & lieux aussi carte désactivée (recherche, position) */
   const k=cc+'_'+rk; if(bdMapGroupedP.has(k)) return bdMapGroupedP.get(k);
-  const p=(async()=>{ try{ const r=await r2fetchDirect('pub/region/'+k+'.bin'); if(!r||!r.ok) return false;
-    const buf=new Uint8Array(await r.arrayBuffer()); if(buf.length<4) return false;
+  const p=(async()=>{ try{ /* v501 : région traversée lue en Range dans le bundle canonique, pub/region supprimé */
+    const list=await bdFullList('pub/search.json').catch(()=>null);
+    let off=null; for(const x of list||[]) if(String(x.c||'').toUpperCase()===cc&&x.bin?.o?.[rk]) off=x.bin.o[rk];
+    if(!Array.isArray(off)) return false;
+    const r=await fetch(r2url('pub/country/'+cc+'-regions.bin'),{mode:'cors',credentials:'omit',headers:{Range:'bytes='+off[0]+'-'+(off[0]+off[1]-1)}});
+    if(r.status!==206&&r.status!==200){ try{ await r.body?.cancel() }catch{} return false }
+    const all=new Uint8Array(await r.arrayBuffer()), base=r.status===206?off[0]:0;
+    const buf=all.subarray(off[0]-base,off[0]-base+off[1]); if(buf.length!==off[1]||buf.length<4) return false;
     const hl=new DataView(buf.buffer,buf.byteOffset).getUint32(0);
-    const head=JSON.parse(new TextDecoder().decode(buf.subarray(4,4+hl))), base=4+hl;
+    const head=JSON.parse(new TextDecoder().decode(buf.subarray(4,4+hl))), bbase=4+hl;
     window.bdRegionSections=window.bdRegionSections||new Map();
-    for(const [kk,[off,len]] of Object.entries(head.sections||{}))
-      if(!window.bdRegionSections.has(kk)){ window.bdRegionSections.set(kk,buf.subarray(base+off,base+off+len));
-        if(/^geo\/EU\/colors-[A-Z]{2}\.json\.(br|gz)$/.test(kk)&&window.bdEuColorsMerge) window.bdEuColorsMerge(kk); } try{window.bdColorsReady&&window.bdColorsReady()}catch{} /* v462 */ /* v411 : couleurs Europe du pays traversé fusionnées dès l'arrivée du groupé, même appel */
+    for(const [kk,[o,len]] of Object.entries(head.sections||{}))
+      if(!window.bdRegionSections.has(kk)){ window.bdRegionSections.set(kk,buf.subarray(bbase+o,bbase+o+len));
+        if(/^geo\/EU\/colors-[A-Z]{2}\.json\.(br|gz)$/.test(kk)&&window.bdEuColorsMerge) window.bdEuColorsMerge(kk); } try{window.bdColorsReady&&window.bdColorsReady()}catch{} /* v462 */
     return true }catch{ return false } })();
   bdMapGroupedP.set(k,p); p.then(v=>{ if(!v&&bdMapGroupedP.get(k)===p) bdMapGroupedP.delete(k) }); return p }; /* v434 : échec du groupé à froid non gardé pour la visite, réessai au prochain besoin (dédupliqué, un seul appel groupé) */
 async function gunzipBytes(u){ try{ return new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) }catch{ return u } }

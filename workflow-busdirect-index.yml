@@ -85,9 +85,14 @@ jobs:
           key: ${{ runner.os }}-npm-busdirect-client-s3-v1
           restore-keys: ${{ runner.os }}-npm-busdirect-
       - name: Installer osmium et le client R2
+        # v502 : apt, npm et l'image OSRM en parallèle (avant : tout en série,
+        # puis docker pull au premier pays)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool unzip
-          npm install --no-save --no-package-lock @aws-sdk/client-s3
+          (sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool unzip) & A=$!
+          npm install --no-save --no-package-lock @aws-sdk/client-s3 & N=$!
+          docker pull -q ghcr.io/project-osrm/osrm-backend:v5.27.1 >/dev/null 2>&1 & D=$!
+          wait $A; RA=$?; wait $N; RN=$?; wait $D || true
+          [ $RA = 0 ] && [ $RN = 0 ]
       - name: Préparer les adresses, lieux et POI
         run: node --max-old-space-size=8192 indexer/geo.mjs # v489 : tas borné, RAM laissée à OSRM/osmium (runner 16 Go)
         env:

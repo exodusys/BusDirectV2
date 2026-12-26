@@ -143,7 +143,7 @@ export async function publishPub(env) {
     ...[...new Set(statics.map(ccOf).filter((c) => /^[A-Z]{2}$/.test(c)))].map((cc) => `geo/${cc}/manifest.json`),
     ...statics.filter((f) => /^[A-Z]{2}$/.test(ccOf(f))).map((f) => `geo/${ccOf(f)}/pfaedle/${f.id}/shapes-index.json.br`)];
   const gsetSig = JSON.parse((await env.CFG.get('settings').catch(() => null)) || '{}');
-  const sigOf = (heads) => 'v455|' /* v455 : bundle régions Range multiple + positions search */ + '|' + 'v447|' /* v447 : déjà installé sauté par fichier, aucun repassage */ + '|' + 'v444|' /* v444 : garde couleurs pays dans le commun */ + '|' + 'v441|' /* v441 : suppression groupés vérifiée par relecture, signature non enregistrée si reste */ + '|' + 'v440|' /* v440 : réécriture régions geo seules forcée, anciens groupés écrasés, cache stockage invalidé, tailles search réelles */ + '|' + 'v439|' /* v439 : commun pays une fois, régions geo seules, anciens groupés pays supprimés (948 Mo pub/ mesurés le 24.12 : CH régions 549 Mo + CZ 340 Mo + pays 55 Mo) */ + '|' + 'v437|' /* v437 : groupés des pays/régions retirés supprimés, couleurs Europe seulement si cochées */ + '|' + 'v425|' /* v425 : accélération OSM (filtre unique, OSRM parallèle) */ /* v420 : régions gardées (Chris), tailles groupés publiées dans pub/search.json pour choix pays/régions sans appel */ /* v417 : bouton publication manuelle Sources + lancement automatique si signature publiée différente (Chris, remplace la suppression v380) ; v415 : JSON publiés en Brotli 11 (recherche arrêts, start, pays, listes) ; v414 : tout Adresses & lieux, tout Europe, horaires de la semaine courante ET calendrier dans le groupé ; moteur base/commun séparé en Range, aucune duplication du moteur dans les régions */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
+  const sigOf = (heads) => 'v501|' /* v501 : bundle régions canonique, copies geo/o et pub/region supprimées automatiquement à la publication */ + '|' + 'v455|' /* v455 : bundle régions Range multiple + positions search */ + '|' + 'v447|' /* v447 : déjà installé sauté par fichier, aucun repassage */ + '|' + 'v444|' /* v444 : garde couleurs pays dans le commun */ + '|' + 'v441|' /* v441 : suppression groupés vérifiée par relecture, signature non enregistrée si reste */ + '|' + 'v440|' /* v440 : réécriture régions geo seules forcée, anciens groupés écrasés, cache stockage invalidé, tailles search réelles */ + '|' + 'v439|' /* v439 : commun pays une fois, régions geo seules, anciens groupés pays supprimés (948 Mo pub/ mesurés le 24.12 : CH régions 549 Mo + CZ 340 Mo + pays 55 Mo) */ + '|' + 'v437|' /* v437 : groupés des pays/régions retirés supprimés, couleurs Europe seulement si cochées */ + '|' + 'v425|' /* v425 : accélération OSM (filtre unique, OSRM parallèle) */ /* v420 : régions gardées (Chris), tailles groupés publiées dans pub/search.json pour choix pays/régions sans appel */ /* v417 : bouton publication manuelle Sources + lancement automatique si signature publiée différente (Chris, remplace la suppression v380) ; v415 : JSON publiés en Brotli 11 (recherche arrêts, start, pays, listes) ; v414 : tout Adresses & lieux, tout Europe, horaires de la semaine courante ET calendrier dans le groupé ; moteur base/commun séparé en Range, aucune duplication du moteur dans les régions */ + '|' + [feeds, JSON.stringify(statics.map((f) => [f.id, st[f.id]?.search || 0, st[f.id]?.at || ''])), JSON.stringify(regsByCc), 'map:' + (gsetSig.showMapBtn !== false), ...heads].join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + ':' + feeds.length;
   let heads = await poolP(headKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 : pool empreintes 16 */
   let sig = sigOf(heads);
   if ((await env.CFG.get('pub_sig')) === sig) {
@@ -157,7 +157,7 @@ export async function publishPub(env) {
     const ccsCheck = [...new Set([...Object.keys(regsByCc), ...Object.keys(binSigs0)])];
     await poolP(ccsCheck, 8, async (cc) => {
       const entry = binSigs0[cc], expected = entry && typeof entry === 'object' ? entry.regs || [] : null;
-      if (expected) { const have = new Set(regsByCc[cc] || []); for (const rk of expected) if (!have.has(rk)) missing++; }
+      if (expected?.length && !(await env.BUCKET.head(`pub/country/${cc}-regions.bin`).catch(() => null))) missing++; /* v501 : bundle canonique, plus de fichiers régions individuels à contrôler */
       if (!(await env.BUCKET.head(`pub/country/${cc}-common.bin`).catch(() => null))) missing++; /* v439 : commun pays toujours attendu */
     });
     if (!(await env.BUCKET.head('pub/stops.json').catch(() => null))) missing++;
@@ -263,6 +263,13 @@ export async function publishPub(env) {
       if (v) files[k] = v;
     })); // v411 : geo/EU/colors.json n'est plus lu séparément par le téléphone, il est filtré par pays dans chaque groupé ci-dessous
   }
+  /* v501 : pub/region supprimé, la liste des régions vient du manifeste /
+     de l'index geo, et les positions/tailles du bundle de la recherche
+     publiée précédente (réécrites à la fin si un pays est republié). */
+  try { const prevSearch = await readJson('pub/search.json');
+    for (const x of prevSearch || []) { const cc = String(x.c || '').toUpperCase();
+      if (cc && x.bin && !binSizes[cc]?.o) binSizes[cc] = { ...(binSizes[cc] || { r: {} }), ...x.bin, r: { ...(x.bin.r || {}), ...(binSizes[cc]?.r || {}) } }; } } catch {}
+  for (const [cc, v] of Object.entries(geoIndex?.countries || {})) if (cc !== 'EU' && Array.isArray(v?.regs) && v.regs.length) regsByCc[cc] = [...v.regs];
   lap('groupé préparé'); const bundle = JSON.stringify({ v: 1, at: files['pub/settings.json'].at, files }); /* v447 */
   await Promise.all([ /* v447 : déjà installé à l'identique = sauté */
     putJsonIfChanged(env, 'pub/feeds.json', feeds),
@@ -403,6 +410,67 @@ export async function publishPub(env) {
         try { const b = await sliceOf(env, `idx/${id}/o/${ew.HF}.json`, ol); out[`idx/${id}/o/${ew.HF}.json#${ol[0]}-${ol[1]}`] = b; bytes += b.length; }
         catch (e) { ok = false; console.warn(`publication : section horaires ${id} ${name} illisible : ${e.message}`); } } }
     return { sections: out, bytes, ok }; };
+  /* v501 (Chris : « Supprimer les copies R2 », suppression automatique à la
+     publication, aucun bouton manuel) : le bundle régions + le commun sont
+     la copie canonique Adresses & lieux. Les fichiers d'origine geo/<cc>/o/
+     et les groupés régions individuels pub/region/ sont supprimés par la
+     publication après écriture vérifiée du bundle. Une republication sans
+     réindexation geo (nouvelle semaine, réglage Carte, couleurs Europe)
+     relit donc les sections geo dans le bundle/commun existants, au lieu
+     des fichiers d'origine disparus. Origine encore présente (juste après
+     une indexation geo, avant la publication qui suit) = lue en premier. */
+  const parseBin = (buf) => { if (!buf || buf.length < 4) return null;
+    const hl = new DataView(buf.buffer, buf.byteOffset).getUint32(0);
+    if (hl > buf.length - 4) return null;
+    const head = JSON.parse(new TextDecoder().decode(buf.subarray(4, 4 + hl))), out = new Map();
+    for (const [k, [o, l]] of Object.entries(head.sections || {})) out.set(k, buf.subarray(4 + hl + o, 4 + hl + o + l));
+    return out; };
+  const canonCache = new Map();
+  const canonSections = (cc) => { if (!canonCache.has(cc)) canonCache.set(cc, (async () => {
+      const out = new Map();
+      const common = parseBin(await readSection(`pub/country/${cc}-common.bin`));
+      if (common) for (const [k, b] of common) out.set(k, b);
+      const bundle = parseBin(await readSection(`pub/country/${cc}-regions.bin`));
+      if (bundle) for (const rb of bundle.values()) { const secs = parseBin(rb); if (secs) for (const [k, b] of secs) if (!out.has(k)) out.set(k, b); }
+      return out; })().catch(() => new Map()));
+    return canonCache.get(cc); };
+  /* Section geo à embarquer pour un moteur (base ou région) : [clé, octets].
+     Carte ouverte = fichier entier ; carte fermée = tranche main seule.
+     Depuis le bundle, une section déjà réduite à main (#début-longueur)
+     ne peut pas redevenir entière : retour null, publication incomplète
+     nommée par l'appelant, jamais un tracé/marche inventé. */
+  const geoEmbed = async (cc, ent, mapOn) => { if (!ent?.h) return null;
+    const key = `geo/${cc}/o/${ent.h}.bin`, mo = ent.off?.main;
+    const origin = await readSection(key);
+    if (origin) { if (mapOn) return [key, origin];
+      if (mo) return [`${key}#${mo[0]}-${mo[1]}`, origin.subarray(mo[0], mo[0] + mo[1])];
+      return null; }
+    const secs = await canonSections(cc);
+    const full = secs.get(key);
+    if (full) { if (mapOn) return [key, full];
+      if (mo) return [`${key}#${mo[0]}-${mo[1]}`, full.subarray(mo[0], mo[0] + mo[1])];
+      return null; }
+    if (!mapOn && mo) { const sliced = secs.get(`${key}#${mo[0]}-${mo[1]}`);
+      if (sliced) return [`${key}#${mo[0]}-${mo[1]}`, sliced]; }
+    return null; };
+  /* v501 : suppression automatique des copies (voir plus bas), aussi sur
+     le chemin « déjà installé » : une publication interrompue après
+     l'écriture du bundle ne doit pas laisser les copies pour toujours. */
+  const deleteCopies = async (cc, man, regs, mapOn) => {
+    if (!mapOn || !(man?.engine?.h || Object.keys(regs).length)) return;
+    const doomed = new Set();
+    if (man?.engine?.h) doomed.add(`geo/${cc}/o/${man.engine.h}.bin`);
+    for (const r of Object.values(regs)) if (r.h) doomed.add(`geo/${cc}/o/${r.h}.bin`);
+    try { let cur; do { const l = await env.BUCKET.list({ prefix: `pub/region/${cc}_`, cursor: cur, limit: 1000 });
+      for (const o of l.objects || []) doomed.add(o.key); cur = l.truncated ? l.cursor : null; } while (cur); } catch {}
+    const keys = [...doomed]; let bytes = 0, present = 0;
+    await poolP(keys, 16, async (k) => { const h = await env.BUCKET.head(k).catch(() => null); if (h) { present++; bytes += h.size || 0; } });
+    if (!present) return;
+    for (let i = 0; i < keys.length; i += 1000) await env.BUCKET.delete(keys.slice(i, i + 1000)).catch((e) => { incomplete = true; console.warn(`publication : suppression copies ${cc} : ${e.message}`); });
+    let left = 0; await poolP(keys, 16, async (k) => { if (await env.BUCKET.head(k).catch(() => null)) left++; });
+    if (left) { incomplete = true; console.warn(`publication : ${left} copie(s) ${cc} encore sur R2 après suppression`); }
+    else console.log(`publication : copies ${cc} supprimées automatiquement, ${present} fichier(s), ${(bytes / 1e6).toFixed(1)} Mo libérés, vérifiés absents (bundle canonique)`);
+  };
   for (const cc of ccs) {
     const man = files[`geo/${cc}/manifest.json`]; const regs = man?.engine?.reg || {}; /* v439 : commun écrit même sans régions geo (pays GTFS, Adresses décochées) */
     const idsCc = cfg.filter((f) => String(f.country || '').toUpperCase() === cc).map((f) => f.id);
@@ -410,13 +478,13 @@ export async function publishPub(env) {
     const pfOnCc = mapOnCc && (geoIndex?.countries?.[cc]?.types || []).includes('pfaedle'); /* v439 : pfaedle décoché = ni index ni packs embarqués */
     const packKeys = pfOnCc ? Object.keys(regs).flatMap((rk) => idsCc.map((id) => `geo/${cc}/pfaedle/${id}/reg/${rk}.br`)) : [];
     const binEntry0 = binSigs[cc];
-    const binSigParts = ['v455' /* v455 : bundle régions */ , 'v444' /* v444 : réécriture forcée, garde base couleurs */ , 'v441' /* v441 : réécriture forcée */ , 'v440' /* v440 : réécriture forcée, aucun ancien groupé région gardé par signature */ , 'v439' /* v439 : réécriture sans duplication */ , 'v437' /* v437 : réécriture des groupés sans sections retirées (couleurs Europe, types décochés) */ , 'v416' /* v416 : force réécriture des groupés région/pays — ceux en ligne dataient d'avant v409 (2 sections, sans horaires/calendrier/couleurs Europe), d'où moteur en 2 Range et régions en double sur la capture du 23.12 20 h 28 */, cc, cfg.filter((f) => String(f.country || '').toUpperCase() === cc && f.kind === 'static').map((f) => { const ew = engWeekOf(f.id); return ew ? ew.HF + '@' + ew.k : '-'; }).join(','), headOf.get('geo/EU/colors.json') || '-', 'map:' + mapOnCc, headOf.get(`geo/${cc}/manifest.json`) || '-',
+    const binSigParts = ['v501' /* v501 : réécriture une fois, bundle canonique, copies supprimées */ , 'v455' /* v455 : bundle régions */ , 'v444' /* v444 : réécriture forcée, garde base couleurs */ , 'v441' /* v441 : réécriture forcée */ , 'v440' /* v440 : réécriture forcée, aucun ancien groupé région gardé par signature */ , 'v439' /* v439 : réécriture sans duplication */ , 'v437' /* v437 : réécriture des groupés sans sections retirées (couleurs Europe, types décochés) */ , 'v416' /* v416 : force réécriture des groupés région/pays — ceux en ligne dataient d'avant v409 (2 sections, sans horaires/calendrier/couleurs Europe), d'où moteur en 2 Range et régions en double sur la capture du 23.12 20 h 28 */, cc, cfg.filter((f) => String(f.country || '').toUpperCase() === cc && f.kind === 'static').map((f) => { const ew = engWeekOf(f.id); return ew ? ew.HF + '@' + ew.k : '-'; }).join(','), headOf.get('geo/EU/colors.json') || '-', 'map:' + mapOnCc, headOf.get(`geo/${cc}/manifest.json`) || '-',
       ...idsCc.map((id) => headOf.get(`idx/${id}/meta.json`) || '-'),
       ...idsCc.map((id) => headOf.get(`geo/${cc}/pfaedle/${id}/shapes-index.json.br`) || '-'),
       JSON.stringify(Object.entries(regs).map(([rk, r]) => [rk, r.h || '']))];
     const hashParts = (a) => a.join('|').split('').reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 0) + '';
     const binSigBase = hashParts(binSigParts); /* v447 : sans les head de chaque pack pfaedle */
-    const regsOk = Object.keys(regs).every((rk) => (regsByCc[cc] || []).includes(rk));
+    const regsOk = !Object.keys(regs).length || !!(await env.BUCKET.head(`pub/country/${cc}-regions.bin`).catch(() => null)); /* v501 : bundle présent = régions publiées, pub/region supprimé */
     /* v447 : base identique (meta, manifeste, index pfaedle, régions, semaine,
        couleurs, Carte) + commun et régions présents = saut immédiat, sans
        head sur chaque pack ni relecture de section. */
@@ -424,6 +492,7 @@ export async function publishPub(env) {
         && await env.BUCKET.head(`pub/country/${cc}-common.bin`).catch(() => null)
         && (!Object.keys(regs).length || await env.BUCKET.head(`pub/country/${cc}-regions.bin`).catch(() => null))) { /* v455 */
       console.log(`publication : ${cc} déjà installé, groupés sautés immédiatement`);
+      await deleteCopies(cc, man, regs, mapOnCc); /* v501 */
       continue;
     }
     const packHeads = await poolP(packKeys, 16, async (k) => k + '=' + (await headTag(env, k))); /* v384 */
@@ -433,6 +502,7 @@ export async function publishPub(env) {
         && await env.BUCKET.head(`pub/country/${cc}-common.bin`).catch(() => null)) {
       binSigs[cc] = { s: binSig, base: binSigBase, regs: Object.keys(regs) }; binSigsDirty = true; /* v447 : prochain passage sans head packs */
       console.log(`publication : ${cc} inchangé, fichiers région/pays non réécrits`);
+      await deleteCopies(cc, man, regs, mapOnCc); /* v501 */
       continue;
     }
     const countryBytes = countryPlain.get(cc) || null; /* v384 : gardés en mémoire, aucun re-GET */
@@ -452,9 +522,8 @@ export async function publishPub(env) {
     /* v410 : base du pays toujours dans le groupé (lieux, adresses, POI, couleurs
        du pays, near) même carte désactivée ; carte désactivée = seule la section
        principale, ni tracés ni marche téléchargés (règle v347 conservée). */
-    if (man?.engine?.h) { const b = await readSection(`geo/${cc}/o/${man.engine.h}.bin`), mo = man.engine.off?.main;
-      if (b && mapOn) common[`geo/${cc}/o/${man.engine.h}.bin`] = b;
-      else if (b && mo) common[`geo/${cc}/o/${man.engine.h}.bin#${mo[0]}-${mo[1]}`] = b.subarray(mo[0], mo[0] + mo[1]);
+    if (man?.engine?.h) { const emb = await geoEmbed(cc, man.engine, mapOn); /* v501 : origine ou bundle canonique */
+      if (emb) common[emb[0]] = emb[1];
       /* v444 : un pays qui annonce des couleurs doit avoir sa base (couleurs
          dedans) dans le commun, sinon publication incomplète nommée et
          signature non enregistrée, jamais un commun sans couleurs en silence. */
@@ -475,15 +544,12 @@ export async function publishPub(env) {
     await poolP(Object.entries(regs), 8, async ([rk, r]) => {
       const sections = {};
       const add = async (key, into) => { const b = await readSection(key); if (b) into[key] = b; };
-      const addEng = async (ent, into) => { if (!ent?.h) return; const b = await readSection(`geo/${cc}/o/${ent.h}.bin`); if (!b) return;
-        if (mapOn) into[`geo/${cc}/o/${ent.h}.bin`] = b;
-        else if (ent.off?.main) into[`geo/${cc}/o/${ent.h}.bin#${ent.off.main[0]}-${ent.off.main[1]}`] = b.subarray(ent.off.main[0], ent.off.main[0] + ent.off.main[1]); };
+      const addEng = async (ent, into) => { const emb = await geoEmbed(cc, ent, mapOn); if (emb) into[emb[0]] = emb[1]; }; /* v501 */
       await addEng(r, sections);
       if (pfOnCc) for (const id of ids) await add(`geo/${cc}/pfaedle/${id}/reg/${rk}.br`, sections);
       for (const cc2 of euNeighborCcs(rk)) { if (cc2 === cc) continue; const es = await euColorsSection(cc2); if (es) sections[es[0]] = es[1]; } /* couleurs voisines, quelques Ko */
       if (!Object.keys(sections).length) { ccIncomplete = true; console.warn(`publication : région ${cc}_${rk} non écrite (aucune section geo)`); return; }
-      const rb = binBytes(cc, rk, sections); regionBins[rk] = rb;
-      await env.BUCKET.put(`pub/region/${cc}_${rk}.bin`, rb, { httpMetadata: { contentType: 'application/octet-stream', cacheControl: 'public, max-age=30' } });
+      const rb = binBytes(cc, rk, sections); regionBins[rk] = rb; /* v501 : bundle seul, aucun fichier pub/region individuel écrit */
       (binSizes[cc] = binSizes[cc] || { r: {} }).r[rk] = rb.length; /* v440 : taille réelle pour pub/search.json */
     });
     if (ccIncomplete) incomplete = true;
@@ -505,6 +571,13 @@ export async function publishPub(env) {
       binSizes[cc].o = offs; binSizes[cc].bnd = bundle.length;
       console.log(`publication : pub/country/${cc}-regions.bin ${bundle.length} octets, ${Object.keys(offs).length} régions, positions dans search`); }
     console.log(`publication : pub/country/${cc}-common.bin ${n} octets, ${Object.keys(regs).length} régions geo seules`);
+    /* v501 : suppression automatique des copies, aucun bouton manuel,
+       seulement après commun + bundle écrits sans région manquante et
+       carte ouverte (sections entières dans le bundle ; carte fermée,
+       tranche main seule, origine gardée pour rouvrir la carte). */
+    if (!ccIncomplete) await deleteCopies(cc, man, regs, mapOn);
+    else if (!mapOn && Object.keys(regs).length)
+      console.log(`publication : copies ${cc} gardées (carte fermée : bundle en tranche main seule)`);
     if (!ccIncomplete) { binSigs[cc] = { s: binSig, base: binSigBase, regs: Object.keys(regs) }; /* v447 */ binSigsDirty = true;
       regsByCc[cc] = [...new Set([...(regsByCc[cc] || []), ...Object.keys(regs)])].sort();
     }
@@ -520,8 +593,11 @@ export async function publishPub(env) {
     for (const cc of ccs) { expected.add(`pub/country/${cc}.json`); expected.add(`pub/country/${cc}-common.bin`); expected.add(`pub/country/${cc}-regions.bin`); /* v455 */ /* v439 : ancien pub/country/<cc>.bin jamais attendu, supprimé */
       const regs = files[`geo/${cc}/manifest.json`]?.engine?.reg || {};
       const manKnown = !!files[`geo/${cc}/manifest.json`] || !geoIndex.countries[cc];
-      if (manKnown) { for (const rk of Object.keys(regs)) expected.add(`pub/region/${cc}_${rk}.bin`); }
-      else { for (const k of pubKeys) if (k.startsWith(`pub/region/${cc}_`)) expected.add(k); } /* manifeste illisible : on garde les régions, publication incomplète déjà signalée */ }
+      /* v501 : pub/region n'est plus attendu (bundle canonique) ; gardé
+         seulement si le manifeste est illisible ou le bundle absent, pour
+         ne jamais supprimer la dernière copie des régions. */
+      if (!manKnown || (Object.keys(regs).length && !(await env.BUCKET.head(`pub/country/${cc}-regions.bin`).catch(() => null))))
+        for (const k of pubKeys) if (k.startsWith(`pub/region/${cc}_`)) expected.add(k); }
     const stale = pubKeys.filter((k) => !expected.has(k));
     if (stale.length) { for (let i = 0; i < stale.length; i += 1000) await env.BUCKET.delete(stale.slice(i, i + 1000)).catch((e) => { incomplete = true; console.warn('publication : suppression groupés retirés : ' + e.message); });
       /* v441 : relecture, un groupé encore présent = publication incomplète nommée, pas un succès silencieux */
@@ -530,7 +606,7 @@ export async function publishPub(env) {
           for (const o of l.objects) if (want.has(o.key)) left++; } while (cur3);
         if (left) { incomplete = true; console.warn(`publication : ${left} groupé(s) retiré(s) encore sur R2 après suppression`); }
         else console.log(`publication : ${stale.length} groupé(s) de pays/régions retirés supprimés de R2, vérifiés absents`); }
-      for (const cc of Object.keys(regsByCc)) { regsByCc[cc] = regsByCc[cc].filter((rk) => expected.has(`pub/region/${cc}_${rk}.bin`)); if (!regsByCc[cc].length) delete regsByCc[cc]; } }
+      for (const cc of Object.keys(regsByCc)) { const manRegs = files[`geo/${cc}/manifest.json`]?.engine?.reg; if (manRegs) regsByCc[cc] = Object.keys(manRegs); } } /* v501 : régions = manifeste, bundle canonique */
   }
   /* v440 : pub/search.json était écrit AVANT la réécriture des groupés, ses tailles
      bin restaient celles de l'ancien format (régions CH ~1,9 Mo annoncées alors que
