@@ -430,13 +430,37 @@ async function shLookup(env, P, h, a) { let lo = 0, hi = P.n - 1; while (lo <= h
     P.cache.set(h, out); return out; } }
   return null; }
 async function geoShape(env, I, rtype, pts) {
-  const k = segKind(rtype); let cc = String(I.country || '').toUpperCase(); if (!cc) { const f = (await config(env)).find((x) => x.id === I.id); cc = String(f?.country || '').toUpperCase(); } if (!k || !cc || pts.length < 2) return null;
+  const k = segKind(rtype); let cc = String(I.country || '').toUpperCase(); const cfg = await config(env).catch(() => []); if (!cc) { const f = cfg.find((x) => x.id === I.id); cc = String(f?.country || '').toUpperCase(); } if (!k || !cc || pts.length < 2) return null;
+  /* v494 (Bâle 26.12 : 200/240/S6 droits hors route/rails) : les lignes
+     transfrontalières viennent souvent de la source du pays voisin (DELFI DE
+     à Bâle), dont les tracés ne sont pas publiés (DE : adresses/POI/couleurs
+     seuls), alors que le même tronçon est tracé dans le pack du pays traversé
+     (CH, région de Bâle). Repli : autres pays installés dont le manifeste est
+     déjà là (lecture locale, aucun appel sauf la région traversée du pays qui
+     répond, comme avant), coordonnées d'arrêts cherchées aussi à ±3e-5°
+     près car deux sources ne placent pas le même arrêt au même 1e-5°. */
+  const cands = [cc, ...new Set(cfg.map((x) => String(x.country || '').toUpperCase()).filter((x) => x && x !== cc))];
+  const keyOf = (a, b) => fnv(k + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5));
+  const tryPack = async (cand, a, b, variants) => {
+    const pack = await shEngine(env, cand, Math.floor(a[1] * 2) + '_' + Math.floor(a[0] * 2)).catch(() => null);
+    if (!pack) return null;
+    let enc = await shLookup(env, pack, keyOf(a, b), a);
+    if (enc || !variants) return enc;
+    if (!pack.set) pack.set = new Set(pack.H);
+    for (let dax = -3; dax <= 3 && !enc; dax++) for (let day = -3; day <= 3 && !enc; day++)
+      for (let dbx = -3; dbx <= 3 && !enc; dbx++) for (let dby = -3; dby <= 3 && !enc; dby++) {
+        if (!dax && !day && !dbx && !dby) continue;
+        const a2 = [a[0] + dax * 1e-5, a[1] + day * 1e-5], b2 = [b[0] + dbx * 1e-5, b[1] + dby * 1e-5], h2 = keyOf(a2, b2);
+        if (pack.set.has(h2)) enc = await shLookup(env, pack, h2, a2);
+      }
+    return enc;
+  };
   let out = []; let any = false;
   for (let j = 0; j + 1 < pts.length; j++) {
-    const a = pts[j], b = pts[j + 1], h = fnv(k + a[0].toFixed(5) + ',' + a[1].toFixed(5) + ';' + b[0].toFixed(5) + ',' + b[1].toFixed(5));
-    const pack = await shEngine(env, cc, Math.floor(a[1] * 2) + '_' + Math.floor(a[0] * 2)); // région de l'arrêt de départ du tronçon
-    let enc = pack && await shLookup(env, pack, h, a);
-    if (!enc) { /* retour identique à l'aller : seul l'aller est stocké (dans la région de l'autre arrêt), lu à l'envers */ const hr = fnv(k + b[0].toFixed(5) + ',' + b[1].toFixed(5) + ';' + a[0].toFixed(5) + ',' + a[1].toFixed(5)), pb = await shEngine(env, cc, Math.floor(b[1] * 2) + '_' + Math.floor(b[0] * 2)), er = pb && await shLookup(env, pb, hr, b); if (er) enc = er.slice().reverse(); }
+    const a = pts[j], b = pts[j + 1];
+    let enc = null;
+    for (const cand of cands) { enc = await tryPack(cand, a, b, cand !== cc); if (enc) break;
+      const er = await tryPack(cand, b, a, cand !== cc); if (er) { enc = er.slice().reverse(); break; } }
     if (enc) { const sg = sanitizeSeg(trimSeg(enc, a, b), a, b, rtype), /* v476 : type transmis, rails non droits */ /* v442 */ dm0 = (p, q) => Math.hypot((p[0] - q[0]) * Math.cos(q[1] * Math.PI / 180), p[1] - q[1]) * 111320;
       /* tracé calculé sur la carte d'un seul pays : il s'arrête à la frontière → on rejoint l'arrêt (sinon la ligne s'arrête « n'importe où ») */
       const fa = sg.length ? dm0(sg[0], a) : 1e9, fb = sg.length ? dm0(sg[sg.length - 1], b) : 1e9;
@@ -733,7 +757,52 @@ function trimEnds(it) {
   return { ...it, legs: L, startTime: L[0].startTime, endTime: L[L.length - 1].endTime, duration: Math.round((new Date(L[L.length - 1].endTime) - new Date(L[0].startTime)) / 1000) };
 }
 function cutLoops(it) {
-  const L = it.legs, same = (a, b) => a && b && (a.stopId && a.stopId === b.stopId || (a.name === b.name && km(a, b) < 0.4));
+  const L = it.legs;
+  const norm = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  // Même lieu : même arrêt, ou ≤ 120 m (même gare nommée autrement selon la source,
+  // ex. « Basel Bad Bf » / « Basel, Badischer Bahnhof »), ou même nom à moins de 400 m (quais).
+  const same = (a, b) => a && b && isFinite(a.lat) && isFinite(b.lat) &&
+    ((a.stopId && a.stopId === b.stopId) || km(a, b) <= 0.12 || (norm(a.name) && norm(a.name) === norm(b.name) && km(a, b) < 0.4));
+  const trunc = (li, p, k) => { const ni = { ...li, to: p, endTime: p.arrival, scheduledEndTime: p.scheduledArrival, intermediateStops: (li.intermediateStops || []).slice(0, k) };
+    ni.duration = Math.round((new Date(ni.endTime) - new Date(ni.startTime)) / 1000);
+    ni.legGeometry = sliceGeom(li, [ni.from, ...ni.intermediateStops, ni.to]); return ni; };
+  const finish = (legs) => { const tl = legs.filter((l) => l.mode !== 'WALK');
+    if (!legs.length || !tl.length) return null;
+    return cutLoops({ ...it, legs, startTime: legs[0].startTime, endTime: legs.at(-1).endTime,
+      duration: Math.round((new Date(legs.at(-1).endTime) - new Date(legs[0].startTime)) / 1000), transfers: Math.max(0, tl.length - 1) }); };
+  /* v495 : boucle qui revient au même lieu (capture 26.12, Genève → Berlin ZOB :
+     ICE Bern → Basel Bad Bf 16:23, bus 200 → Wittlingen, 240 → Lörrach, S6 → Basel
+     Bad Bf 18:13, puis train 18:26). L'ancien contrôle ne regardait que les arrêts
+     intermédiaires du dernier tronçon : ni sa destination, ni le point de montée du
+     train suivant, ni un nom de gare différent selon la source — la boucle passait.
+     Ici : si un tronçon monte ou descend en un lieu déjà visité plus tôt, on supprime
+     tout ce qui sépare les deux passages et on attend sur place (arrivée finale
+     inchangée, correspondance vérifiée possible à pied). */
+  const T = L.map((l, i) => (l.mode !== 'WALK' ? i : -1)).filter((i) => i >= 0);
+  for (let jj = T.length - 1; jj >= 1; jj--) { const j = T[jj], lj = L[j];
+    for (const mode of ['from', 'to']) { const rp = mode === 'from' ? lj.from : lj.to; if (!rp) continue;
+      const rt = +new Date(mode === 'from' ? lj.startTime : lj.endTime);
+      const anchors = [];
+      if (L[0] && L[0].from) anchors.push({ p: L[0].from, t: +new Date(L[0].startTime), pre: [], ii: -1, keep: false });
+      for (let ii = 0; ii < jj; ii++) { const i = T[ii], li = L[i];
+        anchors.push({ p: li.from, t: +new Date(li.startTime), pre: L.slice(0, i), ii, keep: false });
+        (li.intermediateStops || []).forEach((p, k) => { if (p.arrival) anchors.push({ p, t: +new Date(p.arrival), pre: [...L.slice(0, i), trunc(li, p, k)], ii, keep: true }); });
+        anchors.push({ p: li.to, t: +new Date(li.endTime), pre: L.slice(0, i + 1), ii, keep: true }); }
+      for (const a of anchors) {
+        const removed = mode === 'from' ? jj - a.ii - (a.keep ? 1 : 0) : jj - a.ii + (a.keep ? 0 : 1);
+        if (removed < 1 || rt - a.t < 5 * 60e3 || !same(a.p, rp)) continue; // correspondance normale ou boucle trop courte : rien à couper
+        let pre = a.pre.slice(), suffix = mode === 'from' ? L.slice(j) : L.slice(j + 1), walk = null;
+        if (suffix.length && suffix[0].mode === 'WALK') { // marche finale repartie du lieu déjà visité
+          suffix = [walkLeg(a.p, suffix[0].to, a.t), ...suffix.slice(1)]; }
+        else if (suffix.length) { const nx = suffix[0], dep = +new Date(nx.startTime), d = km(a.p, nx.from) * 1000;
+          if (d > 30) { const wd = walkSec(d);
+            if (a.t + wd * 1000 + 60e3 > dep) continue; // marche impossible avant le départ : boucle gardée
+            if (pre.length && pre.at(-1).mode === 'WALK') { const w = pre.pop(), d2 = km(w.from, nx.from) * 1000;
+              walk = walkLeg(w.from, nx.from, dep - walkSec(d2) * 1000); }
+            else walk = walkLeg(a.p, nx.from, pre.length ? a.t : dep - wd * 1000); }
+          else if (pre.length && pre.at(-1).mode === 'WALK' && same(pre.at(-1).to, rp)) pre.pop(); }
+        const out = finish([...pre, ...(walk ? [walk] : []), ...suffix]);
+        if (out) return out; } } }
   for (let j = L.length - 1; j > 0; j--) { const lj = L[j]; if (lj.mode === 'WALK' || !lj.intermediateStops) continue;
     for (let i = 0; i < j; i++) { const li = L[i]; if (li.mode === 'WALK') continue;
       const cands = [li.from, ...(li.intermediateStops || []), li.to];
@@ -744,8 +813,7 @@ function cutLoops(it) {
         nl.duration = Math.round((new Date(nl.endTime) - new Date(nl.startTime)) / 1000);
         nl.legGeometry = sliceGeom(lj, [nf, ...nl.intermediateStops, nl.to]); /* v432 */
         let pre = L.slice(0, i);
-        if (keepI) { const ix = cands.indexOf(cands[c]); const ni = { ...li, to: cands[c], endTime: cands[c].arrival, scheduledEndTime: cands[c].scheduledArrival, intermediateStops: (li.intermediateStops || []).slice(0, ix - 1) };
-          ni.duration = Math.round((new Date(ni.endTime) - new Date(ni.startTime)) / 1000); ni.legGeometry = sliceGeom(li, [ni.from, ...ni.intermediateStops, ni.to]); /* v432 */ pre.push(ni); }
+        if (keepI) pre.push(trunc(li, cands[c], c - 1));
         else if (pre.length && pre.at(-1).mode === 'WALK') { const w = pre.pop(); pre.push(walkLeg(w.from, nf, +new Date(nf.departure) - w.duration * 1000)); }
         const legs = [...pre, nl, ...L.slice(j + 1)], tl = legs.filter((l) => l.mode !== 'WALK');
         return cutLoops({ ...it, legs, startTime: legs[0].startTime, duration: Math.round((new Date(it.endTime) - new Date(legs[0].startTime)) / 1000), transfers: Math.max(0, tl.length - 1) }); }
@@ -978,7 +1046,7 @@ async function planChain(env, q, first, t00) {
   const sub0 = async (from, to, tt, only, want = 1, many = false) => { ONLY = only; const q2 = new URLSearchParams(q); q2.delete('pageCursor'); q2.set('fromPlace', from); q2.set('toPlace', to); q2.set('time', new Date(tt).toISOString()); q2.set('want', String(want)); q2.set('numItineraries', String(Math.max(1, want))); /* v394 : un seul trajet final calculé, pas 6 */ q2.set('_sub', '1'); q2.set('searchWindow', '43200'); /* v392 : trajet final longue distance */ q2.delete('par'); if (many) q2.set('_keepdom', '1'); /* v394 : variantes locales toutes gardées */
     const j = await (await plan(env, q2)).json().catch(() => null); const its = (j && j.itineraries) || []; return many ? its : (its[0] || null); };
   const T0 = Date.now(), gwCache = new Map();
-  const emit = (its) => { if (env.onProgress && its && its.length) { try { env.onProgress(its); } catch {} } };
+  const emit = (its) => { if (env.onProgress && its && its.length) { try { env.onProgress(dedupLoops(its)); } catch {} } }; /* v495 : chaîne assemblée aussi sans boucle (Basel Bad Bf) */
   /* v394 : qualité d'une chaîne. Mauvaise = attente énorme, marche finale longue
      ou durée sans rapport avec la distance (Genève→Berlin via Saint-Louis :
      38 h, attente 18 h, marche finale 12 km). On essaie alors une autre gare /
@@ -1090,7 +1158,7 @@ async function planChain(env, q, first, t00) {
       emit([...out].sort((a, b) => dep(a) - dep(b))); }
     out.sort((a, b) => dep(a) - dep(b));
     cleanupExtra();
-    return { ...first, itineraries: out, nextPageCursor: iso(Math.max(...out.map(dep)) + 60e3), debug: { ...first.debug, chain: it.chain.join(' → ') } }; }
+    return { ...first, itineraries: dedupLoops(out), nextPageCursor: iso(Math.max(...out.map(dep)) + 60e3), debug: { ...first.debug, chain: it.chain.join(' → ') } }; }
   cleanupExtra();
   return null;
 }
