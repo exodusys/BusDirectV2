@@ -1320,7 +1320,7 @@ async function saveGeoCfg(){ try{ return await fetch(LS('wurl')+'/geo',{method:'
 let geoBusy=false;
 async function cleanOld(b){ if(!confirm('Supprimer maintenant tous les anciens fichiers moteur (gardés pour l’étalement et plus utilisés) ?\nLes téléphones qui utilisent encore l’ancienne version passeront au nouveau moteur au prochain chargement.')) return;
   b.disabled=true; b.textContent='Suppression…'; try{ const r=await fetch(LS('wurl')+'/storage/clean',{method:'POST',headers:auth()}), j=await r.json(); if(!r.ok) throw new Error(j.error||r.status);
-    b.textContent=`✅ ${j.deleted} fichier(s) supprimé(s) · ${fmtMo(j.bytes)}`; setTimeout(()=>{ try{ loadStorage&&loadStorage(true) }catch{} },800) }catch(e){ b.disabled=false; b.textContent='❌ '+e.message } }
+    b.textContent=`✅ ${j.deleted} fichier(s) supprimé(s) et vérifié(s) · ${fmtMo(j.bytes)}`; setTimeout(()=>{ try{ loadStorage&&loadStorage(true) }catch{} },800) }catch(e){ b.disabled=false; b.textContent='❌ '+e.message } }
 async function geoEUsave(v){ try{ await fetch(LS('wurl')+'/geo',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({europeColors:!!v})}) }catch{} }
 function geoEUpaint(){ const j=geoData||{}, x=j.index?.countries?.EU, cb=$('gEU'); if(cb) cb.checked=!!j.europeColors;
   const t=$('gEUtxt'); if(t) t.textContent=x?`✅ ${Number(x.colors||0).toLocaleString('fr-CH')} lignes · ${fmtMo2(x.sizes?.colors||0)} · ${new Date(x.at).toLocaleDateString('fr-CH')}`:(j.europeColors?'pas encore préparé':'non inclus') }

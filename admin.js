@@ -484,8 +484,13 @@
       for (const id of Object.keys(per)) { if (!oF[id]) continue;
         let m = null; try { const mo = await B.get('idx/' + id + '/meta.json'); m = mo ? await mo.json() : null; } catch (e) {}
         const H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Object.values(v));
+        /* v500 : moteur actuel = rt + rtBase + clés rtPacks + h (tracés sh et autres
+           fichiers référencés) ; sans h, les tracés actuels étaient comptés
+           « anciens plus utilisés » et le bouton les supprimait. */
         const cur = new Set([...(m ? Object.values(m.rt || {}).flatMap(H) : []), ...(m && m.rtBase ? [m.rtBase] : []),
-          ...Object.values(m?.rtPacks || {}).flatMap((P) => (P.one || []).map((o) => o.h))].map((x) => String(x).replace(/[~@].*$/, '')));
+          ...Object.keys(m?.rtPacks || {}),
+          ...Object.values(m?.rtPacks || {}).flatMap((P) => (P.one || []).map((o) => o.h)),
+          ...Object.values(m?.h || {}).flatMap((kind) => H(kind))].map((x) => String(x).replace(/[~@].*$/, '')));
         const prv = new Set((m ? Object.values(m.rtPrev || {}).flatMap(H) : []).map((x) => String(x).replace(/[~@].*$/, '')));
         const d = { cur: 0, curN: 0, prev: 0, prevN: 0, old: 0, oldN: 0, other: 0 }; let oT = 0;
         for (const [h, sz] of oF[id]) { oT += sz; if (cur.has(h)) { d.cur += sz; d.curN++; } else if (prv.has(h)) { d.prev += sz; d.prevN++; } else { d.old += sz; d.oldN++; } }
@@ -584,25 +589,42 @@
     }
     if (p === '/storage/clean' && method === 'POST') {
       const H = (v) => (v == null ? [] : typeof v === 'string' ? [v] : Object.values(v)), F = (h) => String(h).split('@')[0].replace(/~.*$/, '');
-      let n = 0, bytes = 0;
+      let n = 0, bytes = 0; const remaining = [];
       for (const f of (await getConfig()).filter((x) => x.kind === 'static')) {
         const mo = await B.get('idx/' + f.id + '/meta.json').catch(() => null); if (!mo) continue;
         const m = await mo.json().catch(() => null); if (!m) continue;
+        /* v500 : garder tout ce que le meta actuel référence, tracés h.sh compris
+           (avant : comptés anciens et supprimés par ce bouton). Seuls les fichiers
+           non référencés et l'ancien moteur d'étalement rtPrev partent. */
         const cur = new Set([...Object.values(m.rt || {}).flatMap(H), ...(m.rtBase ? [m.rtBase] : []),
-          ...Object.values(m.rtPacks || {}).flatMap((P) => (P.one || []).map((o) => o.h))].map(F)), del = [];
+          ...Object.keys(m.rtPacks || {}),
+          ...Object.values(m.rtPacks || {}).flatMap((P) => (P.one || []).map((o) => o.h)),
+          ...Object.values(m.h || {}).flatMap((kind) => H(kind))].map(F)), del = [];
         let cursor; do { const l = await B.list({ prefix: 'idx/' + f.id + '/o/', cursor, limit: 1000 });
           for (const o of l.objects) { const h = F(o.key.slice(('idx/' + f.id + '/o/').length).replace(/\.json$/, ''));
             if (!cur.has(h)) { del.push(o.key); bytes += o.size; } }
           cursor = l.truncated ? l.cursor : null; } while (cursor);
+        if (del.length) await B.delete(del);
+        /* v500 : suppression vérifiée par relecture du préfixe, jamais annoncée
+           sur la seule réponse DELETE. */
+        if (del.length) { const want = new Set(del); let c2;
+          do { const l = await B.list({ prefix: 'idx/' + f.id + '/o/', cursor: c2, limit: 1000 });
+            for (const o of l.objects) if (want.has(o.key)) remaining.push(o.key);
+            c2 = l.truncated ? l.cursor : null; } while (c2); }
+        n += del.length;
         if ((m.rtPrev && Object.keys(m.rtPrev).length) || (m.rtPacks && Object.keys(m.rtPacks).some((k) => !cur.has(k)))) {
           m.rtPrev = {}; if (m.rtPacks) for (const k of Object.keys(m.rtPacks)) if (!cur.has(k)) delete m.rtPacks[k];
           await B.put('idx/' + f.id + '/meta.json', JSON.stringify(m), { httpMetadata: { contentType: 'application/json' } });
         }
-        await B.delete(del); n += del.length;
       }
       await B.delete('cfg/storage_cache').catch(() => {});
-      await publish();
-      return json({ ok: true, deleted: n, bytes });
+      if (remaining.length) return err(remaining.length + ' fichier(s) encore sur R2 après suppression : ' + remaining.slice(0, 3).join(', '), 502);
+      /* v500 : publication lancée sans bloquer la réponse (avant : publication
+         navigateur complète avant le retour, bouton figé sur « Suppression… »). */
+      let publication = null;
+      try { await dispatch('busdirect-publication'); publication = 'lancée'; }
+      catch (e) { publish(); publication = 'navigateur'; }
+      return json({ ok: true, deleted: n, bytes, verified: true, remaining: 0, publication });
     }
     if (p === '/storage/purge-json' && method === 'POST') {
       await sweepGtfs().catch(() => 0);
