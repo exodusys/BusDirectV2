@@ -1582,11 +1582,19 @@ function renderProg(P){
    run vérifié côté admin.js). Avant, seul le statut HTTP était lu : un
    dispatch refusé affichait « Mise à jour générale lancée ». */
 async function launchRefresh(url){
-  const r=await fetch(url,{method:'POST',headers:auth()});
-  const j=await r.json().catch(()=>({}));
-  log(j.message||(r.ok?'Mise à jour lancée.':'❌ Erreur '+r.status+' : '+(j.error||'jeton GitHub absent ou refusé dans ce navigateur')));
-  loadGithub(); setTimeout(loadInst,3000);
-  return r.ok&&j.ok!==false;
+  /* v499 : retour immédiat et boutons bloqués pendant le lancement, échec
+     en alerte visible (pas seulement dans le journal en bas de page). */
+  const btns=[$('iAll'),$('iForce')].filter(Boolean); btns.forEach(b=>b.disabled=true);
+  log('⏳ Lancement de l’indexation GTFS sur GitHub…');
+  try{
+    const r=await fetch(url,{method:'POST',headers:auth()});
+    const j=await r.json().catch(()=>({}));
+    const msg=j.message||(r.ok?'Mise à jour lancée.':'❌ Erreur '+r.status+' : '+(j.error||'jeton GitHub absent ou refusé dans ce navigateur'));
+    log(msg);
+    if(!(r.ok&&j.ok!==false)) alert(msg);
+    loadGithub(); setTimeout(loadInst,3000);
+    return r.ok&&j.ok!==false;
+  } finally { btns.forEach(b=>b.disabled=false); }
 }
 async function loadInst(){
   clearTimeout(iTimer);loadStorage();loadGithub();loadFreq();

@@ -898,9 +898,15 @@
       const forceAll = url.searchParams.get('force') === '1'; /* v480 : bouton Tout réindexer (forcé), même sources inchangées */
       const ids = (await getConfig()).filter((f) => f.kind === 'static').map((f) => f.id);
       if (forceAll) await CFG.put('force_pending', JSON.stringify(ids));
-      await publish(); // génère aussi les moteurs combinés manquants, sans attendre GitHub
+      /* v499 : dispatch d'abord. Avant, publish() (publication complète dans
+         le navigateur : listes, meta, groupés relus sur R2) tournait AVANT
+         le lancement GitHub : pendant de longues secondes/minutes aucun job
+         n'existait et rien ne s'affichait (26.12 21 h 14, aucun run créé).
+         La publication suit de toute façon l'indexation dans le workflow ;
+         celle du navigateur part après, sans bloquer la réponse. */
       await queue(ids);
       const k = await kickIndex();
+      if (!k.error) publish().catch(() => {});
       if (k.error) return json({ ok: false, queued: ids.length, message: '❌ ' + ids.length + ' source(s) en file, mais l’indexation n’a PAS démarré : ' + k.error }, 502);
       return json({ ok: true, run: k.run, message: k.already ? '⏳ Indexation déjà en cours (run #' + k.run.id + ') : les sources en file seront traitées par ce run, rien à relancer.'
         : '✅ ' + (forceAll ? 'Réindexation forcée' : 'Mise à jour') + ' lancée, run #' + k.run.id + ' vérifié sur GitHub.' });
