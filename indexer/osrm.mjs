@@ -37,14 +37,14 @@ export function routerFor(cc, pbf) {
 // Parcours avec étapes : un tracé par tronçon (entre deux étapes), demi-tour interdit aux étapes
 export async function routeLegs(base, pts) {
   const url = `${base}/route/v1/driving/${pts.map((p) => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(';')}?overview=false&steps=true&geometries=geojson&continue_straight=true`;
-  const r = await fetch(url, { signal: AbortSignal.timeout(60000) }).catch(() => null); /* v384 : OSRM local figé ne bloque plus le job */ if (!r || !r.ok) return null;
+  const r = await fetch(url, { signal: AbortSignal.timeout(15000) }).catch(() => null); /* v503 : 15 s max par morceau, découpé ensuite (queue 39'011/39'227 bloquée 5 min le 26.12) */ if (!r || !r.ok) return null;
   const j = await r.json().catch(() => null); if (!j || j.code !== 'Ok' || !j.routes?.[0]) return null;
   return j.routes[0].legs.map((L) => { const c = []; for (const st of L.steps || []) for (const q of st.geometry?.coordinates || []) { const l = c[c.length - 1]; if (!l || l[0] !== q[0] || l[1] !== q[1]) c.push(q); } return { coords: c, dist: L.distance }; });
 }
 // pts : [[lon, lat], ...] → { coords: [[lon, lat], ...], dist (m) } ou null
 export async function routeLine(base, pts) {
   const url = `${base}/route/v1/driving/${pts.map((p) => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(';')}?overview=full&geometries=geojson&continue_straight=false`;
-  const r = await fetch(url, { signal: AbortSignal.timeout(60000) }).catch(() => null); /* v384 : OSRM local figé ne bloque plus le job */ if (!r || !r.ok) return null;
+  const r = await fetch(url, { signal: AbortSignal.timeout(15000) }).catch(() => null); /* v503 */ if (!r || !r.ok) return null;
   const j = await r.json().catch(() => null); if (!j || j.code !== 'Ok' || !j.routes?.[0]) return null;
   return { coords: j.routes[0].geometry.coordinates, dist: j.routes[0].distance };
 }
@@ -173,26 +173,40 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   const keep = (pi, k, a, b, coords, dist) => { if (!coords || coords.length < 2 || !(dist < hav(a, b) * 2.4 + 550 /* v465 : aligné téléphone, giratoires gardés */)) return; /* v442 : boucle/dépassement entre deux arrêts non stocké (Mercier/Bel-Air, Eaux-Vives le 24.12), le téléphone relie alors les deux arrêts */
     const key = segKey(k, a, b), cur = best.get(key); if (!cur || pi < cur[0]) best.set(key, [pi, a, coords]); };
   let skipped = 0; const tShapes = Date.now();
-  const work = async () => { while (i < plist.length) { const pi = i++, [, [k, pts]] = plist[pi];
-    /* v425 : parcours dont tous les tronçons sont déjà tracés par un parcours précédent :
-       aucun appel OSRM (le tracé gardé suit déjà la route/les voies) */
-    let covered = pts.length > 1; for (let j = 0; covered && j + 1 < pts.length; j++) if (!best.has(segKey(k, pts[j], pts[j + 1]))) covered = false;
-    if (covered) { skipped++; done++; continue; }
-    for (let s0 = 0; s0 < pts.length - 1; s0 += 79) { const part = pts.slice(s0, s0 + 80);
-      const legs = await routeLegs(k === 'C' ? srv.car : srv.rail, part).catch(() => null);
-      if (legs) legs.forEach((L, j) => keep(pi, k, part[j], part[j + 1], L.coords, L.dist)); }
-    if (++done - lastP >= 1000) { lastP = done; prog(30 + (done / plist.length) * 45, `tracés : ${done.toLocaleString('fr-CH')}/${plist.length.toLocaleString('fr-CH')} parcours`); } } };
-  await Promise.all(Array.from({ length: 48 }, work));
-  console.log(`${cc} : tracés parcours en ${Math.round((Date.now() - tShapes) / 1000)} s, ${skipped}/${plist.length} parcours déjà couverts sautés sans appel OSRM`); /* v425 */
+  /* v503 : queue de fin — les derniers parcours bloquaient 5 min (39'011/39'227, 26.12) :
+     morceaux de 80 arrêts en tâches indépendantes, plus longs d'abord (équilibrage),
+     morceau refusé/figé découpé en deux en parallèle au lieu d'attendre 60 s en série,
+     progression aussi sur les parcours sautés (avant : continue sans prog, compteur figé). */
+  const tasks = [];
+  plist.forEach(([, [k, pts]], pi) => { for (let s0 = 0; s0 < pts.length - 1; s0 += 79) tasks.push([pi, k, pts.slice(s0, s0 + 80)]); });
+  tasks.sort((a, b) => b[2].length - a[2].length);
+  const patLeft = new Map(); tasks.forEach(([pi]) => patLeft.set(pi, (patLeft.get(pi) || 0) + 1));
+  let lastT = 0;
+  const tick = (pi) => { const left = patLeft.get(pi) - 1; patLeft.set(pi, left); if (left > 0) return; done++;
+    const now = Date.now(); if (done - lastP >= 250 || now - lastT >= 5000 || done === plist.length) { lastP = done; lastT = now;
+      prog(30 + (done / plist.length) * 45, `tracés : ${done.toLocaleString('fr-CH')}/${plist.length.toLocaleString('fr-CH')} parcours`); } };
+  plist.forEach((_, pi) => { if (!patLeft.has(pi)) { patLeft.set(pi, 1); tick(pi); } });
+  const routePart = async (pi, k, part) => {
+    let covered = part.length > 1; for (let j = 0; covered && j + 1 < part.length; j++) if (!best.has(segKey(k, part[j], part[j + 1]))) covered = false;
+    if (covered) { skipped++; return; }
+    const legs = await routeLegs(k === 'C' ? srv.car : srv.rail, part).catch(() => null);
+    if (legs) { legs.forEach((L, j) => keep(pi, k, part[j], part[j + 1], L.coords, L.dist)); return; }
+    if (part.length <= 2) return; /* tronçon seul : phase 2 */
+    const mid = part.length >> 1;
+    await Promise.all([routePart(pi, k, part.slice(0, mid + 1)), routePart(pi, k, part.slice(mid))]); };
+  const work = async () => { while (i < tasks.length) { const [pi, k, part] = tasks[i++];
+    await routePart(pi, k, part); tick(pi); } };
+  await Promise.all(Array.from({ length: 24 }, work));
+  console.log(`${cc} : tracés parcours en ${Math.round((Date.now() - tShapes) / 1000)} s, ${skipped} morceaux déjà couverts sautés sans appel OSRM`); /* v425 */
   // 2) Tronçons restés sans tracé (parcours refusé par OSRM) : un par un
   const rest = [...segs.entries()].filter(([key]) => !best.has(key)); i = 0;
   const work2 = async () => { while (i < rest.length) { const [, [k, a, b]] = rest[i++];
     const r = await routeLine(k === 'C' ? srv.car : srv.rail, [a, b]).catch(() => null); if (r) keep(1e9, k, a, b, r.coords, r.dist); } };
-  await Promise.all(Array.from({ length: 48 }, work2));
+  await Promise.all(Array.from({ length: 24 }, work2)); /* v503 : 24, OSRM a nproc fils, 48 requêtes géantes se marchaient dessus */
   // 3) Tronçons de bus trop longs (arrêt accroché à une petite rue voisine → détour) : on essaie les 3 routes les plus proches
   //    de chaque arrêt et on garde le chemin le plus court
   { const plen = (c) => { let L = 0; for (let j = 1; j < c.length; j++) L += hav(c[j - 1], c[j]); return L; };
-    const near = async (p) => { const r = await fetch(`${srv.car}/nearest/v1/driving/${p[0].toFixed(6)},${p[1].toFixed(6)}?number=3`, { signal: AbortSignal.timeout(30000) }) /* v384 */.then((x) => x.json()).catch(() => null);
+    const near = async (p) => { const r = await fetch(`${srv.car}/nearest/v1/driving/${p[0].toFixed(6)},${p[1].toFixed(6)}?number=3`, { signal: AbortSignal.timeout(10000) }) /* v503 */.then((x) => x.json()).catch(() => null);
       return (r?.waypoints || []).filter((w) => w.distance < 50).map((w) => w.location); };
     // tous les tronçons de bus qui ne vont pas à peu près tout droit (plus de 5 % + 15 m au-delà de la distance directe)
     const bad = [...best.entries()].filter(([key, [, a, coords]]) => key[0] === 'C' && segs.get(key) && plen(coords) > hav(a, segs.get(key)[2]) * 1.05 + 15);
@@ -208,7 +222,7 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
       // détour causé par un sens unique ou une interdiction de tourner (souvent levés pour les bus sans que ce soit indiqué) : chemin libre gardé s'il est nettement plus court
       if (f && f.coords.length > 1 && f.dist < bestL * 0.8 - 30) { bestL = f.dist; bestC = f.coords; }
       if (bestC !== v[2]) { best.set(key, [v[0], a, bestC]); fixed++; } } };
-    await Promise.all(Array.from({ length: 48 }, work3));
+    await Promise.all(Array.from({ length: 24 }, work3));
     console.log(`${cc} : ${fixed}/${bad.length} tronçons de bus raccourcis (arrêt accroché à la mauvaise rue)`); }
   // Section « tracés » du moteur adresses & lieux (plus de fichiers sh/ séparés) : colonnes compactes
   //   n · écarts d'empreintes (triées) · nombre de points · points en entiers 1e-5° (écart à l'arrêt de départ puis au point précédent)
