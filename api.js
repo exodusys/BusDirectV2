@@ -582,7 +582,7 @@ async function pfaedleShape(env, I, tr, B, i0, i1) {
       if (d < bd) { bd = d; best = q; } } return best; };
   return [proj(A, p0), ...c.slice(p0 + 1, p1), proj(Z, p1)]; /* coupé à hauteur des arrêts de montée et de descente */
 }
-async function legShape(env, I, tr, r, B, i0, i1) {
+async function legShapeCore(env, I, tr, r, B, i0, i1) {
   try { if (typeof localStorage !== 'undefined' && localStorage.getItem('bd_show_map_btn') === '0') return null; } catch {} /* v388 : carte désactivée = aucun tracé téléchargé, OSM compris (avant : geoShape sans garde-fou, 8-12 régions geo par calcul, capture 01 h 26) */
   const st = tr[4], S = (j) => B.s[st[j][0]];
   // tracé de la source s'il est détaillé (il suit le vrai parcours du bus, ex. TPG) ; sinon celui posé sur la route / les voies
@@ -632,6 +632,37 @@ async function legShape(env, I, tr, r, B, i0, i1) {
   const src2 = src ? sanitizeGeom(src, st.slice(i0, i1 + 1).map((s) => [B.s[s[0]][3], B.s[s[0]][2]]), r[2]) : src; /* v476 */ /* v442 */
   mem.shSrc = src2 ? 'GTFS shapes.txt (' + src2.length + ' pts)' : 'aucun : lignes droites';
   return src2 ? clipExact(src2, pts) : src2;
+}
+/* v496 (41 Petit-Veyrier 26.12 12 h 45, tracé arrêté avant le giratoire malgré v491) :
+   le tronçon stocké Quibières -> Petit-Veyrier finit au centroïde GTFS, accroché à la
+   branche nord-est du giratoire, alors que le quai N est 110 m plus loin, sur la sortie
+   sud-ouest, donc sur le tronçon SUIVANT (Petit-Veyrier -> La Salésienne). Aucune coupe
+   ne peut prolonger une géométrie qui s'arrête avant le quai. On prolonge donc la
+   géométrie du tronçon de 250 m au-delà de la descente (et avant la montée, même piège
+   au départ) avec le tronçon voisin déjà publié, lecture locale des sections du groupé.
+   La carte coupe ensuite au quai connu (index.html clipLegExact), sinon au centroïde
+   comme avant : aucun dépassement dessiné sans quai connu. */
+async function legShape(env, I, tr, r, B, i0, i1) {
+  const g = await legShapeCore(env, I, tr, r, B, i0, i1);
+  if (!g || g.length < 2) return g;
+  const st = tr[4], S = (j) => [B.s[st[j][0]][3], B.s[st[j][0]][2]];
+  const dm = (p, q) => Math.hypot((p[0] - q[0]) * Math.cos(q[1] * Math.PI / 180), p[1] - q[1]) * 111320;
+  let out = g;
+  try {
+    if (i1 + 1 < st.length) { const nxt = await geoShape(env, I, r[2], [S(i1), S(i1 + 1)]).catch(() => null);
+      if (nxt && nxt.length > 1) { let bi = 0, bd = Infinity;
+        nxt.forEach((p, i) => { const d = dm(p, out[out.length - 1]); if (d < bd) { bd = d; bi = i; } });
+        if (bd < 60) { const ext = []; let run = 0;
+          for (let i = bi + 1; i < nxt.length && run < 250; i++) { run += dm(nxt[i - 1], nxt[i]); ext.push(nxt[i]); }
+          if (ext.length) out = [...out, ...ext]; } } }
+    if (i0 > 0) { const prv = await geoShape(env, I, r[2], [S(i0 - 1), S(i0)]).catch(() => null);
+      if (prv && prv.length > 1) { let bi = 0, bd = Infinity;
+        prv.forEach((p, i) => { const d = dm(p, out[0]); if (d < bd) { bd = d; bi = i; } });
+        if (bd < 60) { const ext = []; let run = 0;
+          for (let i = bi - 1; i >= 0 && run < 250; i--) { run += dm(prv[i], prv[i + 1]); ext.unshift(prv[i]); }
+          if (ext.length) out = [...ext, ...out]; } } }
+  } catch {}
+  return out;
 }
 // Tracé d'une étape déjà affichée (la carte le redemande si la liste a été calculée avant que les tracés soient prêts)
 async function legShapeEp(env, q) {

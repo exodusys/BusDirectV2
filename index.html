@@ -216,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-26-00495'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-26-00496'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -3307,8 +3307,19 @@ function clipLegExact(co,l){ /* v475 (17 Terrassière/Rive 25.12) : coupe carte 
     for(let i=lo;i<=hi;i++){ const r=projSeg(i,p); if(r.d<=tol)return r } return best };
   const last=co.length-2, anchors=[]; let from=0;
   for(let j=1;j+1<pts.length;j++){ const r=bestIn(pts[j],from,last); if(!r)return co; anchors.push(r); from=r.i }
-  const r0=bestIn(pts[0],0,anchors.length?anchors[0].i:last);
-  const r1=firstNear(pts.at(-1),anchors.length?anchors.at(-1).i:(r0?r0.i:0),last);
+  /* v496 (41 Petit-Veyrier 26.12 12 h 45) : la géométrie est prolongée de 250 m au-delà
+     de la montée/descente (api.js), car le quai réel peut être après le centroïde GTFS,
+     sur le tronçon suivant (quai N après le giratoire). La coupe se fait donc au quai
+     connu quand il est sur la géométrie (≤ 35 m), sinon au centroïde comme avant :
+     sans quai connu, aucun dépassement dessiné (Terrassière/Rive inchangé). */
+  const pf496=platformPos(l.from,l), pt496=platformPos(l.to,l);
+  let r0=pf496?bestIn([pf496.lon,pf496.lat],0,anchors.length?anchors[0].i:last):null;
+  if(!r0||r0.d>35) r0=bestIn(pts[0],0,anchors.length?anchors[0].i:last);
+  const firstRun=(p,lo,hi)=>{ const best=bestIn(p,lo,hi); if(!best)return null; const tol=Math.max(30,best.d+15);
+    let run=null; for(let i=lo;i<=hi;i++){ const r=projSeg(i,p);
+      if(r.d<=tol){ if(!run||r.d<run.d)run=r } else if(run) return run } return run||best };
+  let r1=pt496?firstRun([pt496.lon,pt496.lat],anchors.length?anchors.at(-1).i:(r0?r0.i:0),last):null;
+  if(!r1||r1.d>35) r1=firstNear(pts.at(-1),anchors.length?anchors.at(-1).i:(r0?r0.i:0),last);
   if(!r0||!r1||r1.i<r0.i||r0.d>400||r1.d>400) return co;
   const out=[r0.q,...co.slice(r0.i+1,r1.i+1),r1.q].filter((p,i,a)=>!i||kmDist(p,a[i-1])>0.0005);
   return out.length>1?out:co }
