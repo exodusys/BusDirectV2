@@ -71,11 +71,18 @@ const DIAG = [];
 async function engineShapes(B, f, meta, segs, pats, prog) {
   const { gunzip, brotliDecompress } = await import('node:zlib'); const seen = new Set(); /* v384 : décompression asynchrone */
   const decA = (fn, u) => new Promise((res, rej) => fn(u, (e, b) => (e ? rej(e) : res(new Uint8Array(b)))));
+  /* v498 : blocs BDB1 des morceaux moteur (voir gtfs.js packBlocks) */
+  const decPart = async (enc, u) => { if (!(u.length > 4 && u[0] === 0x42 && u[1] === 0x44 && u[2] === 0x42 && u[3] === 0x31)) return decA(enc === 'gzip' ? gunzip : brotliDecompress, u);
+    let q = 4; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; };
+    const plainLen = get(), n = get(), lens = []; for (let i = 0; i < n; i++) lens.push(get());
+    const out = new Uint8Array(plainLen); let o = 0;
+    for (const l of lens) { const b = await decA(brotliDecompress, u.subarray(q, q + l)); q += l; out.set(b.subarray(0, plainLen - o), o); o += b.length; }
+    if (o !== plainLen) throw new Error('blocs BDB1 : ' + o + '/' + plainLen); return out; };
   /* fichier unique (rtPacks) : base (arrêts, lignes) + courses communes + morceaux ; chaque morceau compressé seul */
   if (meta.rtPacks && Object.keys(meta.rtPacks).length) {
     for (const [HF, P] of Object.entries(meta.rtPacks)) {
       const o = await B.get(`idx/${f.id}/o/${HF}.json`).catch(() => null); if (!o) { DIAG.push(`${f.id}/${HF} : absent`); continue; }
-      const all = new Uint8Array(await o.arrayBuffer()), part = async ([a, l]) => decA(P.enc === 'gzip' ? gunzip : brotliDecompress, all.subarray(a, a + l));
+      const all = new Uint8Array(await o.arrayBuffer()), part = async ([a, l]) => decPart(P.enc, all.subarray(a, a + l)); /* v498 */
       const base = JSON.parse(new TextDecoder().decode(await part(P.b))), S = base.s.la.map((la, i) => [la, base.s.lo[i]]);
       const blob = (u) => { let q = 0; const get = () => { let x = 0, s2 = 0, b; do { b = u[q++]; x |= (b & 127) << s2; s2 += 7; } while (b & 128); return x >>> 0; }, gz = () => { const x = get(); return (x >>> 1) ^ -(x & 1); };
         const ver = get(); if (ver !== 4 && ver !== 5) { DIAG.push(`${f.id}/${HF} : version moteur ${ver} non lue par les tracés`); return; } const nS = get(), R = get(), nTr = get(); get(); /* v429 : moteur format 5 (v376) — le lecteur n'acceptait que 4 et rendait 0 course en silence (capture 24.12 03 h 42, « aucune course lue », moteur geo écrasé à 3 Ko) */

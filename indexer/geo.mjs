@@ -188,7 +188,7 @@ const pbfP = new Map(); /* v424 : un seul téléchargement partagé, lancé tôt
 async function pbf(cc, f) { if (existsSync(f)) return; if (!pbfP.has(cc)) pbfP.set(cc, download(pbfUrls(cc), f)); try { await pbfP.get(cc); } finally { pbfP.delete(cc); } }
 /* v424 : empreinte des entrées du pays (extrait Geofabrik, swisstopo, types, format,
    meta GTFS si tracés) — pays inchangé = aucun retraitement (sauf bouton pays explicite) */
-const GEO_FMT = 'v478'; /* v478 : nom/from/to des relations couleurs conservés pour reconnaître les lignes par leurs termini */ /* v470 : tracés exacts, aucune simplification destructive (tous les sommets OSM/pfaedle/GTFS gardés, pfaedle binaire 1e-6°) ; v469 : marche détaillée (coordonnées 1e-5°, simplification ≈2,5 m) ; v465 : simplification tracés réduite */ /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
+const GEO_FMT = 'v498'; /* v498 : section main > 512 Ko en blocs Brotli indépendants de 256 Ko (BDB1) */ /* v478 */ /* v478 : nom/from/to des relations couleurs conservés pour reconnaître les lignes par leurs termini */ /* v470 : tracés exacts, aucune simplification destructive (tous les sommets OSM/pfaedle/GTFS gardés, pfaedle binaire 1e-6°) ; v469 : marche détaillée (coordonnées 1e-5°, simplification ≈2,5 m) ; v465 : simplification tracés réduite */ /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
 async function headSig(url) { for (let t = 0; t < 3; t++) { try { const h = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': 'BusDirect-indexer' }, signal: AbortSignal.timeout(20000), redirect: 'follow' }); /* v483 : un HEAD refusé ne doit pas invalider l'empreinte au premier essai */
   if (h.ok) return (h.headers.get('etag') || '') + '|' + (h.headers.get('last-modified') || '') + '|' + (h.headers.get('content-length') || ''); } catch {}
   if (t < 2) await new Promise((r) => setTimeout(r, 5000 * (t + 1))); } return ''; }
@@ -368,7 +368,14 @@ async function writeCountry(B, cc, prev = {}) { /* v429 : prev = entrée geo/ind
     const first = Math.min(...['sh', 'walk'].filter((k) => off0[k]).map((k) => off0[k][0] - vlen(off0[k][1])), all.length);
     const parts = [['main', all.subarray(0, first)]];
     const bufs = [], off = {}; let pos = 0;
-    for (const [k, u] of parts) { const b = await br11(u); off[k] = [pos, b.length]; bufs.push(b); pos += b.length; }
+    for (const [k, u] of parts) { let b;
+      if (u.length > 524288) { /* v498 : main en blocs BDB1 de 256 Ko en clair, décompressés un par un sur le téléphone */
+        const comp = []; for (let o = 0; o < u.length; o += 262144) comp.push(await br11(u.subarray(o, o + 262144)));
+        const head = [0x42, 0x44, 0x42, 0x31]; const put = (x) => { x >>>= 0; while (x > 127) { head.push((x & 127) | 128); x >>>= 7; } head.push(x); };
+        put(u.length); put(comp.length); for (const c of comp) put(c.length);
+        b = Buffer.concat([Buffer.from(head), ...comp.map((c) => Buffer.from(c))]);
+      } else b = await br11(u);
+      off[k] = [pos, b.length]; bufs.push(b); pos += b.length; }
     if (e.shParts) { const start = pos;
       const comp = []; for (let i = 0; i < e.shParts.segs.length; i++) { comp.push(await br11(e.shParts.segs[i])); e.shParts.segs[i] = null; } /* v490 : en série, tronçon libéré après compression */
       const iw = []; const put = (x) => { x >>>= 0; while (x > 127) { iw.push((x & 127) | 128); x >>>= 7; } iw.push(x); };
