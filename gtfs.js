@@ -135,6 +135,23 @@ const brSem = sem7(8), brSlot = brSem.slot, brFree = brSem.free; /* v384 : file 
 /* v383 : morceaux identiques (semaines vides, bases) compressés une seule fois.
    Cache borné aux petits morceaux pour ne pas garder des Go en mémoire. */
 const brCache = new Map();
+/* v498 : morceaux moteur > 512 Ko en clair découpés en blocs Brotli 11
+   indépendants de 256 Ko (en-tête BDB1 : longueur en clair, nombre de blocs,
+   longueurs compressées). Le téléphone décompresse un bloc à la fois en flux
+   natif dans le tampon final : pic RAM temporaire borné au bloc, au lieu du
+   morceau entier + copie du décodeur JS. Surcoût mesuré sur JSON synthétique
+   2,7 Mo : +0,12 %. Ancien format lu par le téléphone (api.js) et les tracés
+   (indexer/osrm.mjs). Réindexation GTFS requise (INDEX_FMT 17). */
+async function packBlocks(raw) {
+  if (raw.length <= 524288 || typeof process === 'undefined' || !process.versions?.node) return packEngine(raw);
+  const parts = []; for (let o = 0; o < raw.length; o += 262144) parts.push(raw.subarray(o, o + 262144));
+  const comp = await pool7(parts, 4, async (p) => (await packEngineRaw(p)).b);
+  const head = [0x42, 0x44, 0x42, 0x31]; const put = (x) => { x >>>= 0; while (x > 127) { head.push((x & 127) | 128); x >>>= 7; } head.push(x); };
+  put(raw.length); put(comp.length); for (const c of comp) put(c.length);
+  const out = new Uint8Array(head.length + comp.reduce((a, c) => a + c.length, 0)); out.set(head);
+  let o = head.length; for (const c of comp) { out.set(c, o); o += c.length; }
+  return { b: out, enc: 'br' };
+}
 async function packEngine(raw) {
   if (raw.length <= 262144 && typeof process !== 'undefined' && process.versions?.node) {
     const d = await sha7(raw), k = raw.length + ':' + [...d].map((x) => x.toString(16).padStart(2, '0')).join('');
@@ -549,7 +566,7 @@ async function buildIndexInner(B, f, progress) {
          l'encodage JS des suivants tourne pendant la compression (avant : tout
          l'encodage, puis toute la compression, les cœurs à moitié inactifs) */
       const totalPieces = weeks.length + 3; let brDone = 0;
-      const comp = (raw) => packEngine(raw).then((pk) => { if (onSub) onSub('Brotli 11 ' + (++brDone) + '/' + totalPieces + ' morceaux'); return pk; });
+      const comp = (raw) => packBlocks(raw).then((pk) => { if (onSub) onSub('Brotli 11 ' + (++brDone) + '/' + totalPieces + ' morceaux'); return pk; }); /* v498 : blocs plus fins */
       const pkBase = comp(bRaw);
       const gE = await encSet(Gset, []), pkCommon = comp(gE.raw);
       /* calendrier des courses communes : chaque course → couple (service, décalage veille/jour/lendemain) ; un bit par jour pour chaque couple */

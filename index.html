@@ -216,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-26-00496'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-26-00498'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -950,7 +950,22 @@ const geoManMiss={}, geoManP={};
 function geoMan(cc){ const cur=bdStart?.files?.[`geo/${cc}/manifest.json`]; if(cur&&geoMem.man[cc]?.engine?.h!==cur.engine?.h) geoMem.man[cc]=cur; /* v464 : manifeste ancien en mémoire jamais prioritaire sur le groupé chargé */ if(geoMem.man[cc]) return Promise.resolve(geoMem.man[cc]);
   return geoManP[cc]||(geoManP[cc]=(async()=>{ await bdStartLoad().catch(()=>null); const m=bdStart?.files?.[`geo/${cc}/manifest.json`]||null; delete geoManP[cc]; if(m) geoMem.man[cc]=m; return m })()) } /* v410 : manifeste dans le groupé, aucun appel geo séparé */
 const geoBinMem=new Map(), GEO_STATS=new Map(); // GEO_STATS : fichiers du moteur adresses & lieux chargés pendant cette visite (affichés dans Paramètres)
-let brotliP=null; const unbr=async u=>{ brotliP||=import('./brotli.js'); return (await brotliP).brotliDecode(u) };
+/* v498 : Brotli natif en flux d'abord (Safari 18.4+), repli décodeur JS ;
+   blocs BDB1 (sections geo main > 512 Ko en clair, blocs indépendants de
+   256 Ko) décompressés un par un dans le tampon final. Ancien format lu. */
+let brotliP=null, bdNativeBr=null;
+const bdStreamDec=async(u,fmt)=>{ const rd=new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream(fmt))).body.getReader(), chunks=[]; let tot=0;
+  for(;;){ const {done,value}=await rd.read(); if(done)break; chunks.push(value); tot+=value.length }
+  if(chunks.length===1)return chunks[0]; const out=new Uint8Array(tot); let o=0; for(const c of chunks){ out.set(c,o); o+=c.length } return out };
+const bdBlocks=u=>u.length>4&&u[0]===0x42&&u[1]===0x44&&u[2]===0x42&&u[3]===0x31;
+async function bdUnblocks(u,decOne){ let q=4; const get=()=>{ let x=0,s=0,b; do{ b=u[q++]; x|=(b&127)<<s; s+=7 }while(b&128); return x>>>0 };
+  const plainLen=get(), n=get(), lens=[]; for(let i=0;i<n;i++)lens.push(get());
+  const out=new Uint8Array(plainLen); let o=0;
+  for(const l of lens){ const b=await decOne(u.subarray(q,q+l)); q+=l; out.set(b.subarray(0,plainLen-o),o); o+=b.length }
+  if(o!==plainLen)throw new Error('blocs BDB1 : '+o+'/'+plainLen); return out }
+const unbr=async u=>{ const decOne=async x=>{ if(bdNativeBr!==false){ try{ const v=await bdStreamDec(x,'brotli'); bdNativeBr=true; return v }catch{ bdNativeBr=false } }
+    brotliP||=import('./brotli.js'); return (await brotliP).brotliDecode(x) };
+  return bdBlocks(u)?bdUnblocks(u,decOne):decOne(u) };
 async function geoRange(cc,h,off){ /* un seul fichier par région, gardé dans le téléphone selon la durée Sources : pas de retéléchargement à chaque ouverture */
   /* v321 : section main/marche/tracés OSM du moteur régional déjà dans le fichier régional unique :
      lue localement, aucune demande Range séparée (avant, geoRange contournait les sections) */
@@ -988,7 +1003,7 @@ function geoEngine(cc,h){ const ek=cc+'/'+h; if(geoMem.eng[ek]) return geoMem.en
       if(T[i]===0){ const k=get(), hs=[]; for(let j=0;j<k;j++){ const a=get(), b=get(); const num=a?(a-1)+(b?S[b-1]:''):S[b]; hs.push([num,gz(),gz()]) } H[i]=hs } else W[i]=get()/10 }
     let C=null; if(q<u.length){ try{ const l=get(); C=JSON.parse(dec.decode(u.subarray(q,q+l))) }catch{} } // couleurs des lignes
     // texte de recherche construit seulement à la 1re recherche (avant : à chaque chargement, pour toutes les adresses → mémoire saturée)
-    let hay0=null; const E={S,T,N,Z,LA,LO,W,H,n,C}; Object.defineProperty(E,'hay',{get(){ if(!hay0){ hay0=new Array(n); for(let i=0;i<n;i++) hay0[i]=' '+snrm(S[N[i]]+' '+S[Z[i]]) } return hay0 }});
+    const E={S,T,N,Z,LA,LO,W,H,n,C,_hay:null}; Object.defineProperty(E,'hay',{get(){ if(!E._hay){ E._hay=new Array(n); for(let i=0;i<n;i++) E._hay[i]=' '+snrm(S[N[i]]+' '+S[Z[i]]) } return E._hay }}); /* v498 : texte de recherche jetable (bdReleaseParts) */
     return E })().catch(()=>null);
   geoMem.eng[ek]=p; p.then(E=>{ if(!E&&geoMem.eng[ek]===p) delete geoMem.eng[ek] }); /* v462 : moteur lu avant l'arrivée du groupé (section absente = null) jamais gardé, sinon couleurs/adresses vides toute la visite malgré les réessais (capture 24.12 21 h 37, lignes 20/8 rouges alors que le commun CH publié contient 1 905 couleurs) */
   { const ks=Object.keys(geoMem.eng); if(ks.length>3) delete geoMem.eng[ks[0]] } return p }
@@ -1181,7 +1196,7 @@ let localApiP=null;
 function localApi(){
   return localApiP||=import('./api.js?v='+BD_BUILD).then(m=>{
     // Fichiers d'horaires gardés EN MÉMOIRE (déjà lus) : plus de relecture du cache du téléphone ni de décompression à chaque calcul
-    const MEM=new Map(), MEMSZ=new Map(), MEMMAX=60e6; let memTot=0; const memPut=(k,v)=>{ MEM.set(k,v); v.then(x=>{ const n=x?x.buf.byteLength:0; MEMSZ.set(k,n); memTot+=n; while(memTot>MEMMAX&&MEM.size>1){ const o=MEM.keys().next().value; memTot-=MEMSZ.get(o)||0; MEMSZ.delete(o); MEM.delete(o) } }).catch(()=>{}) }; // 60 Mo max
+    const MEM=new Map(), MEMSZ=new Map(), MEMMAX=20e6; /* v498 : plafond fichiers décompressés en RAM 60 -> 20 Mo, relecture locale du cache compressé au-delà */ let memTot=0; const memPut=(k,v)=>{ MEM.set(k,v); v.then(x=>{ const n=x?x.buf.byteLength:0; MEMSZ.set(k,n); memTot+=n; while(memTot>MEMMAX&&MEM.size>1){ const o=MEM.keys().next().value; memTot-=MEMSZ.get(o)||0; MEMSZ.delete(o); MEM.delete(o) } }).catch(()=>{}) }; // 20 Mo max (v498)
     const wrap=(buf,meta)=>({ json:async()=>JSON.parse(new TextDecoder().decode(buf)), text:async()=>new TextDecoder().decode(buf), arrayBuffer:async()=>buf.slice(0), httpEtag:meta.etag, customMetadata:{ at:meta.at } });
     const get=async(k)=>{
       /* v394 : pub/search.json complet pour le couloir longue distance. Le fichier
@@ -1259,7 +1274,15 @@ function localApi(){
        Stockage téléphone inchangé et compressé (gzip/Brotli, durée Sources, 8 sections
        moteur) : on ne vide que la RAM, jamais Cache Storage. */
     window.bdMemStats=()=>({files:MEM.size,fileBytes:memTot,...(m.memStats?m.memStats():{})});
-    window.bdReleaseParts=()=>{ const n=memTot; MEM.clear(); MEMSZ.clear(); memTot=0; for(const k of [...bdPubMemo.keys()]) if(!/^pub\/(stops|search|start|feeds)\.json$/.test(k)) bdPubMemo.delete(k); /* v449 : stops/search/start une fois par visite, même après libération RAM */ window.bdReleaseVisit&&bdReleaseVisit(); geoBinMem.clear(); m.releaseParts&&m.releaseParts(); return n };
+    window.bdReleaseParts=()=>{ const n=memTot; MEM.clear(); MEMSZ.clear(); memTot=0; for(const p of Object.values(geoMem.eng||{})) Promise.resolve(p).then(E=>{ if(E) E._hay=null }).catch(()=>{}); /* v498 : texte de recherche adresses jeté, reconstruit à la prochaine recherche */ for(const k of [...bdPubMemo.keys()]) if(!/^pub\/(stops|search|start|feeds)\.json$/.test(k)) bdPubMemo.delete(k); /* v449 : stops/search/start une fois par visite, même après libération RAM */ window.bdReleaseVisit&&bdReleaseVisit(); geoBinMem.clear(); m.releaseParts&&m.releaseParts(); return n };
+    /* v498 : carte ouverte allégée — une fois le parcours dessiné, on libère
+       fichiers décompressés, sections geo décompressées, recherche d'arrêts,
+       texte de recherche adresses et caches tracés/marche de api.js. Gardés :
+       géométrie dessinée (mapIt/tripCache), sections groupées compressées
+       (relecture locale, 0 appel R2), moteur du jour + index temps réel
+       (suivi véhicule et rafraîchissement 15 s sans recharger le moteur),
+       marche lancée (walkEngMem). Retour à la liste : redécompression locale. */
+    window.bdReleaseMapLight=()=>{ try{ window.bdReleaseParts(); gtfsIdx=[]; gtfsLoaded.clear(); gtfsDone=false; gtfsLoading=null; geoMem.shard.clear(); window.bdLog&&bdLog('carte ouverte : RAM allégée (moteur et temps réel gardés pour le suivi)') }catch{} };
     window.bdRelease=()=>{ window.bdReleaseParts(); geoMem.eng={}; geoMem.shard.clear(); try{ walkEngMem.clear(); osmWalkCache.clear(); legWalkGeo.clear() }catch{} gtfsIdx=[]; gtfsLoaded.clear(); gtfsDone=false; gtfsLoading=null; m.releaseMem&&m.releaseMem() };
     return run;
   }).catch(e=>{ localApiP=null; throw e });
@@ -1704,7 +1727,7 @@ async function loadJourneys(force){ lastListLoad=Date.now(); window.bdCrumb&&bdC
   }catch(e){
     if(/connexion impossible/.test(window.planErr||'')) window.planErr+=' — vérifie la connexion et que les fichiers sont bien dans le compartiment R2 public';
     if(gen===jGen&&(first||!lastJourneys.length)) box.innerHTML='<div class="card glass empty">Les horaires BusDirect n’ont pas pu être lus dans le téléphone. Vérifie que des sources sont installées et indexées, puis appuie sur Maintenant pour réessayer.'+(window.planErr?'<div style="font-size:12px;opacity:.7;margin-top:8px">Détail : '+esc(window.planErr)+' · version '+BD_BUILD+'</div>':'')+'</div>'; }
-  finally{ if(gen===jGen){ loading=false; if(rtPending){ rtPending=false; topUp={k:'',n:0}; setTimeout(()=>{ if(!loading&&listOpen()) loadJourneys(true) },0); } $('#jrHead').classList.remove('busy'); try{ if(lastJourneys.length&&lastJourneys.filter(reachOk).length<5) renderJourneyList() }catch{} if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>'; try{ bdScheduleRelease() }catch{} /* v398 : cache mémoire vidé après calcul, liste déjà affichée */ } }
+  finally{ if(gen===jGen){ loading=false; if(rtPending){ rtPending=false; setTimeout(()=>{ if(!loading&&listOpen()) rtPatchList() },0); } /* v497 : patch temps réel, pas de recalcul complet */ $('#jrHead').classList.remove('busy'); try{ if(lastJourneys.length&&lastJourneys.filter(reachOk).length<5) renderJourneyList() }catch{} if(box.querySelector(':scope > .spin')&&!lastJourneys.length) box.innerHTML='<div class="card glass empty">Aucun départ trouvé. Appuie sur Maintenant pour réessayer.</div>'; try{ bdScheduleRelease() }catch{} /* v398 : cache mémoire vidé après calcul, liste déjà affichée */ } }
 }
 let shown=5;
 const jStart=it=>+new Date((firstTransit(it)||it.legs?.[0]||it).startTime);
@@ -1743,7 +1766,17 @@ function reachOk(it){ const ft=firstTransit(it); if(!ft) return false;
 const visCount=L=>fastOnly(cleanList(nearestBoard(L)).filter(connOk)).filter(reachOk).length;
 let topUp={k:'',n:0};
 // une erreur sur un parcours ne doit plus figer toute la liste : on l'écarte et on réaffiche
-addEventListener('bd-rt-ready',()=>{ try{ if(loading){ rtPending=true; } else if(selDest&&selDest.type!=='TRIP'&&lastJourneys?.length){ topUp={k:'',n:0}; loadJourneys(true); } else if(lastJourneys?.length) renderJourneyList(); }catch{} try{ renderJourneyPage(); }catch{} }); // temps réel décodé après le premier affichage : recalcul pour l'appliquer tout de suite
+/* v497 : temps réel arrivé après la liste horaire prévu : on patche les
+   parcours affichés sur place (heures en direct de leurs courses, index déjà
+   décodé) au lieu de recalculer toute la liste (moteur relu + calcul +
+   pagination, ~3 s sur la vidéo du 26.12). Le recalcul complet reste celui
+   des 60 s. Aucun appel ajouté : /trip est local, temps réel en mémoire. */
+let rtPatchBusy=false;
+async function rtPatchList(){ if(rtPatchBusy||!lastJourneys?.length||selDest?.type==='TRIP') return; rtPatchBusy=true;
+  try{ const cand=lastJourneys.filter(it=>(it.legs||[]).some(l=>l.mode!=='WALK'&&l.tripId&&+new Date(l.endTime)>Date.now()-30*60000)).slice(0,8);
+    const r=await Promise.all(cand.map(it=>liveRefreshIt(it).catch(()=>false)));
+    if(r.some(Boolean)&&listOpen()) renderJourneyList(); }catch{} finally{ rtPatchBusy=false } }
+addEventListener('bd-rt-ready',()=>{ try{ if(loading){ rtPending=true; } else rtPatchList(); }catch{} try{ renderJourneyPage(); }catch{} }); // temps réel décodé après le premier affichage : patch immédiat, sans recalcul
 function renderJourneyList(){ try{ loadOsmColors() }catch{} /* v462 : relit une base arrivée après un premier résultat partiel */ /* v444 : groupé arrivé avec le calcul, couleurs relues sans appel en plus */ try{ return renderJourneyList0() }catch(e){ console.error('liste',e);
   try{ lastJourneys=lastJourneys.filter(it=>it&&Array.isArray(it.legs)&&it.legs.length&&firstTransit(it)); return renderJourneyList0() }catch(e2){ const b=$('#journeys'); if(b) b.insertAdjacentHTML('afterbegin','<div class="card glass empty" style="font-size:12.5px">Erreur d’affichage : '+String(e2.message||e2).replace(/</g,'&lt;')+'</div>') } } }
 function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
@@ -3489,7 +3522,7 @@ async function openMap(it,walkLeg){ it=addXferWalks(it); /* v472 : marche de cor
   }else{ const sk=(mapDark?'dk':'lt')+'|'+(typeof style==='string'?style:'obj'); if(mlMap._styleKey!==sk){ mlMap.setStyle(style,{diff:false}); await new Promise(r=>mlMap.once('style.load',r)); mlMap._styleKey=sk } mlMap.resize() } /* v422 : style inchangé = aucun rechargement, tracés et tuiles gardés */
   if(typeof style==='string'){applyMapDark();applyPoiFilter()} applyBuildings();
   collapseAttrib(); mlMap.once('idle',()=>{ $('#map').classList.remove('loading'); collapseAttrib() }); setTimeout(()=>$('#map').classList.remove('loading'),2500);
-  mlMap.resize();drawItinerary(mapIt); renderMapSteps();
+  mlMap.resize();drawItinerary(mapIt); renderMapSteps(); setTimeout(()=>{ try{ if($('#mapView')?.classList.contains('open')&&!navOn) window.bdReleaseMapLight&&bdReleaseMapLight() }catch{} },1500); /* v498 : allègement après premier dessin, jamais pendant une marche lancée */
   if(mapWalk!=null) focusWalk(); else {setRouteDim(false);mapFit();}
   mapTimers.forEach(clearInterval); mapTimers=[];
   updateVehicle(); mapTimers.push(setInterval(updateVehicle,15000));    

@@ -1,4 +1,4 @@
-export const INDEX_FMT = 16; /* v480 : bumpé pour réindexer une fois toutes les sources et recalculer les modes (téléphérique/funiculaire v479), même zip inchangé */
+export const INDEX_FMT = 17; /* v498 : blocs Brotli plus fins dans les morceaux moteur, réindexation une fois */ /* v480 : bumpé pour réindexer une fois toutes les sources et recalculer les modes (téléphérique/funiculaire v479), même zip inchangé */
 // Logique de téléchargement / indexation, exécutée par GitHub Actions.
 import { buildSearch, buildIndex } from './gtfs.js';
 import { withAuth } from './auth.js';

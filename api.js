@@ -135,6 +135,29 @@ async function realtime(env, cc) {
   if (c) return c.data; // ancienne copie tout de suite, la nouvelle arrive pour la prochaine liste
   return Promise.race([p, new Promise((r) => setTimeout(() => r({}), 600))]); // premier lancement : la liste s'affiche sans attendre le temps réel, qui s'ajoute dès décodé (bd-rt-ready)
 }
+/* v497 : temps réel démarré dès l'ouverture du parcours, en parallèle du
+   chargement du moteur et du calcul (avant : seulement à la construction de la
+   première étape, après le calcul, puis recalcul complet de la liste à
+   l'arrivée du flux — vidéo 26.12 20 h 57, « à l'heure » ~3 s après la liste
+   horaire prévu). Pays = celui de la plus petite source statique couvrant le
+   point (Genève : CH, pas FR/EU dont les zones couvrent aussi Genève sur le
+   papier) ; aucun appel si l'index gardé est encore dans l'intervalle
+   Sources, aucun appel en arrière-plan (realtime() le vérifie). */
+async function rtStart(env, pts) {
+  try {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const P = (pts || []).filter((x) => x && isFinite(x.lat) && isFinite(x.lon)); if (!P.length) return;
+    const [cfg, all] = await Promise.all([config(env), infos(env)]);
+    const rtCc = new Set(cfg.filter((f) => f.kind === 'rt').map((f) => f.country).filter(Boolean));
+    const area = (I) => (I.bbox ? (I.bbox[2] - I.bbox[0]) * (I.bbox[3] - I.bbox[1]) : 1e9);
+    const ccs = new Set();
+    for (const pt of P) {
+      const cand = all.filter((I) => I.country && rtCc.has(I.country) && inBox(I, pt, 0.05)).sort((a, b) => area(a) - area(b));
+      if (cand.length) ccs.add(cand[0].country);
+    }
+    for (const cc of ccs) realtime(env, cc).catch(() => {});
+  } catch {}
+}
 async function realtimeLoad(env, cc) {
   const feeds = (await config(env)).filter((f) => f.kind === 'rt' && (!cc || !f.country || f.country === cc) && !/gtfs-sa|alert/i.test(f.url)).slice(0, 6);
   if (feeds.length) mem.rtGap = Math.min(...feeds.map((f) => (+f.rtGap || 600) * 1000));
@@ -146,8 +169,8 @@ async function realtimeLoad(env, cc) {
       if (c) { if (window.bdCrumb) window.bdCrumb('temps réel : index ' + f.id); IX.push(indexTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } } catch (e) { if (window.bdLog) window.bdLog('temps réel : erreur ' + e.message); } }));
     const all = new Proxy({}, { get: (t, k) => { if (typeof k !== 'string' || k === '_byKey') return undefined; for (const x of IX) { const v = x.get(k); if (v) return v; } return undefined; },
       has: (t, k) => IX.some((x) => x.has(k)), ownKeys: () => [], getOwnPropertyDescriptor: () => undefined });
-    mem.rt.set(cc || '', { at: Date.now(), data: all });
-    try { window.dispatchEvent(new CustomEvent('bd-rt-ready')); } catch {}
+    if (IX.length) mem.rt.set(cc || '', { at: Date.now(), data: all });
+    if (IX.length) try { window.dispatchEvent(new CustomEvent('bd-rt-ready')); } catch {} /* v497 : pas d'événement si aucun flux lu */
     return all;
   }
   const all = {};
@@ -975,6 +998,9 @@ async function planCheck(env, q) {
   return json(j);
 }
 async function plan(env, q) {
+  /* v497 : flux temps réel lancé tout de suite, en parallèle (voir rtStart) */
+  if (!q.get('_sub')) { const ll = (v) => { const m = /(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/.exec(String(v || '')); return m ? { lat: +m[1], lon: +m[2] } : null; };
+    rtStart(env, [ll(q.get('fromPlace')), ll(q.get('toPlace'))]); }
   // Comme l'app CFF : toujours les 5 prochains trajets, quitte à chercher plus tard ou le lendemain
   if (!q.get('_sub') && CHAINP) await CHAINP.catch(() => {}); // calcul entre réseaux en cours (moteurs chargés un par un) : les autres recherches attendent
   if (q.get('arriveBy') === 'true') return planAt(env, q);
@@ -1525,7 +1551,7 @@ function rtDecode(u, ymd, xk, keepList) {
       for (let i = 0; i < s.length; i++) { const la = S.la[i], lo = S.lo[i]; s[i] = [IH ? (IH[i] ? '#' + IH[i] : '') : S.id[i], S.names[S.n[i]], la, lo, S.p[i], S.kx[i] || (Math.floor(la * G) + '_' + Math.floor(lo * G))]; }
       const T = X.t, cp = []; if (T.nlo) { const lo = col({ w: 4, b: T.nlo }), hi = ub(T.nhi), n = new Float64Array(lo.length); for (let i = 0; i < n.length; i++) n[i] = hi[i] * 4294967296 + lo[i]; const shc = col(T.sh); X = { s, r: X.r, h: X.h, t: null, tc: { n, r: col(T.r), h: col(T.h), sh: shc, sh1: !!shc }, c: X.c }; } else if (T.n) { X = { s, r: X.r, h: X.h, t: null, tc: { n: Float64Array.from(T.n), r: T.r, h: T.h, sh: T.sh }, c: X.c }; } else { let prev = ''; for (let i = 0; i < T.s.length; i++) { const id = prev.slice(0, T.p[i]) + T.s[i]; if (!(i & 63)) cp.push(id); prev = id; }
       X = { s, r: X.r, h: X.h, t: null, tc: { p: T.p, s: T.s, r: T.r, h: T.h, sh: T.sh, cp }, c: X.c }; } } }
-  if (xk && X && !XMEM.has(xk)) { XMEM.set(xk, X); lruPrune(XMEM, typeof window !== 'undefined' ? 6 : 2, xk); /* v393 */ }
+  if (xk && X && !XMEM.has(xk)) { XMEM.set(xk, X); lruPrune(XMEM, typeof window !== 'undefined' ? 3 : 2, xk) /* v498 */; /* v393 */ }
   let chg = null; if (X && X.c) { chg = new Int32Array(nS); for (const [g, t] of Object.entries(X.c)) chg[+g] = t; }
   CR('moteur : prêt');
   return { nS, R, nTr: NT, rSO, rStops, rTO: nR, tTi: nTi, tSh: nSh, rHO: nH, tm, tmU: 60, srO, srR, srP, trO, trTo, trSec, days: keep ? null : days, gmap, X, chg };
@@ -1687,13 +1713,32 @@ async function rtFile(env, I, h, ymd) {
   return p;
 }
 // ---------- Fichier unique de 6 mois : lecture par plages (HTTP Range) de 3 morceaux Brotli : base, courses communes, semaine ----------
-let brotliP = null; const unbr = async (u, enc) => { if (enc === 'gzip') return new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
-  brotliP ||= import('./brotli.js'); return (await brotliP).brotliDecode(u); };
+/* v498 : décompression Brotli native en flux d'abord (Safari 18.4+, format
+   « brotli ») : le pic mémoire temporaire tombe, plus de gros Uint8Array
+   intermédiaire du décodeur JS. Repli décodeur JS (brotli.js) si absent ou
+   en échec. Blocs BDB1 (v498, morceaux moteur > 512 Ko en clair découpés en
+   blocs Brotli indépendants de 256 Ko) : chaque bloc est décompressé en flux
+   dans le tampon final préalloué, un seul bloc en vol à la fois. Ancien
+   format (un seul flux Brotli) toujours lu. */
+let brotliP = null, bdNativeBr = null;
+const bdStreamDec = async (u, fmt) => { const r = new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream(fmt))); const rd = r.body.getReader(), chunks = []; let tot = 0;
+  for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); tot += value.length; }
+  if (chunks.length === 1) return chunks[0]; const out = new Uint8Array(tot); let o = 0; for (const c of chunks) { out.set(c, o); o += c.length; } return out; };
+const bdBlocks = (u) => u.length > 4 && u[0] === 0x42 && u[1] === 0x44 && u[2] === 0x42 && u[3] === 0x31; /* BDB1 */
+async function bdUnblocks(u, decOne) { let q = 4; const get = () => { let x = 0, s = 0, b; do { b = u[q++]; x |= (b & 127) << s; s += 7; } while (b & 128); return x >>> 0; };
+  const plainLen = get(), n = get(), lens = []; for (let i = 0; i < n; i++) lens.push(get());
+  const out = new Uint8Array(plainLen); let o = 0;
+  for (const l of lens) { const b = await decOne(u.subarray(q, q + l)); q += l; out.set(b.subarray(0, plainLen - o), o); o += b.length; }
+  if (o !== plainLen) throw new Error('blocs BDB1 : ' + o + '/' + plainLen); return out; }
+const unbr = async (u, enc) => { if (enc === 'gzip' && !bdBlocks(u)) return bdStreamDec(u, 'gzip');
+  const decOne = async (x) => { if (bdNativeBr !== false) { try { const v = await bdStreamDec(x, 'brotli'); bdNativeBr = true; return v; } catch { bdNativeBr = false; } }
+    brotliP ||= import('./brotli.js'); return (await brotliP).brotliDecode(x); };
+  return bdBlocks(u) ? bdUnblocks(u, decOne) : decOne(u); };
 async function rangeOf(env, key, off, len) { if (env.range) return env.range(key, off, len); const o = await env.BUCKET.get(key, { range: { offset: off, length: len } }); return o ? new Uint8Array(await o.arrayBuffer()) : null; }
 const PACKMEM = new Map(); // morceaux décompressés gardés : base (arrêts, lignes) et courses communes, un seul fichier à la fois
 async function packPart(env, I, HF, name, ol, enc) { const k = I.id + '|' + HF + '|' + name; let p = lruTouch(PACKMEM, k); if (p) return p; /* v393 */
   p = (async () => { const u = await rangeOf(env, `idx/${I.id}/o/${HF}.json`, ol[0], ol[1]); if (!u || u.length !== ol[1]) throw new Error('lecture partielle impossible (' + name + ')'); return unbr(u, enc); })();
-  PACKMEM.set(k, p); if (typeof window !== 'undefined') lruPrune(PACKMEM, 16, k); p.catch(() => PACKMEM.delete(k)); return p; } /* v393 : morceaux de 4 sources */
+  PACKMEM.set(k, p); if (typeof window !== 'undefined') lruPrune(PACKMEM, 8, k); /* v498 : plafond réduit, morceaux jetés après construction ci-dessous */ p.catch(() => PACKMEM.delete(k)); return p; } /* v393 : morceaux de 4 sources */
 async function rtPackFile(env, I, h, ymd) {
   const [HF, ks] = String(h).split('@'), k = +ks, P = I.rtPacks && I.rtPacks[HF]; if (!P || !P.w[k]) { ENGERR = I.id + ' : morceau ' + h + ' absent du meta'; return null; }
   const CR = typeof window !== 'undefined' && window.bdCrumb ? window.bdCrumb : () => {};
@@ -1750,7 +1795,14 @@ async function rtPackFile(env, I, h, ymd) {
     if (di >= 0 && di < C.nd) { const out = []; const by = di >> 3, bit = 1 << (di & 7); for (let i = 0; i < C.p.length; i++) if (C.c[C.p[i] * C.bpp + by] & bit) out.push(i); keepG = Int32Array.from(out); } }
   for (let d = 0; d < nd; d++) { const y = get(), c = get(), a = y === ymd ? new Int32Array(c) : null; let pp = 0; for (let i = 0; i < c; i++) { pp += get(); if (a) a[i] = pp; } if (a) keepG = a; }
   const A = rtDecode(ug, ymd, undefined, keepG || new Int32Array(0)), Bw = rtDecode(uw.subarray(q), ymd);
-  const D = rtMergeDay([A, Bw].filter(Boolean), BX); CR('moteur : prêt (' + D.nTr + ' courses du jour)'); return D;
+  const D = rtMergeDay([A, Bw].filter(Boolean), BX);
+  /* v498 : morceaux décompressés bruts (base, communes, semaine, calendrier)
+     jetés dès le moteur du jour construit : avant, ils restaient en RAM à
+     côté du moteur analysé jusqu'à la libération 3 s après calcul (carte
+     ouverte : indéfiniment). Relecture locale depuis le cache téléphone
+     compressé / sections groupées au calcul suivant, aucun appel R2 ajouté. */
+  for (const n of ['b', 'g', 'c', 'w' + k]) PACKMEM.delete(I.id + '|' + HF + '|' + n);
+  CR('moteur : prêt (' + D.nTr + ' courses du jour)'); return D;
 }
 // assemble deux horaires d'un même jour (courses communes + courses de la semaine) : mêmes parcours réunis, courses triées par heure
 function rtMergeDay(L, BX) {
@@ -2117,7 +2169,14 @@ export function memStats() { let eng = 0, days = 0;
   for (const L of ENGDAYS.values()) for (const D of L) { days++; for (const k of ['rSO', 'rStops', 'rTO', 'tTi', 'tSh', 'rHO', 'tm', 'trO', 'trTo', 'trSec', 'srO', 'srR', 'srP']) eng += D[k]?.byteLength || 0; eng += (D.X?.tc?.n?.byteLength || 0) + (D.X?.tc?.r?.byteLength || 0) + (D.X?.tc?.h?.byteLength || 0) + (D.X?.tc?.sh?.byteLength || 0); }
   return { pack: PACKMEM.size, base: BASEMEM.size, x: XMEM.size, rt: rtMem.size, sources: ENG.size, days, engBytes: eng, depBytes: depTotal, tiles: mem.tiles.size, pf: pfCache.size }; }
 export function releaseParts() { try { PACKMEM.clear(); mem.geoSh.clear(); mem.shapes.clear(); mem.tiles.clear(); tileW.clear(); tileTotal = 0; mem.buckets.clear(); mem.months.clear(); mem.nb.clear(); pfCache.clear(); depMem.clear(); depTotal = 0; } catch {} }
-export function releaseMem() { try { releaseParts(); XMEM.clear(); BASEMEM.clear(); rtMem.clear(); ENG.clear(); ENGDAYS.clear(); mem.rt.clear(); ZSET.clear(); } catch {} }
+export function releaseMem() { try { releaseParts(); XMEM.clear(); BASEMEM.clear(); rtMem.clear(); ENG.clear(); ENGDAYS.clear(); ZSET.clear();
+  /* v497 : l'index temps réel encore dans l'intervalle Sources est gardé
+     (avant : effacé 3 s après chaque calcul, donc flux suisse de 5,1 Mo
+     retéléchargé et réindexé à chaque réouverture, « à l'heure » ~3 s après
+     la liste). Au-delà de l'intervalle il est effacé ici et relu à
+     l'ouverture suivante du parcours, jamais en arrière-plan. */
+  const gap = mem.rtGap || 600e3; for (const [k, v] of mem.rt) if (Date.now() - v.at >= gap) mem.rt.delete(k);
+} catch {} }
 export async function warmLight(env, lat, lon, pts) { // préchargement à l'ouverture : uniquement le moteur des parcours des dalles
   const P = Array.isArray(pts) ? pts.filter(p => p && isFinite(p.lat) && isFinite(p.lon)) : [];
   if (!P.length) return; // aucune dalle : aucun moteur, aucun temps réel téléchargés
