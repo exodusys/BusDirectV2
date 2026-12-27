@@ -138,7 +138,7 @@ jobs:
           wait $A; RA=$?; wait $N; RN=$?; wait $D || true
           [ $RA = 0 ] && [ $RN = 0 ]
       - name: Préparer les adresses, lieux et POI (${{ matrix.cc }})
-        run: node --max-old-space-size=8192 indexer/geo.mjs # v489 : tas borné, RAM laissée à OSRM/osmium (runner 16 Go)
+        run: node --max-old-space-size=8192 --expose-gc indexer/geo.mjs # v515 : gc forcé avant OSRM gros pays ; v489 : tas borné, RAM laissée à OSRM/osmium (runner 16 Go)
         env:
           BD_GEO_CC: ${{ matrix.cc }}
           BD_GEO_JOB: ${{ needs.geo-plan.outputs.job }}
@@ -269,7 +269,8 @@ jobs:
     # Après une indexation, elle part toujours automatiquement (v380), même si
     # l'indexation a échoué (always, sauf annulation), comme l'ancien pas intégré.
     needs: [index, geo-plan, geo-final]
-    # v485 : geo en échec (refus Geofabrik) = arrêt du run, pas de publication
+    # v507 : un pays refusé par Geofabrik n'échoue plus geo-final, la publication suit ;
+    # seul un vrai échec de geo-plan/geo-final (fusion) la bloque
     if: always() && github.event.inputs.what != 'consommation' && needs.index.result != 'cancelled' && needs.geo-plan.result != 'cancelled' && needs.geo-plan.result != 'failure' && needs.geo-final.result != 'cancelled' && needs.geo-final.result != 'failure'
     concurrency:
       group: busdirect-publication
