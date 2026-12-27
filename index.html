@@ -216,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-27-00511'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-27-00512'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -2045,32 +2045,102 @@ const CACHE_KEY_RE=/^bd_(osmc|osm_stops_v\d+|stop_tracks_v\d+|walk_v\d+|planv|ca
 function cacheKeys(){ const out=[]; try{ for(let i=0;i<localStorage.length;i++){ const k=localStorage.key(i); if(CACHE_KEY_RE.test(k)) out.push(k) } }catch{} return out }
 const fmtMo=n=>n<1024?'vide':n<1048576?Math.round(n/1024)+' Ko':n<1073741824?(n/1048576).toFixed(1).replace('.',',')+' Mo':(n/1073741824).toFixed(2).replace('.',',')+' Go';
 let cacheInfoBusy=false;
+
+/* v512 (Chris, capture 23 h 19 : « Détaille la taille des fichiers
+   téléchargés et compressés et ceux en cache qui sont décompressé ») :
+   mesure locale de la taille décompressée de chaque fichier gardé dans
+   le téléphone, sans aucun téléchargement et sans garder le résultat
+   décompressé (comptage en flux, octets jetés). Le cache téléphone reste
+   compressé ; le décompressé n'existe qu'en mémoire pendant l'usage.
+   Conteneurs groupés (commun/région/bundle) mesurés section par section,
+   moteur geo entier via les positions du manifeste (main + index et
+   segments tracés/marche), blocs BDB1 par leur en-tête (aucune
+   décompression), gzip/Brotli comptés en flux. Mesures gardées dans le
+   téléphone (url+taille+date) : remesure seulement si le fichier change.
+   Ce qui n'est pas mesurable est nommé, jamais estimé. */
+const bdSleep0=()=>new Promise(r=>setTimeout(r,0));
+const bdCountDec=async(u,fmt)=>{ const rd=new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream(fmt))).body.getReader(); let t=0;
+  for(;;){ const {done,value}=await rd.read(); if(done)break; t+=value.length } return t };
+const bdBrCount=async u=>{ if(bdNativeBr!==false){ try{ const t=await bdCountDec(u,'brotli'); bdNativeBr=true; return t }catch{ bdNativeBr=false } }
+  return (await unbr(u)).length };
+const bdVarint=(u,q)=>{ let x=0,sh=0,b; do{ b=u[q++]; x|=(b&127)<<sh; sh+=7 }while(b&128&&q<u.length); return [x>>>0,q] };
+function bdManCollect(ctx,files){ for(const [k,v] of Object.entries(files||{})){ const m=/^geo\/([A-Z]{2})\/manifest\.json$/.exec(k); if(!m||!v?.engine) continue;
+  const add=e=>{ if(e?.h) ctx.man.set(m[1]+'/'+e.h,e) }; add(v.engine); for(const e of Object.values(v.engine.reg||{})) add(e) } }
+async function bdManScan(u,key,ctx,depth=0){ if(!u?.length||depth>4) return;
+  try{ if(u[0]===0x1f&&u[1]===0x8b){ const j=JSON.parse(new TextDecoder().decode(await gunzipBytes(u))); if(j?.files) bdManCollect(ctx,j.files); return }
+    if(u.length<4) return; const hl=new DataView(u.buffer,u.byteOffset).getUint32(0);
+    if(hl>0&&hl<u.length-4&&hl<1048576){ const head=JSON.parse(new TextDecoder().decode(u.subarray(4,4+hl)));
+      for(const [k,[off,len]] of Object.entries(head.sections||{}))
+        if(/^pub\/country\/[A-Z]{2}\.json$/.test(k)) await bdManScan(u.subarray(4+hl+off,4+hl+off+len),k,ctx,depth+1);
+      return }
+    if(u[0]===0x7b){ const j=JSON.parse(new TextDecoder().decode(u)); if(j?.files) bdManCollect(ctx,j.files) }
+  }catch{} }
+async function bdPlainSize(u,key,ctx,depth=0){ const unk={p:0,u:u?.length||0}; if(!u?.length) return {p:0,u:0}; if(depth>6) return unk;
+  if(ctx.tick&&++ctx.n%100===0){ await bdSleep0(); if(ctx.dead&&ctx.dead()) throw new Error('mesure abandonnée') }
+  if(u[0]===0x1f&&u[1]===0x8b){ try{ return {p:await bdCountDec(u,'gzip'),u:0} }catch{ return unk } }
+  if(bdBlocks(u)){ const [plainLen]=bdVarint(u,4); return plainLen>0&&plainLen<536870912?{p:plainLen,u:0}:unk }
+  /* conteneur groupé : en-tête JSON + sections */
+  if(u.length>4){ const hl=new DataView(u.buffer,u.byteOffset).getUint32(0);
+    if(hl>0&&hl<u.length-4&&hl<1048576){ try{ const head=JSON.parse(new TextDecoder().decode(u.subarray(4,4+hl)));
+      const secs=Object.entries(head.sections||{});
+      if(secs.length&&secs.every(([,v])=>Array.isArray(v)&&v[0]>=0&&v[1]>=0&&4+hl+v[0]+v[1]<=u.length)){
+        let p=4+hl,uu=0; for(const [k,[off,len]] of secs){ const r=await bdPlainSize(u.subarray(4+hl+off,4+hl+off+len),k,ctx,depth+1); p+=r.p; uu+=r.u }
+        return {p,u:uu} } }catch(e){ if(e?.message==='mesure abandonnée') throw e } } }
+  /* moteur geo entier : main + tracés/marche segment par segment (manifeste) */
+  const gm=/geo\/([A-Z]{2})\/o\/([0-9a-f]+)\.bin$/.exec(key||'');
+  if(gm){ const ent=ctx.man.get(gm[1]+'/'+gm[2]), off=ent?.off;
+    if(off){ let p=0,uu=0; const covered=[];
+      const part=async ol=>{ if(!ol) return; covered.push(ol);
+        const r=await bdPlainSize(u.subarray(ol[0],ol[0]+ol[1]),key+'#'+ol[0]+'-'+ol[1],ctx,depth+1); p+=r.p; uu+=r.u };
+      const indexed=async(olIdx,olAll)=>{ if(!olIdx||!olAll) return; covered.push(olAll);
+        try{ const idx=await unbr(u.subarray(olIdx[0],olIdx[0]+olIdx[1])); p+=idx.length;
+          let q=0,cnt; [cnt,q]=bdVarint(idx,q); const lens=[];
+          for(let i=0;i<cnt;i++){ let d,l; [d,q]=bdVarint(idx,q); [l,q]=bdVarint(idx,q); lens.push(l) }
+          let pos=olIdx[0]+olIdx[1];
+          for(const l of lens){ if(pos+l>olAll[0]+olAll[1]){ uu+=Math.max(0,olAll[0]+olAll[1]-pos); return }
+            p+=await bdBrCount(u.subarray(pos,pos+l)); pos+=l;
+            if(ctx.tick&&++ctx.n%100===0){ await bdSleep0(); if(ctx.dead&&ctx.dead()) throw new Error('mesure abandonnée') } }
+          if(pos<olAll[0]+olAll[1]) uu+=olAll[0]+olAll[1]-pos;
+        }catch(e){ if(e?.message==='mesure abandonnée') throw e; uu+=olAll[1] } };
+      await part(off.main);
+      if(off.shi) await indexed(off.shi,off.sh); else await part(off.sh);
+      if(off.walki) await indexed(off.walki,off.walk); else await part(off.walk);
+      let cov=0; for(const [o,l] of covered) cov+=l; if(cov<u.length) uu+=u.length-cov;
+      return {p,u:uu} }
+    return unk }
+  if(u[0]===0x7b||u[0]===0x5b) return {p:u.length,u:0}; /* JSON en clair */
+  const brKey=/(\.br$|pub\/stops\.json$|idx\/[^/]+\/o\/[^#]+(#\d+-\d+)?$|geo\/[^#]+#\d+-\d+$|bd-range\.local\/|pfaedle\/|colors[^/]*$|pub\/(feeds|search|start)\.json$)/.test(key||'');
+  if(brKey){ try{ return {p:await bdBrCount(u),u:0} }catch{ return unk } }
+  if(/\.(json|txt|csv)$/.test(key||'')) return {p:u.length,u:0};
+  return unk }
+/* /v512 */
+
 async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD; { let d=document.getElementById('colorDiag'); if(!d){ d=document.createElement('div'); d.id='colorDiag'; d.style.cssText='font-size:12px;margin-top:6px;white-space:normal;overflow-wrap:anywhere'; v.after(d) } d.textContent='🎨 Couleurs des lignes : '+(OSMCOL.diag||'chargement…') } /* v464 : diagnostic couleurs visible dans Paramètres › Données */ if(!document.getElementById('bdLogBtns')){ const x=document.createElement('div'); x.id='bdLogBtns'; x.style.cssText='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap'; x.innerHTML='<button class="btn ghost sm">🔍 Pourquoi l’app plante</button><button class="btn ghost sm">📜 Journal de cette visite</button><button class="btn ghost sm">📜 Journal avant le dernier plantage</button>'; const [b0,b1,b2]=x.querySelectorAll('button'); b0.onclick=()=>window.bdCrashReport(); b1.onclick=()=>window.bdShowLog('cur'); b2.onclick=()=>window.bdShowLog('prev'); v.after(x) } } cacheInfoBusy=true;
   try{
     let ls=0; try{ cacheKeys().forEach(k=>{ ls+=(k.length+(localStorage.getItem(k)||'').length)*2 }) }catch{}
     // tout ce qui a été téléchargé de Cloudflare et gardé sur le téléphone (horaires, départs, courses, tracés, adresses, chemins à pied…)
-    let cf=0, nf=0, cats={horaires:0,adresses:0,autre:0}, det={}, KIND=null; const FILES=[];
+    let cf=0, nf=0, cats={horaires:{b:0,p:0,u:0},adresses:{b:0,p:0,u:0},autre:{b:0,p:0,u:0}}, det={}, KIND=null; const FILES=[], ENTRIES=[]; const measureTok=window.__cdMeasure=(window.__cdMeasure||0)+1; /* v512 */
     let others=[]; try{ for(const n of await caches.keys()) if(!/^bd[-_]/i.test(n)) others.push('cache « '+n+' »') }catch{}
     try{ for(const d of (await indexedDB.databases?.())||[]) others.push('base « '+d.name+' »') }catch{}
     let cleanedOld=0, cleanedBytes=0; /* v455 : anciens groupés pays entiers supprimés avant comptage */
     try{ if(self.caches){ for(const name of (await caches.keys()).filter(n=>/^bd[-_]/i.test(n))){ const c=await caches.open(name);
       for(const req of await c.keys()) if(/\/pub\/country\/[A-Z]{2}\.bin(\?|$)/.test(req.url)){ const r0=await c.match(req); cleanedBytes+=+(r0?.headers.get('content-length')||0); if(await c.delete(req)) cleanedOld++ }
       for(const req of await c.keys()){ const r=await c.match(req); if(!r) continue; let n=+(r.headers.get('content-length')||0); if(!n){ try{ n=(await r.clone().blob()).size }catch{} }
-        cf+=n; nf++; const u=req.url; if(/\/idx\//.test(u)) cats.horaires+=n; else if(/\/geo\//.test(u)||/\/pub\/(region\/|country\/[A-Z]{2}-(common|regions)\.bin)/.test(u)) cats.adresses+=n; else cats.autre+=n; /* v455 : groupés commun/régions = adresses & lieux (capture 24.12 : Autres 34,9 Mo, Adresses vide) */
+        cf+=n; nf++; const u=req.url; const cat=/\/idx\//.test(u)?'horaires':(/\/geo\//.test(u)||/\/pub\/(region\/|country\/[A-Z]{2}-(common|regions)\.bin)/.test(u)?'adresses':'autre'); cats[cat].b+=n; /* v512 */ /* v455 : groupés commun/régions = adresses & lieux (capture 24.12 : Autres 34,9 Mo, Adresses vide) */
         // détail par type de fichier
         const m=/(idx\/[^?#]+\.json)/.exec(decodeURIComponent(u)), key=m&&m[1];
         let ty=/\/pub\/country\/[A-Z]{2}-common\.bin/.test(u)?'common':/\/pub\/country\/[A-Z]{2}-regions\.bin/.test(u)?'regions':/\/pub\/region\//.test(u)?'region':/\/pub\/stops\.json/.test(u)?'stops':/\/geo\//.test(u)?'geo':/meta\.json/.test(u)?'meta':/\/pub\/(feeds|search)\.json/.test(u)?'pub':/search\.json/.test(u)?'search':/\/rt\/|realtime|\.pb/.test(u)?'rt':/\/pub\//.test(u)?'pubother':'idx'; /* v455 : détail exact, plus tout pub en Liste des sources */
         if(ty==='idx'&&key){ try{ KIND=KIND||await (await localApi()).kindsOf(); ty=KIND.get(key)||'ancien' }catch{ ty='ancien' } }
-        (det[ty]||(det[ty]={n:0,b:0})).n++; det[ty].b+=n; if(/\/idx\//.test(u)&&!/bd-range\.local/.test(u)) FILES.push({req,u,n,cache:name,at:+(r.headers.get('X-BD-At')||0),ty}) /* morceaux du fichier unique : section « 📦 » (jamais proposés à la suppression ici) */ } } } }catch{}
+        (det[ty]||(det[ty]={n:0,b:0,p:0,u:0})).n++; det[ty].b+=n; ENTRIES.push({req,cache:name,u,n,ty,cat,at:+(r.headers.get('X-BD-At')||0),gz:!!r.headers.get('X-BD-Gz'),p:null,uu:0}); /* v512 */ if(/\/idx\//.test(u)&&!/bd-range\.local/.test(u)) FILES.push({req,u,n,cache:name,at:+(r.headers.get('X-BD-At')||0),ty}) /* morceaux du fichier unique : section « 📦 » (jamais proposés à la suppression ici) */ } } } }catch{}
     let tot=null, quota=null; try{ const e=await navigator.storage?.estimate?.(); if(e){ tot=e.usage; quota=e.quota } }catch{}
-    el.innerHTML=`<div id="cSum" style="line-height:1.5">📱 <b>${fmtMo(cf+ls)}</b> sur le téléphone · horaires ${fmtMo(cats.horaires)} · adresses ${fmtMo(cats.adresses)}${tot!=null?`<br><span style="opacity:.7">Site complet : ${fmtMo(tot)}</span>`:''}</div><details id="cacheDet" style="margin-top:6px"${window.__cdOpen?' open':''}><summary style="cursor:pointer;opacity:.8">Détails</summary><div id="cDetBody"></div></details>`;
+    el.innerHTML=`<div id="cSum" style="line-height:1.5">📱 <b>${fmtMo(cf+ls)}</b> gardés sur le téléphone<br>🗜️ <b>${fmtMo(cf)} compressés</b> téléchargés → <b id="cPlainTot">décompressés : mesure…</b><br>· horaires ${fmtMo(cats.horaires.b)} → <span id="cPlainHoraires">mesure…</span><br>· adresses ${fmtMo(cats.adresses.b)} → <span id="cPlainAdresses">mesure…</span>${cats.autre.b?`<br>· autres ${fmtMo(cats.autre.b)} → <span id="cPlainAutre">mesure…</span>`:''}${ls?`<br>· données 90 jours (texte, non compressé) : ${fmtMo(ls)}`:''}<br><span style="opacity:.7">Le cache téléphone garde les fichiers compressés ; décompressé = taille mesurée localement, en mémoire seulement pendant l’usage, aucun téléchargement ajouté.</span>${tot!=null?`<br><span style="opacity:.7">Site complet (iOS) : ${fmtMo(tot)}</span>`:''}</div><details id="cacheDet" style="margin-top:6px"${window.__cdOpen?' open':''}><summary style="cursor:pointer;opacity:.8">Détails</summary><div id="cDetBody"></div></details>`; /* v512 : compressé → décompressé, résumé visible sans ouvrir Détails */
     const D=el.querySelector('#cDetBody'), SUM=el.querySelector('#cSum'); el.querySelector('#cacheDet').ontoggle=e=>{ window.__cdOpen=e.target.open };
-    D.innerHTML=`<b>Téléchargé de Cloudflare : ${fmtMo(cf)}</b> (${nf.toLocaleString('fr-CH')} fichiers)<br>`+
-      `· Horaires (arrêts, départs, courses, calendriers) : ${fmtMo(cats.horaires)}<br>· Adresses, lieux, tracés, chemins à pied : ${fmtMo(cats.adresses)}${cats.autre?`<br>· Autres : ${fmtMo(cats.autre)}`:''}<br>`+
+    D.innerHTML=`<b>Téléchargé de Cloudflare : ${fmtMo(cf)} compressés</b> (${nf.toLocaleString('fr-CH')} fichiers) → <b id="cPlainDet">mesure…</b><br>`+
+      `· Horaires (arrêts, départs, courses, calendriers) : ${fmtMo(cats.horaires.b)} compressés → <span id="cPlainDetHoraires">mesure…</span><br>· Adresses, lieux, tracés, chemins à pied : ${fmtMo(cats.adresses.b)} compressés → <span id="cPlainDetAdresses">mesure…</span>${cats.autre.b?`<br>· Autres : ${fmtMo(cats.autre.b)} compressés → <span id="cPlainDetAutre">mesure…</span>`:''}<br>`+
       `· Données gardées 90 jours (couleurs, quais…) : ${fmtMo(ls)}`+(tot!=null?`<br>Total utilisé par le site exodusys.github.io sur le téléphone : <b>${fmtMo(tot)}</b>${quota?' sur '+fmtMo(quota)+' disponibles':''}<br><span style="opacity:.75">Ce total est calculé par iOS pour tout le site (toutes tes apps sur exodusys.github.io, ex. Météo Pro) et inclut le cache web de Safari et des marges d’iOS : il ne baisse pas forcément tout de suite après « Vider ».${others.length?' Autres données présentes : '+esc(others.slice(0,6).join(', '))+'.':''}</span>`:'');
     { const L={moteur:'⚡ Moteur rapide (horaires, arrêts, lignes, courses)',meta:'Index des sources (meta.json)',common:'🧩 Groupé pays (commun : listes, semaine, couleurs, base adresses)',regions:'🧩 Groupé régions réunies',region:'🧩 Groupés régions (adresses, tracés, marche)',stops:'Recherche d’arrêts (groupée)',pub:'Liste des sources',pubother:'Autres fichiers pub',search:'Recherche d’arrêts par nom',rt:'Temps réel (retards)',geo:'Tracés, adresses, chemins à pied',b:'Anciens fichiers de courses (secours)',t:'Anciens fichiers d’arrêts par zone (secours)',D:'Anciens fichiers de départs par zone (secours)',c:'Calendriers (secours)',ancien:'Restes d’anciens index (inutilisés)'};
-      const rows=Object.entries(det).sort((a,b)=>b[1].b-a[1].b).map(([k,v])=>`· ${L[k]||k} : ${fmtMo(v.b)} (${v.n} fichier${v.n>1?'s':''})`);
-      if(rows.length) D.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>📂 Détail des fichiers</b><br>'+rows.join('<br>')+(cleanedOld?`<br><span style="opacity:.7">${cleanedOld} ancien(s) groupé(s) pays entier(s) supprimé(s) automatiquement (${fmtMo(cleanedBytes)})</span>`:'')+'</div>') }
+      const rows=Object.entries(det).sort((a,b)=>b[1].b-a[1].b).map(([k,v])=>`· ${L[k]||k} : ${fmtMo(v.b)} compressés → <span data-plain-ty="${k}">mesure…</span> (${v.n} fichier${v.n>1?'s':''})`); /* v512 */
+      if(rows.length) D.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>📂 Détail par type (compressé → décompressé)</b><br>'+rows.join('<br>')+(cleanedOld?`<br><span style="opacity:.7">${cleanedOld} ancien(s) groupé(s) pays entier(s) supprimé(s) automatiquement (${fmtMo(cleanedBytes)})</span>`:'')+'</div><div style="margin-top:8px"><b>📄 Chaque fichier (compressé → décompressé)</b><div id="cFilesBody">Mesure locale en cours…</div></div>') } /* v512 */
     // Moteur rapide : fichier utilisé aujourd'hui, période couverte et date de téléchargement dans le téléphone
     try{ const run=await localApi(), E=await (run.engineInfo?run.engineInfo():[]), c=await r2Cache(), dd=y=>{ y=String(y); return y.slice(6)+'.'+y.slice(4,6)+'.'+y.slice(0,4) };
       if(E&&E.length){ let h='<div style="margin-top:8px"><b>⚡ Moteur rapide</b>';
@@ -2110,6 +2180,43 @@ async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); 
         if(pk){ if(+off===pk.b[0]) lbl='🏠 Base (arrêts, lignes, directions)'; else if(+off===pk.g[0]) lbl='🔁 Courses communes (la plupart des périodes)'; else if(pk.c&&+off===pk.c[0]) lbl='🗓️ Calendrier des courses communes'; else { const k=pk.w.findIndex(w=>w[0]===+off); if(k>=0){ const days=Object.entries(e.rtAll||{}).filter(([,v])=>v===HF+'@'+k).map(([y])=>+y).sort(); lbl='📅 Période '+(k+1)+'/'+pk.w.length+(days.length?' (du '+dd(days[0])+' au '+dd(days.at(-1))+')':'') } } }
         rows.push(`&nbsp;&nbsp;· ${esc(e?e.name||id:id)} — ${lbl} : <b>${fmtMo(+len)}</b>${pk?'':' (ancienne version)'}`) }
       if(rows.length) D.insertAdjacentHTML('beforeend','<div style="margin-top:8px"><b>📦 Fichier unique : morceaux dans le téléphone</b><br>'+rows.join('<br>')+'<br><span class="muted" style="font-size:12px">Taille téléchargée (compressée). La base et les courses communes restent jusqu’à la prochaine version de l’horaire ; une nouvelle période ne télécharge que son morceau.</span></div>') } }catch{}
+    /* v512 : mesure décompressée en arrière-plan (rendu compressé déjà affiché),
+       patch du résumé et des détails, abandonnée si l'écran est rouvert/vidé */
+    (async()=>{ const dead=()=>window.__cdMeasure!==measureTok||!el.isConnected;
+      try{ const ctx={man:new Map(),n:0,tick:true,dead}; try{ bdManCollect(ctx,bdStart?.files) }catch{}
+        let saved={}; try{ saved=JSON.parse(localStorage.getItem('bd_plain_sizes_v1')||'{}')||{} }catch{}
+        for(const e of ENTRIES){ if(dead()) return;
+          const ck=e.u+'|'+e.n+'|'+e.at, hit=saved[ck];
+          if(Array.isArray(hit)){ e.p=hit[0]; e.uu=hit[1]||0; continue }
+          try{ const c=await caches.open(e.cache), r=await c.match(e.req); if(!r){ e.p=0; e.uu=e.n; continue }
+            const u=new Uint8Array(await r.arrayBuffer()); await bdManScan(u,e.u,ctx); /* blob jeté, relu à la mesure : jamais tout le cache en mémoire */
+          }catch{ e.p=0; e.uu=e.n }
+          await bdSleep0() }
+        for(const e of ENTRIES){ if(dead()) return; if(e.p!=null) continue;
+          let u=null; try{ const c=await caches.open(e.cache), r=await c.match(e.req); if(r) u=new Uint8Array(await r.arrayBuffer()) }catch{}
+          if(!u){ e.p=0; e.uu=e.n; continue }
+          try{ const key=(()=>{ try{ const x=new URL(e.u); return decodeURIComponent(x.pathname).replace(/^\//,'')+(x.hostname==='bd-range.local'?x.search:'') }catch{ return e.u } })();
+            e.key=key; const r=await bdPlainSize(u,key,ctx); e.p=r.p; e.uu=r.u;
+            if(!r.u) saved[e.u+'|'+e.n+'|'+e.at]=[r.p,0];
+          }catch(err){ if(err?.message==='mesure abandonnée') return; e.p=0; e.uu=e.n }
+          await bdSleep0() }
+        try{ const keep={}; for(const e of ENTRIES){ const ck=e.u+'|'+e.n+'|'+e.at; if(saved[ck]) keep[ck]=saved[ck] }
+          localStorage.setItem('bd_plain_sizes_v1',JSON.stringify(keep)) }catch{}
+        if(dead()) return;
+        let plain=0,unk=0; for(const e of ENTRIES){ plain+=e.p||0; unk+=e.uu||0;
+          cats[e.cat].p+=e.p||0; cats[e.cat].u+=e.uu||0; if(det[e.ty]){ det[e.ty].p+=e.p||0; det[e.ty].u+=e.uu||0 } }
+        const fmtP=(p,u)=>`${u?'≥ ':''}${fmtMo(p)} décompressés${u?` (dont ${fmtMo(u)} non mesurable)`:''}`;
+        const set=(id,txt)=>{ const x=document.getElementById(id); if(x) x.textContent=txt };
+        set('cPlainTot',fmtP(plain+ls,unk)+(cf?` (×${((plain+ls)/Math.max(1,cf+ls)).toFixed(1).replace('.',',')})`:''));
+        set('cPlainDet',fmtP(plain,unk)+(cf?` (×${(plain/Math.max(1,cf)).toFixed(1).replace('.',',')})`:''));
+        for(const [cat,Cap] of [['horaires','Horaires'],['adresses','Adresses'],['autre','Autre']]){
+          set('cPlain'+Cap,fmtP(cats[cat].p,cats[cat].u)); set('cPlainDet'+Cap,fmtP(cats[cat].p,cats[cat].u)) }
+        document.querySelectorAll('[data-plain-ty]').forEach(x=>{ const v=det[x.dataset.plainTy]; if(v) x.textContent=fmtP(v.p,v.u) });
+        const fb=document.getElementById('cFilesBody');
+        if(fb) fb.innerHTML=[...ENTRIES].sort((a,b)=>b.n-a.n).map(e=>{
+          const nm=e.key||(()=>{ try{ const x=new URL(e.u); return decodeURIComponent(x.pathname).replace(/^\//,'')+(x.hostname==='bd-range.local'?x.search:'') }catch{ return e.u } })();
+          return `· <code>${esc(nm)}</code><br>&nbsp;&nbsp;${fmtMo(e.n)} compressés → ${fmtP(e.p||0,e.uu||0)}${e.n&&e.p?` (×${(e.p/e.n).toFixed(1).replace('.',',')})`:''}` }).join('<br>')||'Aucun fichier.';
+      }catch{} })();
   }catch{ el.textContent='Cache : taille indisponible' } finally{ cacheInfoBusy=false } }
 async function listRt(){ const el=document.getElementById('rtList'); el.textContent='Lecture des fichiers temps réel…';
   try{ const fr=await r2fetchNet('pub/feeds.json'); const feeds=(await fr.json()).filter(f=>f.kind==='rt');
@@ -2133,7 +2240,7 @@ function resetCalls(){ if(!confirm('Remettre à zéro le compteur des appels ré
   updateCacheInfo() }
 function clearDataCache(){
   if(!confirm("Vider le cache ? Les fichiers d'horaires, adresses et temps réel seront effacés. Après le vide, seul le moteur nécessaire aux parcours des dalles est retéléchargé — rien d'autre. Les trajets à pied sont recalculés. Tes destinations, parcours suivis et réglages sont conservés."))return;
-  cacheKeys().forEach(k=>{ try{localStorage.removeItem(k)}catch{} });
+  cacheKeys().forEach(k=>{ try{localStorage.removeItem(k)}catch{} }); try{ localStorage.removeItem('bd_plain_sizes_v1'); window.__cdMeasure=(window.__cdMeasure||0)+1 }catch{} /* v512 : mesures décompressées oubliées avec le cache */
   // fichiers téléchargés de Cloudflare : seulement les caches de BusDirect (le site exodusys.github.io héberge aussi d'autres apps)
   try{ if(self.caches) caches.keys().then(ns=>Promise.all(ns.filter(n=>/^bd[-_]/i.test(n)).map(n=>caches.delete(n)))).then(()=>{ r2CacheP=null; updateCacheInfo();
     /* après Vider : uniquement le moteur des parcours des dalles (pas de téléchargement global) */
