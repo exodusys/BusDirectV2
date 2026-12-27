@@ -140,14 +140,14 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 window.bdAppMode=(()=>{ try{ return navigator.standalone===true||matchMedia('(display-mode: standalone)').matches }catch{ return false } })();
 window.bdPersisted=null;
 (()=>{ const ask=()=>{ try{ navigator.storage?.persist?.().then(v=>{ window.bdPersisted=!!v }).catch(()=>{}) }catch{} };
-  if(window.bdAppMode){ ask(); addEventListener('pointerdown',ask,{once:true}) } })();
+  ask(); addEventListener('pointerdown',ask,{once:true}) /* v519 : persistant partout */ })();
 window.bdFileDb=()=>new Promise(res=>{ try{ const q=indexedDB.open('bd-files-db',1);
   q.onupgradeneeded=()=>{ try{q.result.createObjectStore('f')}catch{} };
   q.onsuccess=()=>res(q.result); q.onerror=()=>res(null) }catch{ res(null) } });
-window.bdFileIdbGet=async k=>{ if(!window.bdAppMode) return null; const db=await window.bdFileDb(); if(!db) return null;
+window.bdFileIdbGet=async k=>{ /* v519 : tous modes */ const db=await window.bdFileDb(); if(!db) return null;
   return new Promise(res=>{ try{ const q=db.transaction('f').objectStore('f').get(k);
     q.onsuccess=()=>{ const v=q.result; res(v&&v.buf&&v.buf.byteLength>0?v:null) }; q.onerror=()=>res(null) }catch{ res(null) } }) };
-window.bdFileIdbPut=async(k,buf,meta)=>{ if(!window.bdAppMode) return false; const db=await window.bdFileDb(); if(!db) return false;
+window.bdFileIdbPut=async(k,buf,meta)=>{ /* v519 : tous modes */ const db=await window.bdFileDb(); if(!db) return false;
   return new Promise(res=>{ try{ const tx=db.transaction('f','readwrite');
     tx.objectStore('f').put({buf:buf instanceof ArrayBuffer?buf:buf.slice().buffer,...(meta||{})},k);
     tx.oncomplete=()=>res(true); tx.onerror=()=>res(false); tx.onabort=()=>res(false) }catch{ res(false) } }) };
@@ -174,11 +174,11 @@ window.bdFileIdbDel=async k=>{ const db=await window.bdFileDb(); if(!db) return;
    const unwrap=async r=>{ if(r&&r.headers.get('X-BD-Gz')){ try{ const buf=await new Response(r.clone().body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); return new Response(buf,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/json','X-BD-At':r.headers.get('X-BD-At')||''}}) }catch{} } return r }; /* gros JSON gardés compressés dans le téléphone (v313 : le démarrage groupé décompressé pesait 22,4 Mo en « Autres ») */
    if(fresh) return unwrap(old);
    if(!force&&old&&old.status===404&&at&&Date.now()-at<ttl) return old; /* v518 : absence gardée (durée Sources) servie sans redemander à R2 à chaque ouverture */
-   if(!force&&window.bdAppMode){ const mir=await window.bdFileIdbGet(k).catch(()=>null); /* v518 : Cache Storage purgé par iOS en mode app -> copie IndexedDB, aucun appel, cache regarni */
+   if(!force){ const mir=await window.bdFileIdbGet(k).catch(()=>null); /* v518 : Cache Storage purgé par iOS en mode app -> copie IndexedDB, aucun appel, cache regarni */
      if(mir){ const resp=new Response(new Blob([mir.buf]),{status:200,headers:{'Content-Type':mir.type||'application/octet-stream','X-BD-At':String(mir.at||Date.now()),...(mir.gz?{'X-BD-Gz':'1'}:{}),...(mir.whole?{'X-BD-Whole':'1'}:{})}});
        if(c) c.put(k,resp.clone()).catch(()=>{}); return unwrap(resp) } }
    try{ window.bdCountNet&&bdCountNet(u); const r=await F(u,o); if(r.ok&&c){ const b=await r.clone().blob(); if(/meta\.json/.test(u)) b.text().then(t=>{ const d=+JSON.parse(t).rtb; if(d>0) localStorage.setItem('bd_ttl',String(d*864e5)) }).catch(()=>{}); await (async()=>{ try{ let body=b,gz=false; /* v320 : écriture du cache attendue, sinon un pack pfaedle téléchargé puis page fermée aussitôt n'était pas gardé entre visites */ const _h=new Uint8Array(await b.slice(0,2).arrayBuffer()); if(!isB&&!isR&&!RP.test(k)&&b.size>1024&&(_h[0]===0x7b||_h[0]===0x5b)) /* v449 : déjà compressé (Brotli stops.json) gardé tel quel, pas de recompression gzip qui échouait en silence sur iOS */{ body=await new Response(b.stream().pipeThrough(new CompressionStream('gzip'))).blob(); gz=true } await c.put(k,new Response(body,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','X-BD-At':String(Date.now()),...(isB||isR?{'X-BD-Whole':'1'}:{}),...(gz?{'X-BD-Gz':'1'}:{})}}));
-     if(window.bdAppMode) await window.bdFileIdbPut(k,await body.arrayBuffer(),{type:r.headers.get('Content-Type')||'application/octet-stream',gz:gz?1:0,whole:(isB||isR)?1:0,at:Date.now()}).catch(()=>false); /* v518 : copie de secours mode app, écriture attendue */ }catch{} })(); prune(c) /* v359 : purge moteur aussi */ } else if(r.status===404&&c&&!isB&&!RP.test(k)&&!isG){ /* un pack pfaedle, un groupé pays ou un fichier régional absent n'est pas gardé : il peut être publié par l'indexation suivante */ /* l'absence est conservée pendant la durée configurée */ c.put(k,new Response('',{status:404,headers:{'X-BD-At':String(Date.now())}})).catch(()=>{}) } if(!r.ok&&old) return unwrap(old); return r }
+     await window.bdFileIdbPut(k,await body.arrayBuffer(),{type:r.headers.get('Content-Type')||'application/octet-stream',gz:gz?1:0,whole:(isB||isR)?1:0,at:Date.now()}).catch(()=>false); /* v518 : copie de secours mode app, écriture attendue */ }catch{} })(); prune(c) /* v359 : purge moteur aussi */ } else if(r.status===404&&c&&!isB&&!RP.test(k)&&!isG){ /* un pack pfaedle, un groupé pays ou un fichier régional absent n'est pas gardé : il peut être publié par l'indexation suivante */ /* l'absence est conservée pendant la durée configurée */ c.put(k,new Response(new Blob([]),{status:404,headers:{'X-BD-At':String(Date.now())}})).catch(()=>{}) } if(!r.ok&&old) return unwrap(old); return r }
    catch(e){ if(old) return unwrap(old); throw e } }
  let prT=0; async function prune(c){ if(Date.now()-prT<60e3) return; prT=Date.now(); try{ const all=await c.keys(), ks=all.filter(q=>RB.test(q.url)), kp=all.filter(q=>RP.test(q.url)), kg=all.filter(q=>RC.test(q.url)||RR.test(q.url));  /* au plus 40 fichiers adresses, 24 fichiers pfaedle (index + packs régionaux, packs en tronçons de 60 à 130 Ko mesurés le 2026-12-20) et 12 fichiers groupés pays/régionaux (v316) */
    const trim=async(list,max)=>{ const L=await Promise.all(list.map(async q=>[q,+((await c.match(q))?.headers.get('X-BD-At')||0)])); L.sort((a,b)=>a[1]-b[1]); for(const [q] of L.slice(0,Math.max(0,list.length-max))) await c.delete(q) }; const ke=all.filter(q=>/\/idx\/[^/]+\/o\//.test(q.url)); /* v517 : sections moteur téléchargées gardées, pas d'éviction */ /* v386 : retour v373, 8 sections moteur gardées sur le téléphone (Chris) */ /* v372 : 4 sections, les 2 semaines + base, sinon retéléchargement à chaque ouverture */
@@ -249,7 +249,7 @@ window.bdFileIdbDel=async k=>{ const db=await window.bdFileDb(); if(!db) return;
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-28-00518'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-28-00520'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -267,10 +267,18 @@ const r2Free=()=>{ const n=r2Wait.shift(); if(n) n(); else r2Active-- };
 // Fichiers d'index « o/<empreinte> » : leur contenu ne change jamais → gardés dans le téléphone d'une session à l'autre
 const R2_IMMUTABLE=k=>/\/o\/[0-9a-f]{8,}\.(json|bin)$/.test(k);
 let r2CacheP=null; const r2Cache=()=>r2CacheP||(r2CacheP=(self.caches?caches.open('bd-r2-v1'):Promise.resolve(null)).catch(()=>null));
+/* v519 (Chris : « même chose pour tous les fichiers téléchargés », partout mode
+   app et HTML/Safari) : sections Range moteur/geo aussi en Blob Cache Storage
+   + copie IndexedDB (bd-files-db, clé range:), lecture IndexedDB si cache
+   purgé, appel R2 seulement si absente des deux. Comme régions/communs. */
+window.bdRangeGet=async ck=>{ const mir=await window.bdFileIdbGet('range:'+ck).catch(()=>null); if(!mir) return null;
+  const u=new Uint8Array(mir.buf); try{ const c=await r2Cache(); if(c) await c.put(ck,new Response(new Blob([u.slice()]),{headers:{'Content-Type':'application/octet-stream','Content-Length':String(u.length),'X-BD-At':String(mir.at||Date.now())}})) }catch{} return u };
+window.bdRangePut=async(ck,u)=>{ try{ const c=await r2Cache(); if(c) await c.put(ck,new Response(new Blob([u.slice()]),{headers:{'Content-Type':'application/octet-stream','Content-Length':String(u.length),'X-BD-At':String(Date.now())}})) }catch{}
+  await window.bdFileIdbPut('range:'+ck,u.slice().buffer,{type:'application/octet-stream',at:Date.now()}).catch(()=>false) };
 async function r2fetch(k){
   if(R2_IMMUTABLE(k)){ const c=await r2Cache(); if(c){ const hit=await c.match(k).catch(()=>null);
     if(hit&&hit.status===200) return hit; /* v517 : téléchargé = utilisé, sans expiration */
-    if(window.bdAppMode){ const mir=await window.bdFileIdbGet('imm:'+k).catch(()=>null); /* v518 : mode app, copie IndexedDB si cache purgé */
+    { const mir=await window.bdFileIdbGet('imm:'+k).catch(()=>null); /* v518 : mode app, copie IndexedDB si cache purgé */
       if(mir){ const resp=new Response(new Blob([mir.buf]),{status:200,headers:{'Content-Type':mir.type||'application/octet-stream','Content-Length':String(mir.buf.byteLength),'X-BD-Gz':'1','X-BD-At':String(mir.at||Date.now())}});
         c.put(k,resp.clone()).catch(()=>{}); return resp } }
     const r=await r2fetchNet(k); if(!r||!r.ok) return r;
@@ -279,7 +287,7 @@ async function r2fetch(k){
     const buf=await r.arrayBuffer(), u=new Uint8Array(buf);
     try{ const gz=(u[0]===0x1f&&u[1]===0x8b)?buf:await new Response(new Blob([buf]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
       await c.put(k,new Response(new Blob([gz]),{headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','Content-Length':String(gz.byteLength),'X-BD-Gz':'1','X-BD-At':String(Date.now())}}));
-      if(window.bdAppMode) await window.bdFileIdbPut('imm:'+k,gz,{type:r.headers.get('Content-Type')||'application/octet-stream',gz:1,at:Date.now()}).catch(()=>false); }catch{} /* v518 miroir mode app */ /* v449 : écriture cache téléphone attendue, sinon moteur retéléchargé après libération RAM */
+      await window.bdFileIdbPut('imm:'+k,gz,{type:r.headers.get('Content-Type')||'application/octet-stream',gz:1,at:Date.now()}).catch(()=>false); }catch{} /* v518 miroir mode app */ /* v449 : écriture cache téléphone attendue, sinon moteur retéléchargé après libération RAM */
     return new Response(buf,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream'}}) } }
   return r2fetchNet(k);
 }
@@ -381,32 +389,61 @@ function bdRegDb(){ return new Promise(res=>{ try{ const q=indexedDB.open('bd-re
   q.onsuccess=()=>res(q.result); q.onerror=()=>res(null) }catch{ res(null) } }) }
 async function bdRegIdbGet(cc,rk){ const db=await bdRegDb(); if(!db) return null;
   return new Promise(res=>{ try{ const q=db.transaction('r').objectStore('r').get(cc+'_'+rk);
-    q.onsuccess=()=>{ const v=q.result; res(v&&v.byteLength>4?new Uint8Array(v):null) }; q.onerror=()=>res(null) }catch{ res(null) } }) }
+    q.onsuccess=async()=>{ const v=q.result; try{ if(v instanceof Uint8Array&&v.length>4) res(v.slice());
+      else if(v instanceof ArrayBuffer&&v.byteLength>4) res(new Uint8Array(v));
+      else if(typeof Blob!=='undefined'&&v instanceof Blob&&v.size>4) res(new Uint8Array(await v.arrayBuffer()));
+      else res(null) }catch{ res(null) } }; q.onerror=()=>res(null) }catch{ res(null) } }) }
 async function bdRegIdbPut(cc,rk,bytes){ const db=await bdRegDb(); if(!db) return false;
   return new Promise(res=>{ try{ const tx=db.transaction('r','readwrite');
-    tx.objectStore('r').put(bytes.slice().buffer,cc+'_'+rk);
+    tx.objectStore('r').put(bytes.slice(),cc+'_'+rk); /* v520 : Uint8Array, pas ArrayBuffer */
     tx.oncomplete=()=>res(true); tx.onerror=()=>res(false); tx.onabort=()=>res(false) }catch{ res(false) } }) }
+async function bdRegIdbDel(cc,rk){ const db=await bdRegDb(); if(!db) return;
+  return new Promise(res=>{ try{ const tx=db.transaction('r','readwrite'); tx.objectStore('r').delete(cc+'_'+rk);
+    tx.oncomplete=()=>res(); tx.onerror=()=>res(); tx.onabort=()=>res() }catch{ res() } }) }
+/* v520 (Chris, mode app : toujours 1 appel Groupé régions réunies) : une copie
+   gardée illisible (en-tête/JSON invalide) était rejetée par absorb() à chaque
+   ouverture, région redemandée, même copie réécrite : boucle. Validation de
+   l'en-tête à la lecture, copie invalide supprimée (cache + IndexedDB), la
+   région fraîche remplace proprement. Région valide sans section = présente,
+   pas un manque. */
+function bdRegValid(buf){ try{ if(!buf||buf.length<4) return false;
+  const hl=new DataView(buf.buffer,buf.byteOffset).getUint32(0);
+  if(hl<=0||4+hl>buf.length) return false;
+  const head=JSON.parse(new TextDecoder().decode(buf.subarray(4,4+hl)));
+  return !!head&&typeof head.sections==='object'&&head.sections!==null }catch{ return false } }
 async function bdRegGet(cc,rk){ if(self.caches){
   for(const cn of ['bd-regions-v1','bd-small']){ try{ const c=await caches.open(cn);
     for(const key of [r2url('pub/region/'+cc+'_'+rk+'.bin'),r2url('pub/region/'+cc+'_'+rk+'.bin').replace('?cors=1','')]){
       const old=await c.match(key).catch(()=>null);
-      if(old&&old.status===200){ const buf=new Uint8Array(await old.arrayBuffer()); if(buf.length>4) return buf; } }
+      if(old&&old.status===200){ const buf=new Uint8Array(await old.arrayBuffer());
+        if(bdRegValid(buf)) return buf; /* v520 */
+        if(buf.length>4){ try{ window.bdLog&&bdLog('région '+cc+'_'+rk+' : copie cache illisible supprimée') }catch{} await c.delete(key).catch(()=>{}) } } }
   }catch{} } }
-  const mir=await bdRegIdbGet(cc,rk).catch(()=>null);
+  let mir=await bdRegIdbGet(cc,rk).catch(()=>null);
+  if(mir&&!bdRegValid(mir)){ try{ window.bdLog&&bdLog('région '+cc+'_'+rk+' : copie IndexedDB illisible supprimée') }catch{}
+    await bdRegIdbDel(cc,rk).catch(()=>{}); mir=null } /* v520 */
   if(mir&&self.caches){ try{ const c=await caches.open('bd-regions-v1'); /* v518 : cache regarni depuis IndexedDB, aucun appel */
     await c.put(r2url('pub/region/'+cc+'_'+rk+'.bin'),new Response(new Blob([mir.slice()]),{headers:{'Content-Type':'application/octet-stream','Content-Length':String(mir.length),'X-BD-At':String(Date.now()),'X-BD-Whole':'1'}})) }catch{} }
   return mir }
 async function bdRegPut(cc,rk,bytes){ const k=r2url('pub/region/'+cc+'_'+rk+'.bin');
-  /* v518 : en mode app écran d'accueil, double écriture Cache Storage +
-     IndexedDB (avant : IndexedDB seulement si le cache refusait ; un cache
-     accepté puis purgé par iOS à la fermeture reperdait la région). */
-  const idbP=window.bdAppMode?bdRegIdbPut(cc,rk,bytes).catch(()=>false):Promise.resolve(false);
-  for(let i=0;i<2;i++){ try{ const c=await caches.open('bd-regions-v1');
+  /* v520 : IndexedDB d'abord et VÉRIFIÉ par relecture (avant : succès dès le
+     Cache Storage accepté, résultat IndexedDB ignoré ; en mode app iOS purge
+     le Cache Storage entre ouvertures, une copie IndexedDB refusée en silence
+     = 1 appel régions à chaque ouverture). Réessais, doublon cache supprimé
+     si le quota bloque, échec journalisé avec le nom de la région. */
+  let idbOk=false;
+  for(let i=0;i<3&&!idbOk;i++){ idbOk=await bdRegIdbPut(cc,rk,bytes).catch(()=>false);
+    if(idbOk){ const back=await bdRegIdbGet(cc,rk).catch(()=>null);
+      idbOk=!!back&&back.length===bytes.length&&bdRegValid(back) }
+    if(!idbOk&&self.caches){ try{ const c=await caches.open('bd-regions-v1'); await c.delete(k) }catch{} } }
+  let cacheOk=false;
+  for(let i=0;i<2&&!cacheOk;i++){ try{ const c=await caches.open('bd-regions-v1');
     await c.put(k,new Response(new Blob([bytes.slice()]),{headers:{'Content-Type':'application/octet-stream','Content-Length':String(bytes.length),'X-BD-At':String(Date.now()),'X-BD-Whole':'1'}}));
     const back=await c.match(k).catch(()=>null);
-    if(back&&back.status===200&&(await back.arrayBuffer()).byteLength===bytes.length){ await idbP; return true }
+    cacheOk=!!back&&back.status===200&&(await back.arrayBuffer()).byteLength===bytes.length;
   }catch{} }
-  return idbP.then(v=>v||bdRegIdbPut(cc,rk,bytes).catch(()=>false)) }
+  try{ window.bdLog&&bdLog('région '+cc+'_'+rk+' gardée : IndexedDB '+(idbOk?'oui':'NON')+', cache '+(cacheOk?'oui':'non')) }catch{}
+  return idbOk||cacheOk }
 let bdRegionLoadP=null;
 function bdRegionLoad(){ if(bdRegionLoadP) return bdRegionLoadP; /* v516 : un seul chargement groupé à la fois, même après libération mémoire 3 s pendant un calcul */
   const p=bdRegionLoad0(); bdRegionLoadP=p; p.then(()=>{ if(bdRegionLoadP===p) bdRegionLoadP=null },()=>{ if(bdRegionLoadP===p) bdRegionLoadP=null }); return p }
@@ -439,7 +476,7 @@ async function bdRegionLoad0(){
       try{ localStorage.setItem('bd_country_targets',JSON.stringify({sig,byCc,binSizes,binOff,v:482,at:Date.now()})) }catch{}
     }
     const sections=new Map(), files={}; let absorbAt=0, absorbHead=null, absorbLen=0; /* v464 : contrôle du commun reçu (taille, sections) */
-    const absorb=async buf=>{
+    const absorb=async(buf,allowEmpty)=>{
       if(!buf||buf.length<4) return false;
       const hl=new DataView(buf.buffer,buf.byteOffset).getUint32(0);
       const head=JSON.parse(new TextDecoder().decode(buf.subarray(4,4+hl))); absorbAt=+head.at||0; absorbHead=head; absorbLen=buf.length;
@@ -455,7 +492,7 @@ async function bdRegionLoad0(){
       if(any){ window.bdRegionSections=sections; /* v467 : sections exposées dès l'arrivée de chaque commun/région, pas seulement à la fin du chargement de tous les pays des parcours sauvegardés (diagnostic 24.12 22 h 19 : lignes 0, bases présentes aucune, manquantes aucune, essai 24 — les couleurs ne voyaient rien pendant que le groupé multi-pays chargeait) */
         if(Object.keys(files).length){ bdStart={v:1,at:files.__at||0,files}; bdMapApply(files,bdStart.at) }
         try{window.bdColorsReady&&window.bdColorsReady()}catch{} }
-      return any;
+      return any||!!allowEmpty; /* v520 : région valide sans section = présente, pas redemandée */
     };
     /* v351 : un fichier régional absent (404) n'est pas redemandé à chaque ouverture :
        absence gardée dans le téléphone selon la durée Sources, puis réessayée. */
@@ -502,7 +539,7 @@ async function bdRegionLoad0(){
          pub/search.json, relue une fois si absentes de la correspondance
          gardée). Région reçue gardée dans le cache téléphone sous son
          nom habituel, visite chaude inchangée. */
-      const fetchRegion=async rk=>{
+      const fetchRegion=async(rk,retried)=>{ /* v520 */
         let off=(binOff[cc]||{})[rk];
         if(!Array.isArray(off)){ const list=await bdFullList('pub/search.json',true).catch(()=>null);
           for(const x of list||[]) if(x.c&&x.bin){ const c2=String(x.c).toUpperCase(); binSizes[c2]=x.bin; if(x.bin.o) binOff[c2]=x.bin.o }
@@ -514,8 +551,13 @@ async function bdRegionLoad0(){
           const buf=new Uint8Array(await r.arrayBuffer()), base=r.status===206?off[0]:0;
           const sec=buf.subarray(off[0]-base,off[0]-base+off[1]);
           if(sec.length!==off[1]) return false;
-          const ok=await absorb(sec.slice()).catch(()=>false);
+          const ok=bdRegValid(sec)&&await absorb(sec.slice(),true).catch(()=>false); /* v520 */
           if(ok) await bdRegPut(cc,rk,sec); /* v514 */
+          if(!ok&&!retried){ /* v520 : positions périmées (republication) : liste relue une fois, nouvel essai avec les nouvelles positions au lieu d'un appel à chaque ouverture */
+            const list=await bdFullList('pub/search.json',true).catch(()=>null);
+            for(const x of list||[]) if(x.c&&x.bin){ const c2=String(x.c).toUpperCase(); binSizes[c2]=x.bin; if(x.bin.o) binOff[c2]=x.bin.o }
+            const noff=(binOff[cc]||{})[rk];
+            if(Array.isArray(noff)&&(noff[0]!==off[0]||noff[1]!==off[1])) return fetchRegion(rk,true) }
           return ok;
         }catch{ return false } };
       let done=await fetchBin('pub/country/'+cc+'-common.bin');
@@ -546,9 +588,9 @@ async function bdRegionLoad0(){
         const missing=[];
         for(const rk of rks){ let hit=false; /* v514 : téléchargée = utilisée, appel seulement si manque/périmée */
           const buf=await bdRegGet(cc,rk).catch(()=>null);
-          if(buf&&await absorb(buf).catch(()=>false)) hit=true;
+          if(buf&&await absorb(buf,true).catch(()=>false)) hit=true; /* v520 */
           if(!hit) missing.push(rk); }
-        if(missing.length){
+        if(missing.length){ try{ window.bdLog&&bdLog('régions '+cc+' manquantes dans le téléphone : '+missing.join(', ')+', appel R2') }catch{} /* v520 : nom exact dans le journal */
           if(missing.some(rk=>!Array.isArray(offs[rk]))){ /* positions absentes de la correspondance gardée : liste relue une fois */
             const list=await bdFullList('pub/search.json',true).catch(()=>null);
             for(const x of list||[]) if(x.c&&x.bin){ const c2=String(x.c).toUpperCase(); binSizes[c2]=x.bin; if(x.bin.o) binOff[c2]=x.bin.o }
@@ -565,7 +607,7 @@ async function bdRegionLoad0(){
                 if(r.status===206||r.status===200){ const buf=new Uint8Array(await r.arrayBuffer());
                   const base=r.status===206?g.start:0;
                   if(buf.length>=g.end-base) for(const rk of g.rks){ const sec=buf.subarray(offs[rk][0]-base,offs[rk][0]-base+offs[rk][1]);
-                    if(sec.length===offs[rk][1]&&await absorb(sec.slice()).catch(()=>false)){ gotSet.add(rk);
+                    if(sec.length===offs[rk][1]&&await absorb(sec.slice(),true).catch(()=>false)){ gotSet.add(rk); /* v520 */
                       await bdRegPut(cc,rk,sec); } } /* v514 */
                   try{ window.bdLog&&bdLog('régions '+cc+' : groupe contigu '+Math.round((g.end-g.start)/1024)+' Ko pour '+g.rks.length+' région(s)'+(r.status===200?', Range ignoré, fichier entier reçu':'')) }catch{} }
                 else try{ await r.body?.cancel() }catch{}
@@ -610,7 +652,7 @@ window.bdMapGrouped=async(cc,rk)=>{ if(!cc||!rk) return false;
     const r=await fetch(r2url('pub/country/'+cc+'-regions.bin'),{mode:'cors',credentials:'omit',headers:{Range:'bytes='+off[0]+'-'+(off[0]+off[1]-1)}});
     if(r.status!==206&&r.status!==200){ try{ await r.body?.cancel() }catch{} return false }
     const all=new Uint8Array(await r.arrayBuffer()), base=r.status===206?off[0]:0;
-    const buf=all.subarray(off[0]-base,off[0]-base+off[1]); if(buf.length!==off[1]||buf.length<4) return false;
+    const buf=all.subarray(off[0]-base,off[0]-base+off[1]); if(buf.length!==off[1]||!bdRegValid(buf)) return false; /* v520 : jamais garder une région illisible */
     const hl=new DataView(buf.buffer,buf.byteOffset).getUint32(0);
     const head=JSON.parse(new TextDecoder().decode(buf.subarray(4,4+hl))), bbase=4+hl;
     window.bdRegionSections=window.bdRegionSections||new Map();
@@ -1095,6 +1137,7 @@ async function geoRange(cc,h,off){ /* un seul fichier par région, gardé dans l
   const ck='https://bd-range.local/geo/'+cc+'/o/'+h+'.bin?'+off[0]+'-'+off[1]; let c=null; try{ c=await r2Cache() }catch{}
   if(c){ const hit=await c.match(ck).catch(()=>null), ttl=(window.bdPhoneTtl?window.bdPhoneTtl():2*864e5), at=hit&&+(hit.headers.get('X-BD-At')||0);
     if(hit&&hit.status===200) return new Uint8Array(await hit.arrayBuffer()); /* v517 : téléchargé = utilisé */ }
+  const mir=await window.bdRangeGet(ck).catch(()=>null); if(mir) return mir; /* v519 */
   return null } /* v410 : section absente du groupé = aucun appel geo séparé (publication v410 requise) */
 function geoBin(cc,h,off){ const k=cc+'/'+h+(off?'/'+off[0]:''); let p=geoBinMem.get(k); if(p) return p;
   p=(async()=>{ let u;
@@ -1337,16 +1380,18 @@ function localApi(){
       if(c){ const hit=await c.match(ck).catch(()=>null), ttl=(window.bdPhoneTtl?window.bdPhoneTtl():2*864e5), at=hit&&+(hit.headers.get('X-BD-At')||0);
         if(hit&&hit.status===200) return new Uint8Array(await hit.arrayBuffer()); /* v517 : téléchargé = utilisé */
         if(hit) await c.delete(ck).catch(()=>{}); }
+      { const mir=await window.bdRangeGet(ck).catch(()=>null); if(mir&&mir.length===len) return mir } /* v519 */
       window.bdCrumb&&bdCrumb('lecture partielle '+k.split('/').pop()+' ('+Math.round(len/1024)+' Ko)');
       const r=await f0(r2url(k),{mode:'cors',credentials:'omit',headers:{Range:'bytes='+off+'-'+(off+len-1)}}); if(!r.ok) throw new Error('R2 '+r.status);
       let u=new Uint8Array(await r.arrayBuffer()); if(r.status===200&&u.length>len) u=u.slice(off,off+len);
-      if(c&&u.length===len) await c.put(ck,new Response(new Blob([u]),{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); return u }; /* v449 : section moteur gardée avant libération RAM, sinon Range redemandé */
+      if(u.length===len) await window.bdRangePut(ck,u); return u }; /* v519 Blob+IndexedDB */ /* v449 : section moteur gardée avant libération RAM, sinon Range redemandé */
     const range=async(k,off,len)=>{ /* v414 : sections horaires semaine + calendrier embarquées dans le groupé ; moteur base/commun séparé Range/cache */ if(/^idx\/[^/]+\/o\//.test(k)&&bdHasTiles()) await bdStartLoad().catch(()=>null); /* v419 : toutes les parties moteur attendent le groupé avant cache/batch, sinon arrivées décalées et batch de 40 ms expiré entre base et communes (moteur 2 appels même fichier, capture 21 h 04) */ const sec=window.bdRegionSections&&window.bdRegionSections.get(k);
       if(sec&&off+len<=sec.length) return sec.slice(off,off+len);
       const sub=window.bdRegionSections&&window.bdRegionSections.get(k+'#'+off+'-'+len); if(sub&&sub.length===len) return sub.slice();
       const ck='https://bd-range.local/'+k+'?'+off+'-'+len; let c=null; try{ c=await r2Cache() }catch{}
       if(c){ const hit=await c.match(ck).catch(()=>null), ttl=(window.bdPhoneTtl?window.bdPhoneTtl():2*864e5), at=hit&&+(hit.headers.get('X-BD-At')||0);
         if(hit&&hit.status===200) return new Uint8Array(await hit.arrayBuffer()); /* v517 : téléchargé = utilisé */ }
+      { const mir=await window.bdRangeGet(ck).catch(()=>null); if(mir&&mir.length===len) return mir } /* v519 */
       if(!/^idx\/[^/]+\/o\//.test(k)){ /* v409 : tracé OSM d'une région hors groupé chargé : un appel groupé régional, pas un Range séparé */
         const gm=/^geo\/([A-Z]{2})\/o\/([0-9a-f]+)\.bin$/.exec(k);
         if(gm){ const man=(geoMem.man&&geoMem.man[gm[1]])||await geoMan(gm[1]).catch(()=>null), rk=man&&Object.entries(man.engine?.reg||{}).find(([,v])=>v.h===gm[2])?.[0]; /* v434 : idem tracés OSM à froid */
@@ -1367,7 +1412,7 @@ function localApi(){
             try{ const r=await f0(r2url(k),{mode:'cors',credentials:'omit',headers:{Range:'bytes='+cl.start+'-'+(cl.end-1)}}); if(!r.ok&&r.status!==206) throw new Error('R2 '+r.status);
               let whole=new Uint8Array(await r.arrayBuffer()); if(r.status===200&&whole.length>cl.end-cl.start) whole=whole.slice(cl.start,cl.end);
               for(const i of cl.items){ const u=whole.slice(i.off-cl.start,i.off-cl.start+i.len);
-                if(c&&u.length===i.len) await c.put('https://bd-range.local/'+k+'?'+i.off+'-'+i.len,new Response(new Blob([u]),{headers:{'Content-Type':'application/octet-stream','X-BD-At':String(Date.now())}})).catch(()=>{}); /* v449 idem */
+                if(u.length===i.len) await window.bdRangePut('https://bd-range.local/'+k+'?'+i.off+'-'+i.len,u); /* v519 Blob+IndexedDB */
                 i.resolve(u) } }
             catch(e){ for(const i of cl.items) rangeOne(k,i.off,i.len).then(i.resolve,i.reject) } }
         }; rangeBatch.set(k,b) }
@@ -1409,7 +1454,7 @@ async function cleanR2Cache(){
     for(const req of await c.keys()){
       const m=new URL(req.url).pathname.match(/\/(idx\/([^/]+)\/o\/[0-9a-f]+\.json)$/); if(!m) continue; // seulement les horaires (pas les adresses)
       const [,key,id]=m;
-      if(!u.ids.has(id) || (u.ok.has(id) && !u.used.has(key))){ await c.delete(req).catch(()=>{}); del++ } }
+      if(!u.ids.has(id) || (u.ok.has(id) && !u.used.has(key))){ await c.delete(req).catch(()=>{}); await window.bdFileIdbDel('imm:'+key).catch(()=>{}); del++ } /* v519 miroir oublié aussi */ }
     localStorage.setItem('bd-cache-clean',String(Date.now())); if(del) console.log('Cache : '+del+' ancien(s) fichier(s) supprimé(s)');
   }catch(e){ console.warn('Nettoyage du cache',e) } }
 setTimeout(()=>{ (window.requestIdleCallback||setTimeout)(()=>cleanR2Cache()) },30000);
@@ -1420,7 +1465,7 @@ async function autoCleanIdx(){ try{ if(!self.caches) return; const run=await loc
   if(!keep.size) return; let n=0, b=0;
   for(const name of (await caches.keys()).filter(x=>/^bd[-_]/i.test(x))){ const c=await caches.open(name);
     for(const req of await c.keys()){ const m=/\/idx\/[^/]+\/o\/([^/?#]+?)\.json/.exec(decodeURIComponent(req.url)); if(!m||keep.has(m[1])) continue;
-      try{ const r=await c.match(req); b+=+(r&&r.headers.get('content-length')||0) }catch{} await c.delete(req); n++ } }
+      try{ const r=await c.match(req); b+=+(r&&r.headers.get('content-length')||0) }catch{} await c.delete(req); { const km=/\/(idx\/[^/]+\/o\/[^/?#]+\.json)/.exec(decodeURIComponent(req.url)); if(km) await window.bdFileIdbDel('imm:'+km[1]).catch(()=>{}) } n++ /* v519 */ } }
   if(n&&window.bdLog) bdLog('cache : '+n+' ancien(s) fichier(s) moteur supprimé(s)'+(b?' ('+Math.round(b/1048576)+' Mo)':''));
 }catch(e){ window.bdLog&&bdLog('cache : nettoyage impossible '+(e&&e.message||e)) } }
 autoCleanIdx(); // suppression des anciens fichiers dès l'ouverture
@@ -2219,7 +2264,7 @@ async function bdPlainSize(u,key,ctx,depth=0){ const unk={p:0,u:u?.length||0}; i
   return unk }
 /* /v512 */
 
-async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD+(window.bdAppMode?' · mode app écran d’accueil · stockage persistant '+(window.bdPersisted==null?'demandé':window.bdPersisted?'oui':'non accordé par iOS')+' · copie de secours IndexedDB':' · Safari'); /* v518 */ { let ml=document.getElementById('bdMemLive'); if(!ml){ ml=document.createElement('div'); ml.id='bdMemLive'; ml.style.cssText='font-size:12px;margin-top:6px;line-height:1.5;white-space:normal;overflow-wrap:anywhere'; v.after(ml) } bdMemLiveTick(); } { let d=document.getElementById('colorDiag'); if(!d){ d=document.createElement('div'); d.id='colorDiag'; d.style.cssText='font-size:12px;margin-top:6px;white-space:normal;overflow-wrap:anywhere'; v.after(d) } d.textContent='🎨 Couleurs des lignes : '+(OSMCOL.diag||'chargement…') } /* v464 : diagnostic couleurs visible dans Paramètres › Données */ if(!document.getElementById('bdLogBtns')){ const x=document.createElement('div'); x.id='bdLogBtns'; x.style.cssText='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap'; x.innerHTML='<button class="btn ghost sm">🔍 Pourquoi l’app plante</button><button class="btn ghost sm">📜 Journal de cette visite</button><button class="btn ghost sm">📜 Journal avant le dernier plantage</button>'; const [b0,b1,b2]=x.querySelectorAll('button'); b0.onclick=()=>window.bdCrashReport(); b1.onclick=()=>window.bdShowLog('cur'); b2.onclick=()=>window.bdShowLog('prev'); v.after(x) } } cacheInfoBusy=true;
+async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD+' · '+(window.bdAppMode?'mode app écran d’accueil':'Safari')+' · stockage persistant '+(window.bdPersisted==null?'demandé':window.bdPersisted?'oui':'non accordé par iOS')+' · copie IndexedDB tous fichiers'; /* v518 */ { let ml=document.getElementById('bdMemLive'); if(!ml){ ml=document.createElement('div'); ml.id='bdMemLive'; ml.style.cssText='font-size:12px;margin-top:6px;line-height:1.5;white-space:normal;overflow-wrap:anywhere'; v.after(ml) } bdMemLiveTick(); } { let d=document.getElementById('colorDiag'); if(!d){ d=document.createElement('div'); d.id='colorDiag'; d.style.cssText='font-size:12px;margin-top:6px;white-space:normal;overflow-wrap:anywhere'; v.after(d) } d.textContent='🎨 Couleurs des lignes : '+(OSMCOL.diag||'chargement…') } /* v464 : diagnostic couleurs visible dans Paramètres › Données */ if(!document.getElementById('bdLogBtns')){ const x=document.createElement('div'); x.id='bdLogBtns'; x.style.cssText='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap'; x.innerHTML='<button class="btn ghost sm">🔍 Pourquoi l’app plante</button><button class="btn ghost sm">📜 Journal de cette visite</button><button class="btn ghost sm">📜 Journal avant le dernier plantage</button>'; const [b0,b1,b2]=x.querySelectorAll('button'); b0.onclick=()=>window.bdCrashReport(); b1.onclick=()=>window.bdShowLog('cur'); b2.onclick=()=>window.bdShowLog('prev'); v.after(x) } } cacheInfoBusy=true;
   try{
     let ls=0; try{ cacheKeys().forEach(k=>{ ls+=(k.length+(localStorage.getItem(k)||'').length)*2 }) }catch{}
     // tout ce qui a été téléchargé de Cloudflare et gardé sur le téléphone (horaires, départs, courses, tracés, adresses, chemins à pied…)
