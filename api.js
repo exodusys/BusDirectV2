@@ -2167,15 +2167,15 @@ export async function usedIndex(env) {
 // et recalcul suivant redécompressent localement, sans aucun appel R2 en plus.
 export function memStats() { let eng = 0, days = 0;
   for (const L of ENGDAYS.values()) for (const D of L) { days++; for (const k of ['rSO', 'rStops', 'rTO', 'tTi', 'tSh', 'rHO', 'tm', 'trO', 'trTo', 'trSec', 'srO', 'srR', 'srP']) eng += D[k]?.byteLength || 0; eng += (D.X?.tc?.n?.byteLength || 0) + (D.X?.tc?.r?.byteLength || 0) + (D.X?.tc?.h?.byteLength || 0) + (D.X?.tc?.sh?.byteLength || 0); }
-  return { pack: PACKMEM.size, base: BASEMEM.size, x: XMEM.size, rt: rtMem.size, sources: ENG.size, days, engBytes: eng, depBytes: depTotal, tiles: mem.tiles.size, pf: pfCache.size }; }
+  return { pack: PACKMEM.size, base: BASEMEM.size, x: XMEM.size, rt: rtMem.size, rtFeeds: mem.rt.size, infos: mem.infos.size, sources: ENG.size, days, engBytes: eng, depBytes: depTotal, tiles: mem.tiles.size, pf: pfCache.size }; } /* v513 : mémoire en direct */
 export function releaseParts() { try { PACKMEM.clear(); mem.geoSh.clear(); mem.shapes.clear(); mem.tiles.clear(); tileW.clear(); tileTotal = 0; mem.buckets.clear(); mem.months.clear(); mem.nb.clear(); pfCache.clear(); depMem.clear(); depTotal = 0; } catch {} }
 export function releaseMem() { try { releaseParts(); XMEM.clear(); BASEMEM.clear(); rtMem.clear(); ENG.clear(); ENGDAYS.clear(); ZSET.clear();
-  /* v497 : l'index temps réel encore dans l'intervalle Sources est gardé
-     (avant : effacé 3 s après chaque calcul, donc flux suisse de 5,1 Mo
-     retéléchargé et réindexé à chaque réouverture, « à l'heure » ~3 s après
-     la liste). Au-delà de l'intervalle il est effacé ici et relu à
-     l'ouverture suivante du parcours, jamais en arrière-plan. */
-  const gap = mem.rtGap || 600e3; for (const [k, v] of mem.rt) if (Date.now() - v.at >= gap) mem.rt.delete(k);
+  /* v513 (Chris, 27.12 23 h 25) : mémoire cache vidée entièrement après
+     3 secondes, index temps réel compris — remplace la garde v497 dans
+     l'intervalle Sources. Conséquence assumée : rouvrir un parcours après
+     la libération relit le flux temps réel (appel Worker) et redécompresse
+     le moteur depuis le cache téléphone compressé (0 appel R2 si frais). */
+  mem.rt.clear(); mem.infos.clear(); mem.cfg = null; mem.cfgAt = 0; pfLogged.clear();
 } catch {} }
 export async function warmLight(env, lat, lon, pts) { // préchargement à l'ouverture : uniquement le moteur des parcours des dalles
   const P = Array.isArray(pts) ? pts.filter(p => p && isFinite(p.lat) && isFinite(p.lon)) : [];

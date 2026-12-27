@@ -136,7 +136,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
   RC=/\/pub\/country\/[A-Z]{2}\.json(\?|$)/, RR=/\/pub\/(region\/[A-Z]{2}_-?[0-9]+_-?[0-9]+|country\/[A-Z]{2}(-common)?)\.bin(\?|$)/ /* v455 : commun cacheable (le regex ne le reconnaissait pas, retéléchargé à chaque visite) */ /* v331 : fichier pays unique, même cache que le fichier régional */; /* v316 : groupé pays (v314) et fichier régional (v315) gardés selon la durée Sources, sinon retéléchargés à chaque ouverture. Leur 404 n'est jamais gardé (voir get) : le fichier publié par l'indexation en cours doit rester visible dès sa parution. */
  const norm=u=>u.replace(/([?&])t=\d+&?/,'$1').replace(/([?&])cors=1&?/,'$1').replace(/[?&]$/,'');
  window.bdForgetR2=async u=>{ const k=norm(u); INF.delete(k); try{ const c=await caches.open(CN); await c.delete(k) }catch{} }; /* v367 : oublier copie téléphone + mémoire de visite */
- window.bdReleaseVisit=()=>{ for(const k of [...INF.keys()]) if(!/\/(pub\/(stops|search|start|feeds)\.json|geo\/EU\/colors\.json)(\?|$)/.test(k)) INF.delete(k) }; /* v449 : libération RAM 3 s après calcul, mais listes/stops gardés mémoïsés pour la visite (capture 24.12 18 h 58 : stops.json 6 fois) ; le reste relu du cache téléphone compressé, 0 appel */ /* v398 : réponses gardées en RAM pendant la visite oubliées après calcul ; la copie compressée du téléphone reste, relue localement sans appel R2 */
+ window.bdReleaseVisit=()=>{ INF.clear() }; /* v513 : mémoire cache vidée entièrement après 3 s, listes et stops compris (relus du cache téléphone compressé, 0 appel R2 si frais) */ /* v449 : libération RAM 3 s après calcul, mais listes/stops gardés mémoïsés pour la visite (capture 24.12 18 h 58 : stops.json 6 fois) ; le reste relu du cache téléphone compressé, 0 appel */ /* v398 : réponses gardées en RAM pendant la visite oubliées après calcul ; la copie compressée du téléphone reste, relue localement sans appel R2 */
  // La durée du Cache Storage téléphone est exactement celle du réglage Sources « Durée téléchargée par téléphone » (meta.rtb, en jours).
  const phoneCacheTtl=()=>{ try{ const n=+localStorage.getItem('bd_ttl'); return n>0?n:DEFAULT_TTL }catch{ return DEFAULT_TTL } }; window.bdPhoneTtl=phoneCacheTtl;
  async function get(u,o,k,isB,force){ let c=null; try{ c=self.caches&&await caches.open(CN) }catch{}
@@ -216,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-27-00512'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-27-00513'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -1293,8 +1293,8 @@ function localApi(){
     /* v398 : décompressé en RAM pour le calcul, cache mémoire vidé après calcul.
        Stockage téléphone inchangé et compressé (gzip/Brotli, durée Sources, 8 sections
        moteur) : on ne vide que la RAM, jamais Cache Storage. */
-    window.bdMemStats=()=>({files:MEM.size,fileBytes:memTot,...(m.memStats?m.memStats():{})});
-    window.bdReleaseParts=()=>{ const n=memTot; MEM.clear(); MEMSZ.clear(); memTot=0; for(const p of Object.values(geoMem.eng||{})) Promise.resolve(p).then(E=>{ if(E) E._hay=null }).catch(()=>{}); /* v498 : texte de recherche adresses jeté, reconstruit à la prochaine recherche */ for(const k of [...bdPubMemo.keys()]) if(!/^pub\/(stops|search|start|feeds)\.json$/.test(k)) bdPubMemo.delete(k); /* v449 : stops/search/start une fois par visite, même après libération RAM */ window.bdReleaseVisit&&bdReleaseVisit(); geoBinMem.clear(); m.releaseParts&&m.releaseParts(); return n };
+    window.bdMemStats=()=>{ let grouped=0; try{ for(const v of (window.bdRegionSections||new Map()).values()) grouped+=v?.length||0 }catch{} let geo=0; try{ for(const v of GEO_STATS.values()) geo+=v.b||0 }catch{} return {files:MEM.size,fileBytes:memTot,groupedBytes:grouped,geoBytes:geo,gtfsStops:gtfsIdx.length,geoEngines:Object.keys(geoMem.eng||{}).length,...(m.memStats?m.memStats():{})} }; /* v513 : mémoire en direct */
+    window.bdReleaseParts=()=>{ const n=memTot; MEM.clear(); MEMSZ.clear(); memTot=0; for(const p of Object.values(geoMem.eng||{})) Promise.resolve(p).then(E=>{ if(E) E._hay=null }).catch(()=>{}); /* v498 : texte de recherche adresses jeté, reconstruit à la prochaine recherche */ bdPubMemo.clear(); bdFullMemo.clear(); /* v513 : aucune liste mémoïsée gardée après 3 s */ window.bdReleaseVisit&&bdReleaseVisit(); geoBinMem.clear(); m.releaseParts&&m.releaseParts(); return n };
     /* v498 : carte ouverte allégée — une fois le parcours dessiné, on libère
        fichiers décompressés, sections geo décompressées, recherche d'arrêts,
        texte de recherche adresses et caches tracés/marche de api.js. Gardés :
@@ -1303,7 +1303,7 @@ function localApi(){
        (suivi véhicule et rafraîchissement 15 s sans recharger le moteur),
        marche lancée (walkEngMem). Retour à la liste : redécompression locale. */
     window.bdReleaseMapLight=()=>{ try{ window.bdReleaseParts(); gtfsIdx=[]; gtfsLoaded.clear(); gtfsDone=false; gtfsLoading=null; geoMem.shard.clear(); window.bdLog&&bdLog('carte ouverte : RAM allégée (moteur et temps réel gardés pour le suivi)') }catch{} };
-    window.bdRelease=()=>{ window.bdReleaseParts(); geoMem.eng={}; geoMem.shard.clear(); try{ walkEngMem.clear(); osmWalkCache.clear(); legWalkGeo.clear() }catch{} gtfsIdx=[]; gtfsLoaded.clear(); gtfsDone=false; gtfsLoading=null; m.releaseMem&&m.releaseMem() };
+    window.bdRelease=()=>{ window.bdReleaseParts(); geoMem.idx=null; geoMem.man={}; geoMem.eng={}; geoMem.shard.clear(); GEO_STATS.clear(); try{ walkEngMem.clear(); walkCCs=null; osmWalkCache.clear(); osmAreas.length=0; walkPrefetched.clear(); legWalkGeo.clear(); nearMem.clear() }catch{} try{ bdStart=null; bdStartP=null; bdRegion=null; bdRegionP=null; window.bdRegionSections=undefined; window.bdGroupedCover?.clear(); bdMapGroupedP.clear() }catch{} /* v513 : groupé/sections compressées aussi vidés, relus du cache téléphone au prochain calcul */ gtfsIdx=[]; gtfsLoaded.clear(); gtfsDone=false; gtfsLoading=null; m.releaseMem&&m.releaseMem() };
     return run;
   }).catch(e=>{ localApiP=null; throw e });
 }
@@ -1344,18 +1344,31 @@ addEventListener('beforeunload',()=>{ try{ window.bdRelease&&window.bdRelease() 
    Le cache persistant compressé du téléphone n'est jamais touché : aucun appel
    R2 en plus, seulement une redécompression locale au calcul suivant
    (pagination et recalcul de liste à 60 s relisent les sections compressées). */
-let bdRelT=null;
-function bdCancelRelease(){ if(bdRelT)clearTimeout(bdRelT); bdRelT=null }
-function bdScheduleRelease(){ bdCancelRelease();
-  bdRelT=setTimeout(()=>{ bdRelT=null;
-    try{ if(loading||moreBusy||pastBusy||document.getElementById('mapView')?.classList.contains('open')){ bdScheduleRelease(); return } }catch{} /* v422 : pas de libération sous la carte ouverte, elle effaçait tracés/marches en RAM et forçait des redessins */
+
+/* v513 : mémoire cache en direct (Paramètres › Données), mise à jour toutes
+   les 500 ms seulement quand l'écran Paramètres est visible. Aucun
+   téléchargement : seuls les compteurs déjà en mémoire sont lus. On voit le
+   compte à rebours puis le cache tomber à vide 3 s après le calcul. */
+function bdMemLiveTick(){ const el=document.getElementById('bdMemLive'); if(!el) return;
+  const f=n=>!n?'0':n<1048576?Math.round(n/1024)+' Ko':(n/1048576).toFixed(1).replace('.',',')+' Mo';
+  let s={}; try{ s=window.bdMemStats?bdMemStats():{} }catch{}
+  const tot=(s.fileBytes||0)+(s.engBytes||0)+(s.depBytes||0)+(s.groupedBytes||0);
+  const left=bdRelAt?Math.max(0,(bdRelAt-Date.now())/1000):0;
+  const heap=performance.memory?` · tas JS ${f(performance.memory.usedJSHeapSize)}`:'';
+  el.innerHTML=`🧠 <b>Mémoire en direct : ${tot?f(tot):'vide'}</b>${left?` · libération dans ${left.toFixed(1).replace('.',',')} s`:''}<br><span style="opacity:.8">fichiers décompressés ${f(s.fileBytes)} · moteur horaires ${f(s.engBytes)} (${s.sources||0} source${(s.sources||0)>1?'s':''}) · départs ${f(s.depBytes)} · sections groupées compressées ${f(s.groupedBytes)} · adresses décompressées ${f(s.geoBytes)} · temps réel ${s.rtFeeds||0} flux · arrêts recherche ${s.gtfsStops||0}${heap}<br>Cache mémoire vidé entièrement 3 s après chaque calcul ; les fichiers compressés du téléphone restent.</span>`; }
+setInterval(()=>{ try{ if(document.visibilityState==='visible'&&document.getElementById('v-parametres')?.classList.contains('active')) bdMemLiveTick() }catch{} },500);
+let bdRelT=null, bdRelAt=0;
+function bdCancelRelease(){ if(bdRelT)clearTimeout(bdRelT); bdRelT=null; bdRelAt=0 }
+function bdScheduleRelease(){ bdCancelRelease(); bdRelAt=Date.now()+3000; /* v513 : compte à rebours affiché en direct dans Paramètres › Données */
+  bdRelT=setTimeout(()=>{ bdRelT=null; bdRelAt=0;
+    try{ if(loading||moreBusy||pastBusy){ bdScheduleRelease(); return } }catch{} /* v513 : carte ouverte ou non, tout est vidé 3 s après la fin du calcul (seul un calcul en cours repousse, sinon on viderait sous ses pieds) ; tracés/moteur relus localement du cache téléphone compressé au besoin, 0 appel R2 si frais */
     try{ const s=window.bdMemStats?bdMemStats():{}; if(window.bdRelease) bdRelease(); else { gtfsIdx=[]; gtfsLoaded.clear(); gtfsDone=false; gtfsLoading=null; geoMem.shard.clear() } /* recherche seule, moteur jamais chargé */
       window.bdLog&&bdLog('cache mémoire : tout libéré 3 s après calcul ('+(s.sources||0)+' source(s), moteur ~'+Math.round((s.engBytes||0)/1048576*10)/10+' Mo, fichiers '+(Math.round((s.fileBytes||0)/1048576*10)/10)+' Mo, fichiers compressés du téléphone gardés)') }catch{} },3000); }
 // préchargement du moteur à l'ouverture : attendu 4 s (le temps que l'ancienne page soit libérée), et sauté si la visite précédente a planté
 setTimeout(()=>{ try{ if(window.bdPrevCrashed){ window.bdLog&&bdLog('préchargement du moteur sauté (plantage à la visite précédente)'); return }
   const pts = (typeof tileRoutePoints === 'function' ? tileRoutePoints() : null) || [];
   if (!pts.length) return; /* aucune dalle : aucun moteur téléchargé à l'ouverture */
-  localApi().then(r=>r.warmLight(null,null,pts)).catch(()=>{}) }catch{} },4000);
+  localApi().then(r=>r.warmLight(null,null,pts)).then(()=>{ try{ bdScheduleRelease() }catch{} }).catch(()=>{}) }catch{} },4000); /* v513 : moteur préchargé vidé 3 s après, pas gardé sur l'écran des dalles */
 setInterval(()=>{ if(document.visibilityState==='visible'&&(document.body.classList.contains('list-page')||document.getElementById('mapView')?.classList.contains('open'))) localApi().then(r=>r.warm()).catch(()=>{}) },30000);
 window.fetch=async(u,o={})=>{
   if(typeof u==='string'&&u.startsWith(API+'/')){
@@ -1796,7 +1809,7 @@ async function rtPatchList(){ if(rtPatchBusy||!lastJourneys?.length||selDest?.ty
   try{ const cand=lastJourneys.filter(it=>(it.legs||[]).some(l=>l.mode!=='WALK'&&l.tripId&&+new Date(l.endTime)>Date.now()-30*60000)).slice(0,8);
     const r=await Promise.all(cand.map(it=>liveRefreshIt(it).catch(()=>false)));
     if(r.some(Boolean)&&listOpen()) renderJourneyList(); }catch{} finally{ rtPatchBusy=false } }
-addEventListener('bd-rt-ready',()=>{ try{ if(loading){ rtPending=true; } else rtPatchList(); }catch{} try{ renderJourneyPage(); }catch{} }); // temps réel décodé après le premier affichage : patch immédiat, sans recalcul
+addEventListener('bd-rt-ready',()=>{ try{ if(loading){ rtPending=true; } else rtPatchList(); }catch{} try{ renderJourneyPage(); }catch{} try{ if(!loading) bdScheduleRelease() }catch{} }); /* v513 : index temps réel aussi vidé 3 s après son affichage */ // temps réel décodé après le premier affichage : patch immédiat, sans recalcul
 function renderJourneyList(){ try{ loadOsmColors() }catch{} /* v462 : relit une base arrivée après un premier résultat partiel */ /* v444 : groupé arrivé avec le calcul, couleurs relues sans appel en plus */ try{ return renderJourneyList0() }catch(e){ console.error('liste',e);
   try{ lastJourneys=lastJourneys.filter(it=>it&&Array.isArray(it.legs)&&it.legs.length&&firstTransit(it)); return renderJourneyList0() }catch(e2){ const b=$('#journeys'); if(b) b.insertAdjacentHTML('afterbegin','<div class="card glass empty" style="font-size:12.5px">Erreur d’affichage : '+String(e2.message||e2).replace(/</g,'&lt;')+'</div>') } } }
 function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
@@ -2115,7 +2128,7 @@ async function bdPlainSize(u,key,ctx,depth=0){ const unk={p:0,u:u?.length||0}; i
   return unk }
 /* /v512 */
 
-async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD; { let d=document.getElementById('colorDiag'); if(!d){ d=document.createElement('div'); d.id='colorDiag'; d.style.cssText='font-size:12px;margin-top:6px;white-space:normal;overflow-wrap:anywhere'; v.after(d) } d.textContent='🎨 Couleurs des lignes : '+(OSMCOL.diag||'chargement…') } /* v464 : diagnostic couleurs visible dans Paramètres › Données */ if(!document.getElementById('bdLogBtns')){ const x=document.createElement('div'); x.id='bdLogBtns'; x.style.cssText='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap'; x.innerHTML='<button class="btn ghost sm">🔍 Pourquoi l’app plante</button><button class="btn ghost sm">📜 Journal de cette visite</button><button class="btn ghost sm">📜 Journal avant le dernier plantage</button>'; const [b0,b1,b2]=x.querySelectorAll('button'); b0.onclick=()=>window.bdCrashReport(); b1.onclick=()=>window.bdShowLog('cur'); b2.onclick=()=>window.bdShowLog('prev'); v.after(x) } } cacheInfoBusy=true;
+async function updateCacheInfo(){ const el=document.getElementById('cacheTxt'); if(!el||cacheInfoBusy)return; { let v=document.getElementById('bdVer'); if(!v){ v=document.createElement('div'); v.id='bdVer'; v.style.cssText='font-size:11px;opacity:.55;margin-top:6px'; el.after(v) } v.textContent='Version '+BD_BUILD; { let ml=document.getElementById('bdMemLive'); if(!ml){ ml=document.createElement('div'); ml.id='bdMemLive'; ml.style.cssText='font-size:12px;margin-top:6px;line-height:1.5;white-space:normal;overflow-wrap:anywhere'; v.after(ml) } bdMemLiveTick(); } { let d=document.getElementById('colorDiag'); if(!d){ d=document.createElement('div'); d.id='colorDiag'; d.style.cssText='font-size:12px;margin-top:6px;white-space:normal;overflow-wrap:anywhere'; v.after(d) } d.textContent='🎨 Couleurs des lignes : '+(OSMCOL.diag||'chargement…') } /* v464 : diagnostic couleurs visible dans Paramètres › Données */ if(!document.getElementById('bdLogBtns')){ const x=document.createElement('div'); x.id='bdLogBtns'; x.style.cssText='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap'; x.innerHTML='<button class="btn ghost sm">🔍 Pourquoi l’app plante</button><button class="btn ghost sm">📜 Journal de cette visite</button><button class="btn ghost sm">📜 Journal avant le dernier plantage</button>'; const [b0,b1,b2]=x.querySelectorAll('button'); b0.onclick=()=>window.bdCrashReport(); b1.onclick=()=>window.bdShowLog('cur'); b2.onclick=()=>window.bdShowLog('prev'); v.after(x) } } cacheInfoBusy=true;
   try{
     let ls=0; try{ cacheKeys().forEach(k=>{ ls+=(k.length+(localStorage.getItem(k)||'').length)*2 }) }catch{}
     // tout ce qui a été téléchargé de Cloudflare et gardé sur le téléphone (horaires, départs, courses, tracés, adresses, chemins à pied…)
@@ -2363,7 +2376,7 @@ function loadOsmColors(){
     OSMCOL.loading=null;
     const bases2=bdColorBases(), missing2=bases2.filter(([cc,h])=>!OSMCOL.bases.has(cc+'/'+h));
     const rowN=OSMCOL.rows?[...OSMCOL.rows.values()].reduce((t,a)=>t+a.length,0):0;
-    if(OSMCOL.rows&&!missing2.length&&(bases2.length||OSMCOL.bases.size)){ OSMCOL.tries=0; bdColorDiag(rowN+' lignes, bases '+[...OSMCOL.bases].join(', ')); refreshColorsUI() }
+    if(OSMCOL.rows&&!missing2.length&&(bases2.length||OSMCOL.bases.size)){ OSMCOL.tries=0; bdColorDiag(rowN+' lignes, bases '+[...OSMCOL.bases].join(', ')); refreshColorsUI(); try{ if(!loading) bdScheduleRelease() }catch{} } /* v513 : sections relues pour les couleurs vidées 3 s après */
     else { bdColorDiag('base absente ou illisible — lignes '+rowN+', bases présentes '+(bases2.map(([cc])=>cc).join(', ')||'aucune')+', manquantes '+(missing2.map(([cc])=>cc).join(', ')||'aucune')+', essai '+(OSMCOL.tries+1)); /* v464 : diagnostic visible, jamais un rouge silencieux */
       if(OSMCOL.again){ OSMCOL.again=false; setTimeout(loadOsmColors,50) }
       else if(++OSMCOL.tries<=12) setTimeout(loadOsmColors,Math.min(30000,1500*OSMCOL.tries)); } /* v462 : base pas encore arrivée/illisible, réessai borné sur sections déjà téléchargées, aucun appel en plus ; arrivée du groupé relance aussitôt (bdColorsReady) */
@@ -2724,7 +2737,7 @@ function bindJourneys(box,list,tracked){
  
 let jpIt=null, jpKey=null, jpTracked=false, jpTimer=null;
 let jpFromSuivis=false;
-function openJourneyPage(it,tracked){ try{ bdCancelRelease() }catch{} window.bdCrumb&&bdCrumb('ouverture d’un parcours');
+function openJourneyPage(it,tracked){ try{ bdCancelRelease(); setTimeout(()=>{ try{ bdScheduleRelease() }catch{} },0) }catch{} /* v513 : détail affiché, cache vidé 3 s après l'ouverture */ window.bdCrumb&&bdCrumb('ouverture d’un parcours');
   jpFromSuivis=!!$('#v-suivis')?.classList.contains('active');    
   if(!it) return; if(jkey(it)!==jpKey) jpOpenLegs=new Set(); jpIt=addXferWalks(it); /* v473 : indices liste = indices détail/carte */ jpKey=jkey(it); jpTracked=!!tracked;
   let pg=$('#jrPage');
@@ -3653,7 +3666,7 @@ async function openMap(it,walkLeg){ it=addXferWalks(it); /* v472 : marche de cor
   }else{ const sk=(mapDark?'dk':'lt')+'|'+(typeof style==='string'?style:'obj'); if(mlMap._styleKey!==sk){ mlMap.setStyle(style,{diff:false}); await new Promise(r=>mlMap.once('style.load',r)); mlMap._styleKey=sk } mlMap.resize() } /* v422 : style inchangé = aucun rechargement, tracés et tuiles gardés */
   if(typeof style==='string'){applyMapDark();applyPoiFilter()} applyBuildings();
   collapseAttrib(); mlMap.once('idle',()=>{ $('#map').classList.remove('loading'); collapseAttrib() }); setTimeout(()=>$('#map').classList.remove('loading'),2500);
-  mlMap.resize();drawItinerary(mapIt); renderMapSteps(); setTimeout(()=>{ try{ if($('#mapView')?.classList.contains('open')&&!navOn) window.bdReleaseMapLight&&bdReleaseMapLight() }catch{} },1500); /* v498 : allègement après premier dessin, jamais pendant une marche lancée */
+  mlMap.resize();drawItinerary(mapIt); renderMapSteps(); try{ bdScheduleRelease() }catch{} /* v513 : mémoire cache vidée entièrement 3 s après le dessin de la carte, moteur et temps réel compris (géométrie dessinée gardée à l'écran) */
   if(mapWalk!=null) focusWalk(); else {setRouteDim(false);mapFit();}
   mapTimers.forEach(clearInterval); mapTimers=[];
   updateVehicle(); mapTimers.push(setInterval(updateVehicle,15000));    
@@ -3932,7 +3945,7 @@ async function prefetchCardTracks(list){
     let did=false; if(stops.length) did=await fetchOsmStops(stops);
     refs.forEach(([st,l])=>{ const v=resolvedStopPlatform(st,l); if(v){ rememberStopTrack(st,l,v); found=true } });
     if((found||did)&&$('#journeys')&&typeof renderJourneyList==='function')renderJourneyList();
-  }catch{}finally{osmCardBusy=false}
+  }catch{}finally{osmCardBusy=false; try{ if(!loading) bdScheduleRelease() }catch{}} /* v513 : quais appris, cache vidé 3 s après */
 }
 
 function delayTag(live,sched,rt){ if(!live||!sched) return ''; const d=Math.round((new Date(live)-new Date(sched))/60000);
