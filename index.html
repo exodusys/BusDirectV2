@@ -216,7 +216,7 @@ body.classic body.classic.list-page html body header.glass,html body #listTop.gl
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-26-00503'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-27-00504'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -1044,7 +1044,7 @@ async function geoEngines(pts){ const ix=(await geoIndex().catch(()=>null))||{co
     await Promise.all(jobs) }));
   return out }
 function geoEngSearch(E,cc,words,num,out){ const TY=['','PLACE','PLACE','STOP'];
-  for(let i=0;i<E.n&&out.length<400;i++){ if(E.T[i]===4) continue; /* v443 : index des localités, sert à charger la bonne région, jamais affiché */ const hay=E.hay[i]; if(!words.every(w=>hay.includes(' '+w))) continue;
+  for(let i=0;i<E.n&&out.length<400;i++){ if(E.T[i]===4||E.T[i]===5) continue; /* v504 : quais non affichés en recherche */ /* v443 : index des localités, sert à charger la bonne région, jamais affiché */ const hay=E.hay[i]; if(!words.every(w=>hay.includes(' '+w))) continue;
     const name=E.S[E.N[i]], zone=E.S[E.Z[i]], la=E.LA[i]/1e5, lo=E.LO[i]/1e5;
     if(E.T[i]===0){ let LA=la, LO=lo, label=name, ok=!num;
       if(num) for(const [n,a,b] of E.H[i]||[]) if(String(n).toLowerCase()===num){ LA=(E.LA[i]+a)/1e5; LO=(E.LO[i]+b)/1e5; label=name+' '+n; ok=true; break }
@@ -1831,6 +1831,7 @@ function renderJourneyList0(){ window.bdCrumb&&bdCrumb('affichage de la liste');
   if(seenReach<5) needFut=futL.length; /* tout montrer, la complétion ajoute la suite */
   const list=pastL.slice(-10).concat(futL.slice(0,needFut));
   lastJourneys.forEach(learnItineraryTracks);
+  ensureJourneyPlatforms(lastJourneys); /* v504 */
   const ref=planTime?+planTime:Date.now();
   const firstFut=list.findIndex(it=>jStart(it)>=ref-60000);
   const firstReach=list.findIndex(it=>reachOk(it));
@@ -2590,7 +2591,7 @@ function journeyHTML(it,i,tracked,suppressStartWalk=false){ it=addXferWalks(it);
     ${cxIt?`<div class="cx-band">⛔ Course supprimée${(()=>{const c=it.legs.find(legCancelled);return c&&c!==ft?` · ${esc(c.routeShortName||'')} ${hm(c.startTime)}`:''})()}</div>`:''}
     <div class="jr-top">
       ${ft?badge(ft,'main'):''}
-      <div class="jr-mid"><div class="jr-dir">${esc(ft?.headsign||selDest?.name||'')}</div><div class="jr-stop">${modeSvg(ft)?`<span class="mode-ic-text">${modeSvg(ft,15)}</span> `:''}${esc(ft?.from?.name||'')}${(()=>{const h=trackHTML(ft?.from,ft);return h?' '+h:''})()}</div></div><div class="cd">${isPast?`<span class="cd-date past">${dmy(depAt)}</span>`:otherDay?`<span class="cd-date">${dmy(depAt)}</span>`:`<span class="cd-t" data-at="${+new Date(depAt)}">${fmtCd(+new Date(depAt))}</span>`}${isPast?'':dl>0?`<span class="late">+${dl} min</span>`:dl<0&&rt?`<span class="early">en avance ${Math.abs(dl)} min</span>`:rt?'<span class="ontime">à l\'heure</span>':'<span class="sched">horaire prévu</span>'}</div></div><div class="jr-times"><div class="tt"><b>${hm(depAt)}</b><small>${otherDay&&inMin>0?'<span class="dep-lbl">départ</span>':inMin<=0?(pastPick?'<span class="dep-lbl">départ</span>':'<span class="ontime">maintenant</span>'):inMin<60?'dans '+inMin+' min':''}${dl>0?` <span class="late">+${dl}′</span>`:''}</small></div><div class="tmid"><span class="tdur">${fmtDur(it.duration)}</span><i class="tline"></i><span class="tsub">${walk?`<svg class="walker" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true" style="vertical-align:-3px;margin-right:1px"><circle cx="13.5" cy="4" r="2"/><path d="M13 7.5c-1.2 0-2 .5-2.6 1.4L8 13l1.7 1 2-3.2.8 3.4L10 21h2.2l2-5 1.6 2.2V21H18v-3.8l-2.3-3.1-.6-2.8 1 1.5 3 1v-2l-2.2-.8-1.6-2.5c-.5-.7-1.3-1-2.3-1z"/></svg>${walk}′ · `:''}${it.transfers?it.transfers+' chgt'+(it.transfers>1?'s':'')+(()=>{const T=(it.legs||[]).filter(l=>l.mode!=='WALK');let w=0;for(let i=1;i<T.length;i++)w+=Math.max(0,(+new Date(T[i].startTime)-+new Date(T[i-1].endTime))/60000);const wk=(it.legs||[]).filter((l,i,a)=>l.mode==='WALK'&&i>0&&i<a.length-1).reduce((t,l)=>t+((+new Date(l.endTime)-+new Date(l.startTime))/60000||0),0);w=Math.round(Math.max(0,w-wk));return w?' · <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="vertical-align:-2px"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg> '+(w>=60?Math.floor(w/60)+' h '+String(w%60).padStart(2,'0'):w+' min'):''})():'Direct'}</span></div><div class="tt r"><b>${hm(it.endTime)}</b><small>arrivée${rt?' <span class="live"></span>':''}</small></div></div><div class="chain">${chain}${al.length?(()=>{const a=al.find(x=>x.cancel)||al.find(x=>x.repl)||al.find(x=>x.detour)||al.find(x=>x.works)||al[0];return `<button type="button" class="leg-al chain-al${a.cancel?' bad':''}" data-act="alerts" aria-label="Infos trafic"${al.length>1?` data-n="${al.length}"`:''}>${a.cancel?'⛔':a.detour?'↪︎':a.repl?'⚠️':a.works?'🚧':'⚠️'}</button>`})():''}</div><div class="legs">${alertDetails(al)}${legs}<div class="row jp-action-bar glass" style="margin-top:8px">
+      <div class="jr-mid"><div class="jr-dir">${esc(ft?.headsign||selDest?.name||'')}</div><div class="jr-stop">${modeSvg(ft)?`<span class="mode-ic-text">${modeSvg(ft,15)}</span> `:''}${esc(ft?.from?.name||'')}${(()=>{const h=trackHTML(ft?.from,ft);return h?' · '+(isRailLeg(ft)&&!isMetroLeg(ft)?'Voie ':'Quai ')+h:''})()} /* v504 */</div></div><div class="cd">${isPast?`<span class="cd-date past">${dmy(depAt)}</span>`:otherDay?`<span class="cd-date">${dmy(depAt)}</span>`:`<span class="cd-t" data-at="${+new Date(depAt)}">${fmtCd(+new Date(depAt))}</span>`}${isPast?'':dl>0?`<span class="late">+${dl} min</span>`:dl<0&&rt?`<span class="early">en avance ${Math.abs(dl)} min</span>`:rt?'<span class="ontime">à l\'heure</span>':'<span class="sched">horaire prévu</span>'}</div></div><div class="jr-times"><div class="tt"><b>${hm(depAt)}</b><small>${otherDay&&inMin>0?'<span class="dep-lbl">départ</span>':inMin<=0?(pastPick?'<span class="dep-lbl">départ</span>':'<span class="ontime">maintenant</span>'):inMin<60?'dans '+inMin+' min':''}${dl>0?` <span class="late">+${dl}′</span>`:''}</small></div><div class="tmid"><span class="tdur">${fmtDur(it.duration)}</span><i class="tline"></i><span class="tsub">${walk?`<svg class="walker" viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true" style="vertical-align:-3px;margin-right:1px"><circle cx="13.5" cy="4" r="2"/><path d="M13 7.5c-1.2 0-2 .5-2.6 1.4L8 13l1.7 1 2-3.2.8 3.4L10 21h2.2l2-5 1.6 2.2V21H18v-3.8l-2.3-3.1-.6-2.8 1 1.5 3 1v-2l-2.2-.8-1.6-2.5c-.5-.7-1.3-1-2.3-1z"/></svg>${walk}′ · `:''}${it.transfers?it.transfers+' chgt'+(it.transfers>1?'s':'')+(()=>{const T=(it.legs||[]).filter(l=>l.mode!=='WALK');let w=0;for(let i=1;i<T.length;i++)w+=Math.max(0,(+new Date(T[i].startTime)-+new Date(T[i-1].endTime))/60000);const wk=(it.legs||[]).filter((l,i,a)=>l.mode==='WALK'&&i>0&&i<a.length-1).reduce((t,l)=>t+((+new Date(l.endTime)-+new Date(l.startTime))/60000||0),0);w=Math.round(Math.max(0,w-wk));return w?' · <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="vertical-align:-2px"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg> '+(w>=60?Math.floor(w/60)+' h '+String(w%60).padStart(2,'0'):w+' min'):''})():'Direct'}</span></div><div class="tt r"><b>${hm(it.endTime)}</b><small>arrivée${rt?' <span class="live"></span>':''}</small></div></div><div class="chain">${chain}${al.length?(()=>{const a=al.find(x=>x.cancel)||al.find(x=>x.repl)||al.find(x=>x.detour)||al.find(x=>x.works)||al[0];return `<button type="button" class="leg-al chain-al${a.cancel?' bad':''}" data-act="alerts" aria-label="Infos trafic"${al.length>1?` data-n="${al.length}"`:''}>${a.cancel?'⛔':a.detour?'↪︎':a.repl?'⚠️':a.works?'🚧':'⚠️'}</button>`})():''}</div><div class="legs">${alertDetails(al)}${legs}<div class="row jp-action-bar glass" style="margin-top:8px">
       ${tracked?`<button class="btn ghost sm" data-act="untrack">Retirer du suivi</button>`:`<button class="btn sm" data-act="track">＋ Suivre ce parcours</button>`}${bdMapOn()?`<button class="btn ghost sm" data-act="map"><svg class="map-ic" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M20.5 3l-.16.03L15 5.1 9 3 3.36 4.9c-.21.07-.36.25-.36.48V20.5c0 .28.22.5.5.5l.16-.03L9 18.9l6 2.1 5.64-1.9c.21-.07.36-.25.36-.48V3.5c0-.28-.22-.5-.5-.5zM15 19l-6-2.11V5l6 2.11V19z"/></svg> Carte</button>`:``}</div></div></div>`;
 }
 function bindJourneys(box,list,tracked){
@@ -3752,6 +3753,39 @@ async function ensurePlatformCoords(it){
       if(await learnTracksFromStopTimes(st,l,new Date(+t+(st===l.from?-60000:60000)).toISOString(),st===l.from)&&platformPos(st,l))got=true; }
   }
   if(got&&mapIt===it&&$('#mapView')?.classList.contains('open'))drawItinerary(it);
+}
+/* v504 : quais/voies sur TOUS les parcours. Avant : prefetchCardTracks jamais appelé,
+   fetchOsmStops vide, et Suisse sans type Arrêts = aucun quai publié (capture 27.12
+   01:38, ligne 8 Quibières sans quai). Les quais OSM (type 5 du moteur geo, v504)
+   sont lus dans la région déjà téléchargée pour les parcours sauvegardés : 0 appel
+   R2 ajouté dans le cas normal. Choix : même nom tolérant, <=90 m, plus proche ;
+   à distance égale, côté droit du sens de marche du tronçon. */
+const platTried504=new Set(); let platBusy504=false;
+async function ensureJourneyPlatforms(list){
+  if(platBusy504||!list?.length)return; const jobs=[];
+  for(const it of list) for(const l of it.legs||[]){ if(l.mode==='WALK'||l.mode==='BIKE'||l.mode==='CAR')continue;
+    for(const st of [l.from,l.to]){ if(!st||!Number.isFinite(+st.lat)||resolvedStopPlatform(st,l))continue;
+      const k=stopTrackKey(st,l); if(!k||platTried504.has(k))continue; platTried504.add(k); jobs.push([st,l]); } }
+  if(!jobs.length)return; platBusy504=true; let found=false;
+  try{ for(const [st,l] of jobs){ if(resolvedStopPlatform(st,l))continue;
+      const engs=await geoEngines([st]).catch(()=>[]); const cand=[];
+      for(const [,E] of engs){ if(!E)continue; let a=0,b=E.n; const L0=Math.round(st.lat*1e5);
+        while(a<b){const m=(a+b)>>1; if(E.LA[m]<L0-1200)a=m+1; else b=m}
+        for(let i=a;i<E.n&&E.LA[i]<=L0+1200;i++){ if(E.T[i]!==5)continue;
+          const la=E.LA[i]/1e5, lo=E.LO[i]/1e5, d=dist(st,{lat:la,lon:lo})*1000; if(d>90)continue;
+          const nm=E.S[E.N[i]], ref=E.S[E.Z[i]]; if(!ref)continue;
+          const same=nrmS(nm)===nrmS(st.name)||nrmS(st.name).includes(nrmS(nm))||nrmS(nm).includes(nrmS(st.name));
+          if(same)cand.push({ref:String(ref),d,lat:la,lon:lo}); } }
+      if(!cand.length)continue; cand.sort((x,y)=>x.d-y.d);
+      let chosen=cand[0];
+      if(cand.length>1&&cand[1].ref!==cand[0].ref&&cand[1].d-cand[0].d<12){
+        const nxt=st===l.from?((l.intermediateStops||[])[0]||l.to):l.from;
+        if(nxt&&Number.isFinite(+nxt.lat)){ const vx=nxt.lon-st.lon, vy=nxt.lat-st.lat, sgn=st===l.from?1:-1;
+          const right=cand.filter(c=>sgn*(vx*(c.lat-st.lat)-vy*(c.lon-st.lon))<0);
+          if(right.length)chosen=right[0]; } }
+      if(chosen){ rememberStopTrack(st,l,chosen.ref,{lat:chosen.lat,lon:chosen.lon}); found=true; } }
+  }catch{} finally{ platBusy504=false; }
+  if(found){ try{ if(listOpen())renderJourneyList(); }catch{} try{ if($('#jrPage')?.classList.contains('on')&&jpIt)renderJourneyPage(); }catch{} }
 }
 async function prefetchCardTracks(list){
   if(osmCardBusy)return;

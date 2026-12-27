@@ -206,12 +206,15 @@ async function buildIndexInner(B, f, progress) {
 
   const stops = [], sIdx = {};
   const parOf = []; // gare (parent_station) de chaque arrêt / quai
+  const parPlat = {}; /* v504 : platform_code porté par la station parente (location_type 1) ou un quai frère */
   await read('stops.txt', (r, c) => {
+    if (r[c.platform_code]) parPlat[r[c.stop_id]] = r[c.platform_code];
     const lt = +r[c.stop_lat], ln = +r[c.stop_lon];
     if ((!lt && !ln) || (r[c.location_type] && r[c.location_type] !== '0')) return;
     sIdx[r[c.stop_id]] = stops.length; parOf.push(r[c.parent_station] || '');
     stops.push([r[c.stop_id], r[c.stop_name] || '', +lt.toFixed(5), +ln.toFixed(5), r[c.platform_code] || '']); // ~1 m près : fichiers plus légers
   });
+  stops.forEach((s, i) => { if (!s[4] && parOf[i] && parPlat[parOf[i]]) s[4] = parPlat[parOf[i]]; }); /* v504 */
 
   // Temps de changement officiels (transfers.txt) : dans une même gare (from = to) ou entre deux arrêts
   const chgAt = new Map(), chgPair = new Map();
