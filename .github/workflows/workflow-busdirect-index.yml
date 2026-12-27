@@ -59,10 +59,54 @@ jobs:
           UV_THREADPOOL_SIZE: 16   # compression gzip sur tous les cœurs
 
 
-  geo:
+  # v505 : pays Adresses & lieux en parallèle, un runner par pays (avant : tous
+  # les pays en série sur un runner, run #646 annulé après 5 h 38). Plan = liste
+  # des pays cochés (réglages Sources), matrice = un job par pays écrivant un
+  # fragment, geo-final = fusion dans geo/index.json + suppressions + nettoyage.
+  geo-plan:
     if: github.event.action == 'busdirect-geo' || github.event.schedule == '41 2 * * 1' || github.event.inputs.what == 'adresses'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      countries: ${{ steps.plan.outputs.countries }}
+      job: ${{ steps.plan.outputs.job }}
+      list: ${{ steps.plan.outputs.list }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Cache npm (client R2)
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-busdirect-client-s3-v1
+          restore-keys: ${{ runner.os }}-npm-busdirect-
+      - name: Installer le client R2
+        run: npm install --no-save --no-package-lock @aws-sdk/client-s3
+      - name: Plan des pays à préparer
+        id: plan
+        run: BD_GEO_PLAN=1 node indexer/geo.mjs
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: busdirect-gtfs
+          R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}
+
+  geo:
+    name: geo (${{ matrix.cc }})
+    needs: geo-plan
+    if: needs.geo-plan.result == 'success'
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        cc: ${{ fromJson(needs.geo-plan.outputs.countries) }}
     concurrency:
-      group: busdirect-geo
+      group: busdirect-geo-${{ matrix.cc }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 340
@@ -93,15 +137,54 @@ jobs:
           docker pull -q ghcr.io/project-osrm/osrm-backend:v5.27.1 >/dev/null 2>&1 & D=$!
           wait $A; RA=$?; wait $N; RN=$?; wait $D || true
           [ $RA = 0 ] && [ $RN = 0 ]
-      - name: Préparer les adresses, lieux et POI
+      - name: Préparer les adresses, lieux et POI (${{ matrix.cc }})
         run: node --max-old-space-size=8192 indexer/geo.mjs # v489 : tas borné, RAM laissée à OSRM/osmium (runner 16 Go)
         env:
-          UV_THREADPOOL_SIZE: 16   # v384 : Brotli 11 des régions/packs en parallèle (pool borné à 8 dans geo.mjs)
+          BD_GEO_CC: ${{ matrix.cc }}
+          BD_GEO_JOB: ${{ needs.geo-plan.outputs.job }}
+          UV_THREADPOOL_SIZE: 16   # v384 : Brotli 11 des régions/packs en parallèle
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: busdirect-gtfs
           R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}   # « busdirect-public » une fois créé (variable du dépôt)
+
+  geo-final:
+    needs: [geo-plan, geo]
+    # v505 : fusion même si un pays a échoué (refus Geofabrik fatal = ce job échoue
+    # ensuite et bloque la publication, règle v485) ; pas si le run est annulé.
+    if: always() && needs.geo-plan.result == 'success' && needs.geo.result != 'cancelled'
+    concurrency:
+      group: busdirect-geo-final
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Cache npm (client R2)
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-busdirect-client-s3-v1
+          restore-keys: ${{ runner.os }}-npm-busdirect-
+      - name: Installer le client R2
+        run: npm install --no-save --no-package-lock @aws-sdk/client-s3
+      - name: Fusionner les pays, suppressions et nettoyage
+        run: node indexer/geo.mjs
+        env:
+          BD_GEO_FINAL: '1'
+          BD_GEO_LIST: ${{ needs.geo-plan.outputs.list }}
+          BD_GEO_JOB: ${{ needs.geo-plan.outputs.job }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: busdirect-gtfs
+          R2_PUBLIC_BUCKET: ${{ vars.R2_PUBLIC_BUCKET }}
 
   usage:
     if: github.event.inputs.what == 'consommation'
@@ -185,9 +268,9 @@ jobs:
     # indexation, reste possible avec what=publication (index et geo sautés).
     # Après une indexation, elle part toujours automatiquement (v380), même si
     # l'indexation a échoué (always, sauf annulation), comme l'ancien pas intégré.
-    needs: [index, geo]
+    needs: [index, geo-plan, geo-final]
     # v485 : geo en échec (refus Geofabrik) = arrêt du run, pas de publication
-    if: always() && github.event.inputs.what != 'consommation' && needs.index.result != 'cancelled' && needs.geo.result != 'cancelled' && needs.geo.result != 'failure'
+    if: always() && github.event.inputs.what != 'consommation' && needs.index.result != 'cancelled' && needs.geo-plan.result != 'cancelled' && needs.geo-plan.result != 'failure' && needs.geo-final.result != 'cancelled' && needs.geo-final.result != 'failure'
     concurrency:
       group: busdirect-publication
       cancel-in-progress: false
