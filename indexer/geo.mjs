@@ -825,11 +825,18 @@ export async function main(B) {
         streets.clear(); places.clear(); filtP.delete(cc); if (existsSync(`/tmp/geo-${cc}-f.osm.pbf`)) rmSync(`/tmp/geo-${cc}-f.osm.pbf`);
         continue; }
       PROG(90, 'écriture des fichiers de recherche'); await status(`${cc} : écriture des fichiers de recherche`, cc);
-      walkStops = []; const wc = await writeCountry(B, cc, prev); geoDirty = true; shapes = null; walk = null; shapeRows = null; walkData = null; /* v490 : rien gardé pour le pays suivant */
+      walkStops = []; const wc = await writeCountry(B, cc, prev); geoDirty = true;
+      /* v506 : compteurs capturés AVANT libération mémoire. Avant, shapes/walk
+         étaient mis à null ici puis relus pour l'entrée d'index ci-dessous :
+         shapes:0, walk:0 publiés malgré les sections présentes, et le téléphone
+         excluait le pays du routage piéton (marches droites, Cornavin 27.12).
+         Les tailles shapes/walk de sizes disparaissaient de même. */
+      const shapeSegs = shapes?.segs || 0, shapeBytes = shapes?.bytes || 0, walkTiles = walk?.tiles || 0, walkBytes = walk?.bytes || 0;
+      shapes = null; walk = null; shapeRows = null; walkData = null; /* v490 : rien gardé pour le pays suivant */
       wc.types = [...TYPES].filter((t) => !failed.has(t));
       const pfRemove = !TYPES.has('pfaedle') && (explicit.has(cc) || ((cfg.remove || {})[cc] || []).includes('pfaedle') || ((index.countries[cc]?.euTypes || []).includes('pfaedle') && !euExtra.includes('pfaedle'))); /* v437 : pays coché individuellement et pfaedle décoché = suppression, sans dépendre du drapeau remove */
       const pfKeep = !TYPES.has('pfaedle') && (index.countries[cc]?.types || []).includes('pfaedle') && !pfRemove; if (pfKeep) wc.types.push('pfaedle'); /* v423 : tracés existants conservés seulement hors décochage explicite */
-      index.countries[cc] = { ...wc, ...(euActive ? { eu: true, euSig, euTypes: euExtra } : {}), /* v437 : types Europe ayant préparé ce pays, pour savoir quoi retirer au décochage */ ...(fp && !failed.size ? { fp } : {}), colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, sizes: { ...(wc.sizes || {}), ...(colorsB ? { colors: colorsB } : {}), ...(shapes?.bytes ? { shapes: shapes.bytes } : {}), ...(pfaedle?.bytes ? { pfaedle: pfaedle.bytes } : ((TYPES.has('pfaedle') || pfKeep) && index.countries[cc]?.sizes?.pfaedle ? { pfaedle: index.countries[cc].sizes.pfaedle } : {})), ...(walk?.bytes ? { walk: walk.bytes } : {}) }, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
+      index.countries[cc] = { ...wc, ...(euActive ? { eu: true, euSig, euTypes: euExtra } : {}), /* v437 : types Europe ayant préparé ce pays, pour savoir quoi retirer au décochage */ ...(fp && !failed.size ? { fp } : {}), colors, shapes: shapeSegs, walk: walkTiles, sizes: { ...(wc.sizes || {}), ...(colorsB ? { colors: colorsB } : {}), ...(shapeBytes ? { shapes: shapeBytes } : {}), ...(pfaedle?.bytes ? { pfaedle: pfaedle.bytes } : ((TYPES.has('pfaedle') || pfKeep) && index.countries[cc]?.sizes?.pfaedle ? { pfaedle: index.countries[cc].sizes.pfaedle } : {})), ...(walkBytes ? { walk: walkBytes } : {}) }, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
       await saveIndex(cc); /* v505 */
       /* v429 : suppressions seulement maintenant que le nouveau moteur est publié */
       { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); }
