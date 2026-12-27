@@ -201,7 +201,7 @@ async function pbf(cc, f) { if (existsSync(f)) return;
   try { await pbfP.get(cc); } finally { pbfP.delete(cc); prefetchP.delete(cc); } }
 /* v424 : empreinte des entrées du pays (extrait Geofabrik, swisstopo, types, format,
    meta GTFS si tracés) — pays inchangé = aucun retraitement (sauf bouton pays explicite) */
-const GEO_FMT = 'v498'; /* v498 : section main > 512 Ko en blocs Brotli indépendants de 256 Ko (BDB1) */ /* v478 */ /* v478 : nom/from/to des relations couleurs conservés pour reconnaître les lignes par leurs termini */ /* v470 : tracés exacts, aucune simplification destructive (tous les sommets OSM/pfaedle/GTFS gardés, pfaedle binaire 1e-6°) ; v469 : marche détaillée (coordonnées 1e-5°, simplification ≈2,5 m) ; v465 : simplification tracés réduite */ /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
+const GEO_FMT = 'v504'; /* v504 : quais OSM (local_ref) indexés type 5 non affiché, même Arrêts décoché, pour afficher Quai/Voie sur tous les parcours */ /* v498 : section main > 512 Ko en blocs Brotli indépendants de 256 Ko (BDB1) */ /* v478 */ /* v478 : nom/from/to des relations couleurs conservés pour reconnaître les lignes par leurs termini */ /* v470 : tracés exacts, aucune simplification destructive (tous les sommets OSM/pfaedle/GTFS gardés, pfaedle binaire 1e-6°) ; v469 : marche détaillée (coordonnées 1e-5°, simplification ≈2,5 m) ; v465 : simplification tracés réduite */ /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
 async function headSig(url) { for (let t = 0; t < 3; t++) { try { const h = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': 'BusDirect-indexer' }, signal: AbortSignal.timeout(20000), redirect: 'follow' }); /* v483 : un HEAD refusé ne doit pas invalider l'empreinte au premier essai */
   if (h.ok) return (h.headers.get('etag') || '') + '|' + (h.headers.get('last-modified') || '') + '|' + (h.headers.get('content-length') || ''); } catch {}
   if (t < 2) await new Promise((r) => setTimeout(r, 5000 * (t + 1))); } return ''; }
@@ -226,7 +226,7 @@ const STOP_TAGS = (t) => t.highway === 'bus_stop' || ['platform', 'stop_position
 const filtP = new Map();
 function osmFilters(withAddr) { const filters = [];
   if (TYPES.has('places')) filters.push('nwr/place=city,town,village,suburb,quarter,neighbourhood,hamlet,locality');
-  if (TYPES.has('stops') || TYPES.has('walk')) filters.push('nwr/highway=bus_stop', 'nwr/public_transport=platform,stop_position,station', 'nwr/railway=station,halt,tram_stop', 'nwr/amenity=ferry_terminal', 'nwr/aerialway=station');
+  if (TYPES.has('stops') || TYPES.has('walk') || TYPES.has('shapes')) filters.push('nwr/highway=bus_stop', 'nwr/public_transport=platform,stop_position,station', 'nwr/railway=station,halt,tram_stop', 'nwr/amenity=ferry_terminal', 'nwr/aerialway=station');
   if (TYPES.has('poi')) filters.push('nwr/amenity', 'nwr/tourism', 'nwr/shop', 'nwr/leisure=park,stadium,sports_centre,swimming_pool', 'nwr/aeroway=aerodrome,terminal', 'nwr/building=train_station,hospital,university,school', 'nwr/historic', 'nwr/office');
   if (withAddr && TYPES.has('addr')) filters.push('nwr/addr:housenumber');
   if (TYPES.has('colors')) filters.push('r/route=bus,trolleybus,tram,subway,train,light_rail,monorail,ferry,funicular,aerialway');
@@ -255,7 +255,13 @@ async function osm(cc, withAddr) {
     if (withAddr && TYPES.has('addr') && t['addr:housenumber'] && (t['addr:street'] || t['addr:place'])) {
       addAddr(cc, t['addr:street'] || t['addr:place'], t['addr:housenumber'], [t['addr:postcode'], t['addr:city'] || t['addr:place'] || ''].filter(Boolean).join(' '), la, lo); na++;
     }
-    if (STOP_TAGS(t)) { if (TYPES.has('walk')) walkStops.push([lo, la]); if (TYPES.has('stops') && t.name) { addPlace(cc, t.name, t.railway === 'station' ? 'gare' : t.railway || t.highway || t.public_transport || 'arrêt', la, lo, t.railway === 'station' ? 6 : 3, 's'); np++; } continue; }
+    if (STOP_TAGS(t)) { if (TYPES.has('walk')) walkStops.push([lo, la]);
+      /* v504 : numéro de quai/voie OSM conservé même si Arrêts décoché (Suisse 5/8 :
+         aucun quai publié, capture 27.12 01:38 ligne 8 sans quai). Type 'q' = index
+         quais non affiché en recherche, lu par le téléphone dans la région déjà téléchargée. */
+      const pref=String(t.local_ref||t['platform:ref']||((/^(quai|voie|platform|track)\s*\S+/i.test(t.name||''))?t.name:'')).trim().replace(/^(quai|voie|platform|track)\s*/i,'');
+      if (pref && t.name) addPlace(cc, t.name, pref, la, lo, 3, 'q');
+      if (TYPES.has('stops') && t.name) { addPlace(cc, t.name, t.railway === 'station' ? 'gare' : t.railway || t.highway || t.public_transport || 'arrêt', la, lo, t.railway === 'station' ? 6 : 3, 's'); np++; } continue; }
     const name = t.name; if (!name) continue;
     if (t.place && PLACE_W[t.place]) { if (TYPES.has('places')) { addPlace(cc, name, [t.place, t['addr:postcode']].filter(Boolean).join(' · '), la, lo, PLACE_W[t.place], 'p'); np++; } continue; }
     if (TYPES.has('poi') && (t.amenity || t.tourism || t.shop || t.leisure || t.aeroway || t.building || t.historic || t.office)) {
@@ -357,7 +363,7 @@ async function writeCountry(B, cc, prev = {}) { /* v429 : prev = entrée geo/ind
          nombre par octet + deux copies du corps (pic mémoire régions) */
       for (const h of s.h) if (h[0]) { const m = /^(\d+)(.*)$/.exec(h[0]); if (m) { if (m[2]) si(m[2]); } else si(h[0]); }
       E.push({ t: 0, n: si(s.n), z: si(s.z), L: Math.round(la * 1e5), O: Math.round(lo * 1e5), h: s.h }); }
-    const TC = { p: 1, o: 2, s: 3, l: 4 }; /* v443 : 4 = localité (index de recherche, non affiché) */
+    const TC = { p: 1, o: 2, s: 3, l: 4, q: 5 }; /* v504 : 5 = quai OSM, non affiché */ /* v443 : 4 = localité (index de recherche, non affiché) */
     for (const p of PL) E.push({ t: TC[p[6]] || 1, n: si(p[0]), z: si(p[1]), L: Math.round(p[2] * 1e5), O: Math.round(p[3] * 1e5), w: Math.round((p[4] || 0) * 10) });
     E.sort((a, b) => a.L - b.L || a.O - b.O);
     const enc = new TextEncoder(); put(1); put(S.length); for (const t of S) { const b = enc.encode(t); put(b.length); grow(b.length); vb.set(b, vn); vn += b.length; }
