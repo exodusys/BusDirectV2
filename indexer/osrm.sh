@@ -47,21 +47,34 @@ else echo "ERREUR : profil bus introuvable" >&2; exit 1; fi
 docker image inspect "$IMG" >/dev/null 2>&1 || docker pull -q "$IMG" >/dev/null
 # v489 : gros extrait = extraction OSRM à 2 fils (chaque fil duplique des
 # tampons de parsing ; à 4 fils la France saturait encore le runner).
-THR=4; [ "$SZ0" -gt 600000000 ] && THR=2
-echo "OSRM $CC : extraction $THR fils, extrait $(stat -c%s "$SRC") octets"
-build() { # $1 dossier, $2 profil, $3 option d'environnement
+# v515 : tous pays — le profil bus refusé code 1 (France 27.12, DE idem dans
+# l'index publié : shapes/walk à 0) venait d'une extraction trop lourde pour
+# le runner (Node garde la collecte, extrait complet + voies + 3 graphes sur
+# le disque). Fils selon la taille de l'extrait voies réellement parsé :
+# 1 fil au-delà de 600 Mo, 2 au-delà de 250 Mo. Le nouvel essai n'est plus
+# identique : il repart à 1 fil, graphe partiel nettoyé.
+SRCSZ=$(stat -c%s "$SRC" 2>/dev/null || echo 0)
+THR=4; [ "$SRCSZ" -gt 250000000 ] && THR=2; [ "$SRCSZ" -gt 600000000 ] && THR=1
+echo "OSRM $CC : extraction $THR fil(s), extrait voies $SRCSZ octets"
+df -h /tmp 2>/dev/null | tail -1 || true; free -m 2>/dev/null | head -2 || true
+build() { # $1 dossier, $2 profil, $3 option d'environnement, $4 fils
   [ -f "$D/$1/map.osrm.mldgr" ] && return 0
-  docker run --rm ${3:+-e "$3"} -v "$D/$1:/data" "$IMG" osrm-extract -t "$THR" -p "$2" /data/map.osm.pbf &&
-  docker run --rm -v "$D/$1:/data" "$IMG" osrm-partition /data/map.osrm &&
-  docker run --rm -v "$D/$1:/data" "$IMG" osrm-customize /data/map.osrm
+  local log="$D/$1-build.log"; : > "$log"
+  { docker run --rm ${3:+-e "$3"} -v "$D/$1:/data" "$IMG" osrm-extract -t "${4:-$THR}" -p "$2" /data/map.osm.pbf &&
+    docker run --rm -v "$D/$1:/data" "$IMG" osrm-partition /data/map.osrm &&
+    docker run --rm -v "$D/$1:/data" "$IMG" osrm-customize /data/map.osrm; } 2>&1 | tee -a "$log"
+  [ "${PIPESTATUS[0]}" = 0 ]
 }
 # v450 : un échec transitoire (docker, mémoire, petit extrait) est retenté une fois, graphe partiel nettoyé.
 build_retry() { # $1 dossier, $2 profil, $3 option d'environnement, $4 libellé
   if build "$1" "$2" "${3:-}"; then return 0; fi
-  echo "OSRM $CC : profil $4 en échec, nouvel essai après nettoyage du graphe partiel" >&2
+  echo "OSRM $CC : profil $4 en échec, nouvel essai à 1 fil après nettoyage du graphe partiel" >&2
+  tail -5 "$D/$1-build.log" 2>/dev/null | sed 's/^/ERREUR OSRM : /' >&2 || true
   rm -f "$D/$1"/map.osrm "$D/$1"/map.osrm.* 2>/dev/null || true
   sleep 2
-  build "$1" "$2" "${3:-}"
+  if build "$1" "$2" "${3:-}" 1; then return 0; fi
+  tail -5 "$D/$1-build.log" 2>/dev/null | sed 's/^/ERREUR OSRM : /' >&2 || true
+  return 1
 }
 # copie « libre » du profil bus : sens uniques ignorés (pour repérer les voies de bus à contresens absentes d'OpenStreetMap)
 rm -rf "$D/free/prof" && cp -r "$D/car/prof" "$D/free/prof"
@@ -72,11 +85,15 @@ rm -rf "$D/free/prof" && cp -r "$D/car/prof" "$D/free/prof"
 # + Node (tas 12 Go) dépassaient la mémoire du runner GitHub (16 Go).
 # v450 : bus essentiel ; libre et rail optionnels. Un petit pays sans voies ferrées (Andorre,
 # Malte, Chypre, Islande...) ne doit pas perdre ses tracés bus parce que le graphe rail est vide.
-SZ=$(stat -c%s "$D/map.osm.pbf" 2>/dev/null || echo 0)
+SZ=$SRCSZ
 rm -f "$D/free.unavailable" "$D/rail.unavailable"
-if [ "$SZ" -gt 600000000 ]; then
+# v515 : série dès 250 Mo de voies (avant : 600 Mo de l'extrait complet, seuil
+# faussé depuis l'extrait voies partagé v505) ; profil libre (repli optionnel,
+# un graphe complet de plus sur le disque) sauté au-delà de 600 Mo de voies.
+if [ "$SZ" -gt 250000000 ]; then
   CAR_OK=0; build_retry car "$CARP" "" bus || CAR_OK=$?
-  FREE_OK=0; build_retry free /data/prof/bus.lua BD_FREE=1 libre || FREE_OK=$?
+  if [ "$SZ" -gt 600000000 ]; then FREE_OK=1; echo "OSRM $CC : profil libre sauté (gros pays, disque/mémoire), tracés bus sans repli libre" >&2
+  else FREE_OK=0; build_retry free /data/prof/bus.lua BD_FREE=1 libre || FREE_OK=$?; fi
   RAIL_OK=0; build_retry rail /data/rail.lua "" rail || RAIL_OK=$?
 else
   build_retry car "$CARP" "" bus & P1=$!

@@ -23,7 +23,11 @@ export function routerFor(cc, pbf) {
       ch.on('exit', (c) => res({ c, tail })); ch.on('error', (e) => res({ c: -1, tail: tail + e.message }));
     });
     if (run.c !== 0) { up.delete(cc); /* échec non gardé en cache : un nouvel appel retente */
-      const why = run.tail.split('\n').map((x) => x.trim()).filter((x) => /ERREUR|indisponible|arrêté|refusé/i.test(x)).slice(-2).join(' ; ');
+      /* v515 : la vraie cause OSRM (bad_alloc, disque plein…) était filtrée,
+         seul le générique « profil bus refusé » remontait dans Sources. */
+      const lines = run.tail.split('\n').map((x) => x.trim()).filter(Boolean);
+      const why = [...lines.filter((x) => /ERREUR|indisponible|arrêté|refusé/i.test(x)).slice(-1),
+        ...lines.filter((x) => /bad_alloc|no space|killed|exception|error/i.test(x)).slice(-2)].join(' ; ').slice(0, 300);
       throw new Error(`OSRM indisponible pour ${cc} (profil bus, code ${run.c})${why ? ' : ' + why : ''}`); }
     /* v450 : rail/libre optionnels (petit pays sans voies ferrées) — marqueurs posés par osrm.sh */
     const rail = existsSync(`${D}/rail.unavailable`) ? null : `http://127.0.0.1:${pr}`;
