@@ -122,6 +122,36 @@
     delete: (k) => B.delete('cfg/' + k),
   };
   const env = () => ({ BUCKET: B, CFG });
+  /* v505 : pays Adresses & lieux en parallèle, un statut par pays
+     (cfg/geo_status_<pays>) fusionné ici pour Sources et la garde anti-double
+     lancement ; geo_status reste le statut du plan puis du job final. */
+  async function readGeoStatus() {
+    const base = JSON.parse((await CFG.get('geo_status').catch(() => null)) || 'null');
+    if (!base) return null;
+    try {
+      const l = await B.list({ prefix: 'cfg/geo_status_', limit: 100 });
+      const frags = [];
+      for (const o of l.objects || []) {
+        const cc = o.key.slice('cfg/geo_status_'.length);
+        if (!/^[A-Z]{2}$/.test(cc)) continue;
+        const f = JSON.parse((await CFG.get('geo_status_' + cc).catch(() => null)) || 'null');
+        if (f && (!base.run || f.run === base.run)) frags.push([cc, f]);
+      }
+      if (!frags.length) return base;
+      const items = { ...(base.items || {}) }, done = new Set(base.done || []), errors = { ...(base.errors || {}) };
+      let beat = base.beat || '', running = [];
+      for (const [cc, f] of frags) {
+        if (f.items?.[cc]) items[cc] = f.items[cc];
+        for (const d of f.done || []) done.add(d);
+        if (f.errors?.[cc]) errors[cc] = f.errors[cc];
+        if (f.beat && f.beat > beat) beat = f.beat;
+        if (f.running) running.push(cc);
+      }
+      return { ...base, items, done: [...done], errors, beat,
+        running: !!base.running, current: running.join(', ') || base.current || null,
+        step: running.length ? running.join(', ') + ' : préparation en parallèle' : base.step };
+    } catch { return base; }
+  }
 
   // ---------- Configuration (même format que cfg/* dans R2) ----------
   const getConfig = async () => JSON.parse((await CFG.get('feeds')) || '[]');
@@ -419,11 +449,11 @@
       if (!creds()) { const b = await startBundle();
         return json({ europeColors: false, auto: 7, countries: null, types: {}, feedCountries: [],
           status: null, index: b?.files?.['geo/index.json'] || { countries: {} } }); }
-      const [c, st, ixo] = await Promise.all([CFG.get('geo'), CFG.get('geo_status'), B.get('geo/index.json').catch(() => null)]);
+      const [c, st, ixo] = await Promise.all([CFG.get('geo'), readGeoStatus(), B.get('geo/index.json').catch(() => null)]); /* v505 */
       const cfg = JSON.parse(c || '{}');
       const feedCC = [...new Set((await getConfig()).map((f) => String(f.country || '').toUpperCase()).filter(Boolean))];
       return json({ europeColors: !!cfg.europeColors, auto: cfg.auto ?? 7, countries: cfg.countries || null,
-        types: cfg.types || {}, remove: cfg.remove || {}, feedCountries: feedCC, status: JSON.parse(st || 'null'),
+        types: cfg.types || {}, remove: cfg.remove || {}, feedCountries: feedCC, status: st,
         index: ixo ? await gunzipJson(ixo).catch(() => ({ countries: {} })) : { countries: {} } });
     }
     if (p === '/geo' && method === 'PUT') {
@@ -447,7 +477,7 @@
     }
     if (p === '/geo/run' && method === 'POST') {
       const b = await body();
-      const st = JSON.parse((await CFG.get('geo_status')) || 'null'), ln = JSON.parse((await CFG.get('geo_launch')) || 'null'), now = Date.now();
+      const st = await readGeoStatus(), ln = JSON.parse((await CFG.get('geo_launch')) || 'null'), now = Date.now(); /* v505 */
       const alive = st && st.running && now - Date.parse(st.beat || 0) < 15 * 60e3;
       const pending = ln && now - ln.at < 10 * 60e3 && !(st && Date.parse(st.beat || 0) > ln.at);
       if ((alive || pending) && !b.force) {
