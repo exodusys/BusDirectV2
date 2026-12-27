@@ -208,7 +208,7 @@ async function pbf(cc, f) { if (existsSync(f)) return;
   try { await pbfP.get(cc); } catch (e) { pbfFail.set(cc, e); throw e; } finally { pbfP.delete(cc); prefetchP.delete(cc); } }
 /* v424 : empreinte des entrées du pays (extrait Geofabrik, swisstopo, types, format,
    meta GTFS si tracés) — pays inchangé = aucun retraitement (sauf bouton pays explicite) */
-const GEO_FMT = 'v504'; /* v504 : quais OSM (local_ref) indexés type 5 non affiché, même Arrêts décoché, pour afficher Quai/Voie sur tous les parcours */ /* v498 : section main > 512 Ko en blocs Brotli indépendants de 256 Ko (BDB1) */ /* v478 */ /* v478 : nom/from/to des relations couleurs conservés pour reconnaître les lignes par leurs termini */ /* v470 : tracés exacts, aucune simplification destructive (tous les sommets OSM/pfaedle/GTFS gardés, pfaedle binaire 1e-6°) ; v469 : marche détaillée (coordonnées 1e-5°, simplification ≈2,5 m) ; v465 : simplification tracés réduite */ /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
+const GEO_FMT = 'v508'; /* v508 : couleurs relues en OPL (export sans relations route, v505) ; empreinte bumpée : les pays écrits sans couleurs depuis la v505 sont retraités au prochain run */ /* v504 : quais OSM (local_ref) indexés type 5 non affiché, même Arrêts décoché, pour afficher Quai/Voie sur tous les parcours */ /* v498 : section main > 512 Ko en blocs Brotli indépendants de 256 Ko (BDB1) */ /* v478 */ /* v478 : nom/from/to des relations couleurs conservés pour reconnaître les lignes par leurs termini */ /* v470 : tracés exacts, aucune simplification destructive (tous les sommets OSM/pfaedle/GTFS gardés, pfaedle binaire 1e-6°) ; v469 : marche détaillée (coordonnées 1e-5°, simplification ≈2,5 m) ; v465 : simplification tracés réduite */ /* v444 : pays ajouté aux lignes couleurs du pays (7e champ, comme Europe), correspondance téléphone sans ambiguïté */ /* v443 : index des localités dans la base même si Lieux décoché (recherche d'adresse lointaine) ; empreinte bumpée pour ne pas sauter le pays comme inchangé */
 async function headSig(url) { for (let t = 0; t < 3; t++) { try { const h = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': 'BusDirect-indexer' }, signal: AbortSignal.timeout(20000), redirect: 'follow' }); /* v483 : un HEAD refusé ne doit pas invalider l'empreinte au premier essai */
   if (h.ok) return (h.headers.get('etag') || '') + '|' + (h.headers.get('last-modified') || '') + '|' + (h.headers.get('content-length') || ''); } catch {}
   if (t < 2) await new Promise((r) => setTimeout(r, 5000 * (t + 1))); } return ''; }
@@ -311,10 +311,17 @@ async function osmColors(cc) {
      fichier filtré une deuxième fois. Couleurs seules = balayage OPL ci-dessous. */
   if (osmCollectP && osmColorSeen) { await osmCollectP; if (osmExported) {
     const rows = [...osmColorSeen.values()]; osmColorSeen = null;
-    const cz = await gzipA(JSON.stringify(rows)); colorsB = cz.length; colorRows = rows;
-    PROG(85, 'couleurs des lignes');
-    console.log(`${cc} : ${rows.length} couleurs de lignes (OpenStreetMap, pendant la collecte)`);
-    return rows.length; } }
+    /* v508 : osmium export ne sort pas les relations type=route (seuls les
+       multipolygones sont exportés) : la lecture « pendant la collecte » de la
+       v505 rendait 0 couleur pour tous les pays (Suisse 27.12 19:42 : « aucun
+       résultat pour : colors ; ancien moteur conservé »). Export vide = repli
+       sur le balayage OPL ci-dessous, méthode prouvée avant v505, sur le même
+       fichier filtré encore présent (supprimé seulement après la collecte). */
+    if (rows.length) { const cz = await gzipA(JSON.stringify(rows)); colorsB = cz.length; colorRows = rows;
+      PROG(85, 'couleurs des lignes');
+      console.log(`${cc} : ${rows.length} couleurs de lignes (OpenStreetMap, pendant la collecte)`);
+      return rows.length; }
+    console.log(`${cc} : aucune couleur dans l'export OSM (relations route non exportées), repli balayage OPL du fichier filtré`); } }
   const g = await filtered(cc, !(cc === 'CH' || cc === 'LI')); if (!g) return 0; /* v425 : même fichier filtré que osm(), aucun second balayage de l'extrait */
   PROG(85, 'couleurs des lignes');
   const dec = (v) => v.replace(/%([0-9a-f]+)%/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
