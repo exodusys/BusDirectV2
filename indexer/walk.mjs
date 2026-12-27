@@ -87,8 +87,9 @@ export async function buildWalk(B, cc, pbf, prog = () => {}, stopsP = []) { // s
     console.log(`${cc} : chemins à pied — ${merged} tronçons réunis bout à bout`); }
   prog(60, 'chemins à pied : simplification');
   // simplification entre carrefours (les points partagés par plusieurs tronçons sont toujours gardés : le réseau reste relié)
-  let before = 0, after = 0;
-  for (const w of ways) { const p = w[1], np = p.length / 2, kx = Math.cos(p[0] / 1e5 * Math.PI / 180), keep = new Uint8Array(np); before += np;
+  let before = 0, after = 0, simpN = 0;
+  for (const w of ways) { if (++simpN % 200000 === 0) prog(60 + Math.min(25, simpN / Math.max(1, ways.length) * 25), `chemins à pied : simplification ${simpN.toLocaleString('fr-CH')}/${ways.length.toLocaleString('fr-CH')}`); /* v505 : battement */
+    const p = w[1], np = p.length / 2, kx = Math.cos(p[0] / 1e5 * Math.PI / 180), keep = new Uint8Array(np); before += np;
     keep[0] = keep[np - 1] = 1; for (let i = 1; i < np - 1; i++) if (junc.has(K(p[2 * i], p[2 * i + 1]))) keep[i] = 1;
     let s = 0; for (let e = 1; e < np; e++) { if (!keep[e]) continue; const st = [[s, e]];
       while (st.length) { const [a, b] = st.pop(); const ax = p[2 * a + 1] * kx, ay = p[2 * a], dx = p[2 * b + 1] * kx - ax, dy = p[2 * b] - ay, L = dx * dx + dy * dy; let md = 0, mi = -1;

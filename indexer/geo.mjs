@@ -4,7 +4,7 @@
 // Résultat : geo/manifest.json + geo/o/<empreinte>.json (un fichier par début de mot de 3 lettres).
 // L'app télécharge seulement le fichier correspondant au mot tapé : recherche instantanée, sans serveur externe.
 import { spawn, execFileSync } from 'node:child_process';
-import { createWriteStream, existsSync, renameSync, rmSync, statSync } from 'node:fs'; /* v429 : renameSync, téléchargement atomique */
+import { createWriteStream, existsSync, renameSync, rmSync, statSync, appendFileSync } from 'node:fs'; /* v505 : appendFileSync, sorties du job plan */ /* v429 : renameSync, téléchargement atomique */
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -48,7 +48,7 @@ import { brotliCompress as brC7, constants as ZC7 } from 'node:zlib';
    le job geo — régions, tronçons, packs et manifestes partagent le même pool au
    lieu de s'empiler sans limite dans la file libuv (UV_THREADPOOL_SIZE=16). */
 const brSem = (() => { let busy = 0, head = 0; const q = [];
-  return { slot: () => (busy < 4 ? (busy++, Promise.resolve()) : new Promise((r) => q.push(r))), /* v490 : 4 flux Brotli 11 max (mémoire native par flux) */
+  return { slot: () => (busy < 6 ? (busy++, Promise.resolve()) : new Promise((r) => q.push(r))), /* v505 : 6 flux Brotli 11 (accumulations v490 supprimées, écriture en fin de pays) ; v490 : 4 */
     free: () => { if (head < q.length) { const r = q[head++]; if (head > 1024 && head * 2 > q.length) { q.splice(0, head); head = 0; } r(); } else busy--; } }; })();
 const gzipA = async (b) => { const u = typeof b === 'string' ? Buffer.from(b) : b; await brSem.slot();
   try { return await new Promise((res, rej) => brC7(u, { params: { [ZC7.BROTLI_PARAM_QUALITY]: 11, [ZC7.BROTLI_PARAM_LGWIN]: 24, [ZC7.BROTLI_PARAM_SIZE_HINT]: u.length } }, (e, x) => (e ? rej(e) : res(x)))); }
@@ -162,6 +162,7 @@ const lines = (cmd, args) => { const p = spawn(cmd, args, { stdio: ['ignore', 'p
 export const GEO_TYPES = ['places', 'addr', 'poi', 'stops', 'colors', 'shapes', 'pfaedle', 'walk', 'near'], GEO_DEFAULT = ['places', 'addr', 'poi', 'colors'];
 let TYPES = new Set(GEO_DEFAULT); // données choisies pour le pays en cours
 let colorsB = 0, colorRows = null, shapeRows = null, walkData = null, walkStops = []; /* v384 : shapeSec/walkSec morts retirés */ // arrêts OSM pour limiter la marche, même si « arrêts » n'est pas coché // sections du moteur // taille du fichier des couleurs (affichée dans la page)
+let osmColorSeen = null, osmCollectP = null, osmExported = false; /* v505 : couleurs collectées pendant l'export osm(), pas de second balayage OPL du fichier filtré */
 const streets = new Map(); // « rue|localité » → { n, z, c, h: [[numéro, lat, lon]] }
 const places = new Map();  // « nom|lat≈|lon≈ » → [nom, détail, lat, lon, poids]
 function addAddr(cc, street, num, loc, la, lo, canton = '') {
@@ -240,9 +241,28 @@ async function filtered(cc, withAddr) { const g = `/tmp/geo-${cc}-f.osm.pbf`, fi
     await run('osmium', ['tags-filter', f, ...filters, '-t', '-f', 'pbf,compress=lz4', '-o', g, '--overwrite']); /* v430 : -t, jamais -R (voir ci-dessus) */
     console.log(`${cc} : filtrage OSM unique en ${Math.round((Date.now() - t0) / 1000)} s (${filters.length} filtres, lieux/POI/adresses/couleurs)`); return g; })());
   try { return await filtP.get(cc); } catch (e) { filtP.delete(cc); throw e; } /* v429 : échec non gardé en cache, un nouvel essai reste possible */ }
-async function osm(cc, withAddr) {
+/* v505 : UN seul filtrage « voies seules » de l'extrait complet, partagé par les
+   tracés OSRM et la marche. Avant : osrm.sh filtrait tout l'extrait, puis walk.mjs
+   refiltrait tout l'extrait de son côté (2 balayages complets, France 5,1 Go).
+   Le fichier voies contient tout ce que la marche lit (highway, railway=platform,
+   public_transport=platform, highway=elevator) ; walk.mjs y refiltre son sous-ensemble,
+   osrm.sh reconnaît le suffixe -routes et ne refiltre pas. Lancé dès le téléchargement
+   fini, en parallèle de la collecte. */
+const routesP = new Map();
+function routesFile(cc) { const g = `/tmp/geo-${cc}-routes.osm.pbf`;
+  if (!routesP.has(cc)) routesP.set(cc, (async () => { const f = `/tmp/geo-${cc}.osm.pbf`; await pbf(cc, f);
+    const t0 = Date.now();
+    await run('osmium', ['tags-filter', f, 'nwr/highway', 'nwr/railway', 'nwr/aerialway', 'nwr/route=ferry', 'nwr/barrier',
+      'nwr/man_made=pier', 'nwr/public_transport=platform', 'r/type=restriction', 'r/type=route',
+      '-f', 'pbf,compress=lz4', '-o', g, '--overwrite']);
+    console.log(`${cc} : extrait voies seules (tracés + marche) en ${Math.round((Date.now() - t0) / 1000)} s, ${Math.round(statSync(g).size / 1e6)} Mo`);
+    return g; })());
+  return routesP.get(cc).catch((e) => { routesP.delete(cc); throw e; }); }
+async function osm(cc, withAddr) { let done; osmCollectP = new Promise((r) => { done = r; }); osmColorSeen = TYPES.has('colors') ? new Map() : null; osmExported = false;
+  try { return await osmInner(cc, withAddr); } finally { done(); } }
+async function osmInner(cc, withAddr) {
   if (!osmFilters(withAddr).some((f) => !f.startsWith('r/route'))) return; /* v425 : couleurs seules = pas d'export lieux/POI */
-  const g = await filtered(cc, withAddr); if (!g) return;
+  const g = await filtered(cc, withAddr); if (!g) return; osmExported = true;
   PROG(62, 'lecture des lieux, POI et arrêts');
   let na = 0, np = 0, nr = 0, tagged = 0, noGeom = 0; /* v430 : garde géométrie par collecte */
   for await (let line of lines('osmium', ['export', g, '-f', 'geojsonseq', '-i', 'sparse_file_array,/tmp/geo-nodes', '--overwrite', '-x', 'print_record_separator=false'])) {
@@ -250,7 +270,13 @@ async function osm(cc, withAddr) {
     if (!line) continue;
     let ft; try { ft = JSON.parse(line); } catch { continue; }
     if (++nr % 50000 === 0) PROG(Math.min(84, 62 + Math.log10(nr) * 3), `lecture OpenStreetMap (${nr.toLocaleString('fr-CH')} éléments)`);
-    const t = ft.properties || {}; if (t.type === 'route' || !Object.keys(t).length) continue; /* v425 : relations couleurs et membres référencés, pas des lieux */ tagged++; const c = centroid(ft.geometry); if (!c) { noGeom++; continue; } /* v430 */
+    const t = ft.properties || {};
+    if (t.type === 'route') { /* v505 : couleurs lues ici, même déduplication que l'ancien balayage OPL */
+      if (osmColorSeen) { const col = t.colour || t.color;
+        if (t.ref && col) { const row = [t.ref, t.network || '', t.operator || '', t.route, col, t['colour:text'] || t.text_colour || '', cc, t.name || '', t.from || '', t.to || ''];
+          osmColorSeen.set(row.slice(0, 4).join('|') + '|' + col, row); } }
+      continue; }
+    if (!Object.keys(t).length) continue; /* v425 : membres référencés, pas des lieux */ tagged++; const c = centroid(ft.geometry); if (!c) { noGeom++; continue; } /* v430 */
     const [lo, la] = c;
     if (withAddr && TYPES.has('addr') && t['addr:housenumber'] && (t['addr:street'] || t['addr:place'])) {
       addAddr(cc, t['addr:street'] || t['addr:place'], t['addr:housenumber'], [t['addr:postcode'], t['addr:city'] || t['addr:place'] || ''].filter(Boolean).join(' '), la, lo); na++;
@@ -274,6 +300,15 @@ async function osm(cc, withAddr) {
 }
 // Couleurs des lignes : relations OSM type=route (ref, réseau, exploitant, couleur) — lues en OPL, sans géométrie
 async function osmColors(cc) {
+  /* v505 : si osm() tourne (collecte parallèle), attendre sa fin et prendre les
+     couleurs déjà lues dans son export : l'ancien balayage OPL relisait tout le
+     fichier filtré une deuxième fois. Couleurs seules = balayage OPL ci-dessous. */
+  if (osmCollectP && osmColorSeen) { await osmCollectP; if (osmExported) {
+    const rows = [...osmColorSeen.values()]; osmColorSeen = null;
+    const cz = await gzipA(JSON.stringify(rows)); colorsB = cz.length; colorRows = rows;
+    PROG(85, 'couleurs des lignes');
+    console.log(`${cc} : ${rows.length} couleurs de lignes (OpenStreetMap, pendant la collecte)`);
+    return rows.length; } }
   const g = await filtered(cc, !(cc === 'CH' || cc === 'LI')); if (!g) return 0; /* v425 : même fichier filtré que osm(), aucun second balayage de l'extrait */
   PROG(85, 'couleurs des lignes');
   const dec = (v) => v.replace(/%([0-9a-f]+)%/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
@@ -447,7 +482,7 @@ async function writeCountry(B, cc, prev = {}) { /* v429 : prev = entrée geo/ind
   console.log(`${cc} : mémoire avant écriture — tas ${Math.round(process.memoryUsage().heapUsed / 1048576)} Mo, RSS ${Math.round(process.memoryUsage().rss / 1048576)} Mo`); /* v490 : preuve au prochain run */
   const regEntries = [...RGN].sort(), regOut = new Array(regEntries.length);
   let ri = 0, regDone = 0;
-  const regPar = PL.length + nStreets > 500000 ? 1 : PL.length + nStreets > 150000 ? 2 : 4; /* v490 : gros pays en série (run #627 OOM) */
+  const regPar = PL.length + nStreets > 500000 ? 2 : PL.length + nStreets > 150000 ? 3 : 4; /* v505 : régions en parallèle même gros pays (pool Brotli partagé borne la mémoire) ; v490 : série > 500 000 (run #627 OOM, accumulations depuis supprimées) */
   await Promise.all([...Array(Math.min(regPar, regEntries.length || 1))].map(async () => {
     while (ri < regEntries.length) {
       const idx = ri++, [k, x] = regEntries[idx];
@@ -522,18 +557,28 @@ async function geoInstalled(B, env, cc, types) {
   } catch { return false; }
 }
 let currentB = null;
+/* v505 : pays en parallèle, un runner GitHub par pays (comme les sources GTFS,
+   au lieu de 14 pays en série sur un seul runner, run #646 : 5 h 38 annulé).
+   Modes : BD_GEO_PLAN (liste des pays -> matrice du workflow), BD_GEO_CC=<pays>
+   (un seul pays, écrit un fragment cfg/geo_frag_<pays> au lieu de geo/index.json),
+   BD_GEO_FINAL (fusionne les fragments dans geo/index.json, suppressions des
+   décochés, nettoyage, statut final), aucun = ancien mode série complet. */
 export async function main(B) {
   currentB = B;
+  const PLAN = process.env.BD_GEO_PLAN === '1', ONE = process.env.BD_GEO_CC || '', FINAL = process.env.BD_GEO_FINAL === '1';
+  const RUNID = process.env.GITHUB_RUN_ID || '';
   // Pays choisis dans sources.html (onglet « Adresses & lieux ») ; sinon ceux des sources GTFS installées.
   // Une demande peut viser certains pays seulement (bouton « Préparer » d'un pays).
   const env = withCfg({ BUCKET: B, _bdCache: 1 }); /* v384 : config partagée */
-  await env.CFG.put('geo_stop', 'false'); // un arrêt demandé avant le démarrage ne bloque pas cette exécution
-  const cfg = JSON.parse((await env.CFG.get('geo')) || '{}'), job = JSON.parse((await env.CFG.get('geo_job')) || '{}');
+  if (!ONE && !FINAL) await env.CFG.put('geo_stop', 'false'); // un arrêt demandé avant le démarrage ne bloque pas cette exécution
+  const cfg = JSON.parse((await env.CFG.get('geo')) || '{}');
+  const job = process.env.BD_GEO_JOB ? JSON.parse(process.env.BD_GEO_JOB) : JSON.parse((await env.CFG.get('geo_job')) || '{}'); /* v505 : job figé par le plan, geo_job effacé ensuite */
   // lancement automatique (planifié chaque lundi par GitHub) : seulement si la fréquence choisie est atteinte (Sources → Adresses & lieux)
-  if (process.env.GITHUB_EVENT_NAME === 'schedule') { const A = cfg.auto ?? 7; const last = +(await env.CFG.get('geo_last').catch(() => 0)) || 0;
-    if (!A || Date.now() - last < (A - 0.5) * 864e5) { console.log(A ? `mise à jour automatique : pas encore due (tous les ${A} jours)` : 'mise à jour manuelle : rien d’automatique'); return; } }
-  await env.CFG.put('geo_last', String(Date.now())).catch(() => {});
-  await env.CFG.put('geo_job', '{}');
+  let notDue = false;
+  if (!ONE && !FINAL && process.env.GITHUB_EVENT_NAME === 'schedule') { const A = cfg.auto ?? 7; const last = +(await env.CFG.get('geo_last').catch(() => 0)) || 0;
+    if (!A || Date.now() - last < (A - 0.5) * 864e5) { console.log(A ? `mise à jour automatique : pas encore due (tous les ${A} jours)` : 'mise à jour manuelle : rien d’automatique'); notDue = true; } }
+  if (notDue && !PLAN) return;
+  if (!ONE && !FINAL && !notDue) { await env.CFG.put('geo_last', String(Date.now())).catch(() => {}); await env.CFG.put('geo_job', '{}'); }
   const forceGeo = !!job.force && process.env.GITHUB_EVENT_NAME !== 'schedule'; /* v466 : bouton Mettre à jour manuellement = retraitement forcé même déjà installé mêmes types ; Préparer garde le saut v448 */
   if (forceGeo) console.log('Mise à jour manuelle forcée : aucun pays coché sauté, publication ensuite');
   const fromFeeds = (await getConfig(env)).map((f) => String(f.country || '').toUpperCase());
@@ -557,16 +602,28 @@ export async function main(B) {
   const euScope = !job.only || job.only.includes('EU'); /* v437 : retrait Europe seulement sur Mettre à jour Europe ou général */
   if (euScope && wanted.includes('EU') && !list.includes('EU')) list = ['EU', ...list]; /* v437 : même couleurs décochées, le passage EU supprime geo/EU/colors.json */
   if (euActive) list = [...new Set([...(euTypes.includes('colors') ? ['EU'] : []), ...list.filter((c) => explicit.has(c)), ...euCountries])];
+  if (FINAL && process.env.BD_GEO_LIST) list = process.env.BD_GEO_LIST === 'NONE' ? [] : process.env.BD_GEO_LIST.split(',').filter(Boolean); /* v505 : liste figée par le plan */
+  const fullList = list;
+  if (ONE) list = fullList.includes(ONE) ? [ONE] : [];
   const feedCC = new Set((await getConfig(env)).filter((f) => f.kind === 'static').map((f) => String(f.country || '').toUpperCase()));
   const euSkipped = [], euPending = []; let euDone = 0;
   const euSig = euExtra.slice().sort().join(',');
   const runStart = Date.now(), euBudgetMs = (+process.env.GEO_EU_BUDGET_MIN || 240) * 60e3; /* job timeout 340 min : on s'arrête avant, reprise au lancement suivant */
   const idxObj = await B.get('geo/index.json'), index = idxObj ? await idxObj.json() : { countries: {} };
-  let geoDirty = false; /* v447 */ const st = { running: true, startedAt: new Date().toISOString(), countries: list, done: [], errors: {}, items: {} };
+  let geoDirty = false; /* v447 */ const st = { running: true, run: RUNID, startedAt: new Date().toISOString(), countries: fullList, done: [], errors: {}, items: {} }; /* v505 */
   for (const cc of list) st.items[cc] = { kind: 'geo', country: cc, state: 'queued', pct: 0, step: 'En attente', types: [...new Set((cfg.types && cfg.types[cc]) || GEO_DEFAULT)], typePct: {}, typeStep: {}, queuedAt: Date.now(), updatedAt: Date.now(), error: null }; /* v445 : détail État par pays/type */
   const geoTypeOf = (w) => /pfaedle/i.test(w) ? 'pfaedle' : /couleur/i.test(w) ? 'colors' : /chemin|marche|walk/i.test(w) ? 'walk' : /tracé|shape|osrm/i.test(w) ? 'shapes' : /adresse|rue|swisstopo/i.test(w) ? 'addr' : /poi/i.test(w) ? 'poi' : /lieu|place/i.test(w) ? 'places' : null;
   const geoItem = (cc, patch) => { if (!cc) return; const it = st.items[cc] || (st.items[cc] = { kind: 'geo', country: cc, types: [], typePct: {}, typeStep: {} }); Object.assign(it, patch, { updatedAt: Date.now(), error: st.errors[cc] || patch.error || null }); };
-  const status = async (step, cc) => { st.step = step; st.current = cc || null; st.beat = new Date().toISOString(); if (cc) geoItem(cc, { state: st.done.includes(cc) ? 'done' : 'running', step, pct: st.cpct || 0, startedAt: st.items[cc]?.startedAt || Date.now() }); await env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); };
+  const statusKey = ONE ? `geo_status_${ONE}` : 'geo_status'; /* v505 : statut par pays, fusionné par admin.js et le job final */
+  const status = async (step, cc) => { st.step = step; st.current = cc || null; st.beat = new Date().toISOString(); if (cc) geoItem(cc, { state: st.done.includes(cc) ? 'done' : 'running', step, pct: st.cpct || 0, startedAt: st.items[cc]?.startedAt || Date.now() }); await env.CFG.put(statusKey, JSON.stringify(st)).catch(() => {}); };
+  /* v505 : en mode un pays, geo/index.json n'est jamais écrit (courses entre runners) :
+     un fragment par pays, fusionné par le job final. */
+  const writeFrag = async (cc) => { if (!cc) return;
+    await env.CFG.put(`geo_frag_${cc}`, JSON.stringify({ cc, run: RUNID, at: Date.now(),
+      entry: index.countries[cc] ?? null, done: st.done.includes(cc), error: st.errors[cc] || null,
+      fatal: st.fatal || null, dirty: geoDirty, euSkipped })).catch(() => {}); };
+  const saveIndex = async (cc) => { if (ONE) return writeFrag(cc || ONE);
+    await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } }); };
   let lastP = 0;
   // Bouton « Arrêter » ou « Retirer » : on interrompt tout de suite, même au milieu d'un pays
   const watch = setInterval(async () => {
@@ -575,12 +632,20 @@ export async function main(B) {
     for (const ch of KIDS) try { ch.kill('SIGKILL'); } catch {}
     try { execFileSync('bash', ['-c', 'docker rm -f $(docker ps -aq --filter name=osrm-) $(docker ps -aq --filter name=pfaedle-) >/dev/null 2>&1 || true; pkill osmium || true']); } catch {}
     st.running = false; st.step = 'arrêté'; st.endedAt = new Date().toISOString();
-    await env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); await env.CFG.put('geo_stop', 'false').catch(() => {});
+    await env.CFG.put(statusKey, JSON.stringify(st)).catch(() => {}); if (!ONE) await env.CFG.put('geo_stop', 'false').catch(() => {}); /* v505 : le job final constate l'arrêt */
     process.exit(0);
   }, 4000); watch.unref?.();
-  PROG = (pct, what) => { st.cpct = Math.round(pct); st.cstep = what; const cc = st.current, t = geoTypeOf(what); if (cc) { const it = st.items[cc] || {}; if (t) { it.typePct = { ...(it.typePct || {}), [t]: Math.round(pct) }; it.typeStep = { ...(it.typeStep || {}), [t]: what }; } geoItem(cc, { state: 'running', pct: Math.round(pct), step: what, typePct: it.typePct || {}, typeStep: it.typeStep || {} }); } if (Date.now() - lastP > 10000) { /* v384 : statut geo coalescé 10 s */ lastP = Date.now(); st.beat = new Date().toISOString(); env.CFG.put('geo_status', JSON.stringify(st)).catch(() => {}); } };
-  // Pays décochés : retirés de R2
-  for (const cc of Object.keys(index.countries)) if (!wanted.includes(cc) || (euScope && cc !== 'EU' && index.countries[cc]?.eu && !explicit.has(cc) && !euExtra.length)) {
+  PROG = (pct, what) => { st.cpct = Math.round(pct); st.cstep = what; const cc = st.current, t = geoTypeOf(what); if (cc) { const it = st.items[cc] || {}; if (t) { it.typePct = { ...(it.typePct || {}), [t]: Math.round(pct) }; it.typeStep = { ...(it.typeStep || {}), [t]: what }; } geoItem(cc, { state: 'running', pct: Math.round(pct), step: what, typePct: it.typePct || {}, typeStep: it.typeStep || {} }); } if (Date.now() - lastP > 10000) { /* v384 : statut geo coalescé 10 s */ lastP = Date.now(); st.beat = new Date().toISOString(); env.CFG.put(statusKey, JSON.stringify(st)).catch(() => {}); } };
+  if (PLAN) { /* v505 : liste pour la matrice GitHub + statut initial (pays en attente) */
+    const countries = notDue || !list.length ? ['NONE'] : list;
+    if (!notDue) await env.CFG.put('geo_status', JSON.stringify({ ...st, beat: new Date().toISOString(), step: 'démarrage (pays en parallèle)' })).catch(() => {});
+    console.log('Plan Adresses & lieux : ' + countries.join(', '));
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT,
+      `countries=${JSON.stringify(countries)}\njob=${JSON.stringify(job)}\nlist=${countries.join(',')}\n`);
+    return; }
+  if (ONE === 'NONE' || (FINAL && !list.length && process.env.BD_GEO_LIST === 'NONE')) { console.log('Adresses & lieux : rien à faire (pas encore due)'); return; }
+  // Pays décochés : retirés de R2 (jamais en mode un pays : job final)
+  for (const cc of Object.keys(index.countries)) if (!ONE && !(FINAL && list.includes(cc)) && (!wanted.includes(cc) || (euScope && cc !== 'EU' && index.countries[cc]?.eu && !explicit.has(cc) && !euExtra.length))) {
     /* v437 (Chris : décocher + Mettre à jour = fichiers supprimés sur R2) : l'agrégat Europe retiré
        (Europe décochée ou plus aucun type Europe hors couleurs) supprime aussi les pays préparés via
        Europe et non cochés individuellement. Avant, eu:true les protégeait pour toujours. */
@@ -588,7 +653,7 @@ export async function main(B) {
     if (index.countries[cc]?.eu && wanted.includes('EU') && euExtra.length) continue; /* agrégat toujours actif : réécrit pays par pays ci-dessous */
     geoDirty = true; await status(`${cc} : suppression`, cc); await removeCountry(B, cc); delete index.countries[cc]; }
   console.log('Pays à préparer : ' + (list.join(', ') || 'aucun'));
-  for (const cc of list) {
+  if (!FINAL) for (const cc of list) { /* v505 : le job final ne retraite aucun pays, il fusionne */
     if (JSON.parse((await env.CFG.get('geo_stop')) || 'false')) { await status('arrêté'); break; }
     st.cpct = 0; st.cstep = 'démarrage'; geoItem(cc, { state: 'running', pct: 0, step: 'démarrage', startedAt: Date.now(), endedAt: null });
     await status(`${cc} : préparation (${st.done.length + 1}/${list.length})`, cc);
@@ -600,20 +665,20 @@ export async function main(B) {
       if (TYPES.has('near')) TYPES.add('addr');
       const prev = index.countries[cc];
       /* v447 : pas de saut Europe aveugle, l'empreinte ci-dessous décide immédiatement */
-      if (Date.now() - runStart > euBudgetMs) { euPending.push(...list.slice(list.indexOf(cc)).filter((c) => c !== 'EU' && !st.done.includes(c))); console.log(`Europe : budget de run atteint, reste ${euPending.length} pays à reprendre`); break; }
+      if (!ONE && Date.now() - runStart > euBudgetMs) { /* v505 : pays en parallèle, pas de budget de run par pays */ euPending.push(...list.slice(list.indexOf(cc)).filter((c) => c !== 'EU' && !st.done.includes(c))); console.log(`Europe : budget de run atteint, reste ${euPending.length} pays à reprendre`); break; }
     }
     if (cc === 'EU') { /* v397 : couleurs ici, autres cases par pays ci-dessous */
       if (!euTypes.includes('colors')) { /* v437 : couleurs Europe décochées = fichier supprimé, pas seulement non régénéré */
         geoDirty = true; await B.delete('geo/EU/colors.json').catch(() => {});
         if (euTypes.length) index.countries.EU = { ...(index.countries.EU || {}), at: new Date().toISOString(), colors: 0, sizes: {}, types: euTypes };
         else delete index.countries.EU;
-        await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
+        await saveIndex(cc); /* v505 */
         console.log('EU : couleurs décochées, geo/EU/colors.json supprimé'); st.done.push(cc); st.cpct = 100; continue; }
       if (!forceGeo && process.env.GITHUB_EVENT_NAME !== 'schedule' && +(index.countries.EU?.colors || 0) > 0 && await B.head('geo/EU/colors.json').catch(() => null)) {
         console.log('EU : couleurs déjà installées, sautées immédiatement (rafraîchissement au passage automatique)'); st.done.push(cc); st.cpct = 100; continue; } /* v447 */
       geoDirty = true;
       try { const n = await europeColors(B, (p, w) => PROG(p, w), index.countries.EU?.colors || 0); index.countries.EU = { ...(index.countries.EU || {}), at: new Date().toISOString(), colors: n.rows, sizes: { colors: n.bytes }, types: euTypes };
-        await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } }); st.done.push(cc); st.cpct = 100; }
+        await saveIndex(cc); /* v505 */ st.done.push(cc); st.cpct = 100; }
       catch (e) { console.error('EU couleurs : ' + e.message); st.errors[cc] = 'couleurs Europe : ' + e.message; } continue; }
     /* v424 : pays inchangé (même extrait, mêmes types, même format) sauté en quelques
        HEAD au lieu de tout retraiter ; bouton pays explicite = forcé, comme avant */
@@ -659,7 +724,7 @@ export async function main(B) {
           const keepPf = prev.sizes?.pfaedle; await removeCountry(B, cc);
           index.countries[cc] = { at: new Date().toISOString(), types: ['pfaedle'], sizes: keepPf ? { pfaedle: keepPf } : {}, regs: [], eng: 0 };
           console.log(`${cc} : seul pfaedle coché, ancien moteur supprimé de R2`); }
-        await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
+        await saveIndex(cc); /* v505 */
         st.done.push(cc); st.cpct = 100;
       } catch (e) { console.error(`${cc} pfaedle : ${e.message}`); st.errors[cc] = 'pfaedle : ' + e.message; if (e.fatal) st.fatal = e.message; }
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
@@ -673,6 +738,10 @@ export async function main(B) {
          = scans osmium indépendants sur des cœurs distincts) au lieu de tout en série */
       const needPbf = ['places','poi','stops','colors','shapes','pfaedle','walk'].some((t) => TYPES.has(t)) || (TYPES.has('addr') && cc !== 'CH' && cc !== 'LI');
       const dlP = needPbf ? pbf(cc, `/tmp/geo-${cc}.osm.pbf`).catch(() => {}) : null; if (dlP) dlP.catch(() => {});
+      /* v505 : filtrage voies lancé dès le téléchargement, pendant la collecte */
+      const routesShared = (TYPES.has('shapes') || TYPES.has('walk'))
+        ? routesFile(cc).catch((e) => { console.error(`${cc} : extrait voies impossible (${e.message}), extrait complet utilisé`); return `/tmp/geo-${cc}.osm.pbf`; })
+        : null; if (routesShared) routesShared.catch(() => {});
       /* v502 : pré-téléchargement du pays suivant pendant les étapes CPU du pays
          en cours (téléchargement = réseau, collecte/OSRM/marche = CPU). Borné en
          taille estimée (disque du runner) ; un refus Geofabrik en préchargement
@@ -689,14 +758,16 @@ export async function main(B) {
       const shapesRun = async () => { if (TYPES.has('shapes')) {
         const { buildShapes } = await import('./osrm.mjs');
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
-        try { await ensurePbf(); shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(`/tmp/geo-${cc}.osm.pbf`) ? `/tmp/geo-${cc}.osm.pbf` : ''); shapeRows = shapes?.rows || null; }
+        try { await ensurePbf(); const rf = routesShared ? await routesShared : `/tmp/geo-${cc}.osm.pbf`;
+          shapes = await buildShapes(B, feeds, cc, (p, w) => PROG(p, w), existsSync(rf) ? rf : ''); shapeRows = shapes?.rows || null; }
         catch (e) { if (e.fatal) throw e; console.error(`${cc} tracés : ${e.message}`); st.errors[cc] = 'tracés : ' + e.message; failed.add('shapes'); }
       } };
       let shapesP;
       const walkRun = async () => { const W = await import('./walk.mjs');
         if (TYPES.has('walk')) {
           const stopsP = Promise.all([shapesP, collectP]).then(() => { const s = [...walkStops]; for (const p of places.values()) if (p[6] === 's') s.push([p[3], p[2]]); if (shapes?.stops) for (const x of shapes.stops) s.push(x); return s; });
-          try { await ensurePbf(); walk = await W.buildWalk(B, cc, `/tmp/geo-${cc}.osm.pbf`, (p, w) => PROG(p, w), stopsP); walkData = walk ? { ways: walk.ways, elev: walk.elev } : null; }
+          try { await ensurePbf(); const rf = routesShared ? await routesShared : `/tmp/geo-${cc}.osm.pbf`;
+            walk = await W.buildWalk(B, cc, rf, (p, w) => PROG(p, w), stopsP); walkData = walk ? { ways: walk.ways, elev: walk.elev } : null; }
           catch (e) { if (e.fatal) throw e; console.error(`${cc} chemins à pied : ${e.message}`); st.errors[cc] = 'chemins à pied : ' + e.message; failed.add('walk'); } } };
       const pfaedleRun = async () => { if (TYPES.has('pfaedle')) { try { const { buildPfaedle } = await import('./pfaedle.mjs');
         const feeds = (await getConfig(env)).filter((f) => f.kind === 'static' && String(f.country || '').toUpperCase() === cc);
@@ -725,6 +796,7 @@ export async function main(B) {
         else { shapesP = shapesRun(); await Promise.all([shapesP, walkRun()]); }
       }
       if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`);
+      routesP.delete(cc); if (existsSync(`/tmp/geo-${cc}-routes.osm.pbf`)) rmSync(`/tmp/geo-${cc}-routes.osm.pbf`); /* v505 */
       /* v429 : contrôles AVANT toute écriture. Avant, writeCountry tournait même
          avec un type en échec : le moteur était réécrit sans tracés/marche et les
          anciens fichiers supprimés (Suisse 3 209 octets le 24.12 à 03 h 40).
@@ -758,7 +830,7 @@ export async function main(B) {
       const pfRemove = !TYPES.has('pfaedle') && (explicit.has(cc) || ((cfg.remove || {})[cc] || []).includes('pfaedle') || ((index.countries[cc]?.euTypes || []).includes('pfaedle') && !euExtra.includes('pfaedle'))); /* v437 : pays coché individuellement et pfaedle décoché = suppression, sans dépendre du drapeau remove */
       const pfKeep = !TYPES.has('pfaedle') && (index.countries[cc]?.types || []).includes('pfaedle') && !pfRemove; if (pfKeep) wc.types.push('pfaedle'); /* v423 : tracés existants conservés seulement hors décochage explicite */
       index.countries[cc] = { ...wc, ...(euActive ? { eu: true, euSig, euTypes: euExtra } : {}), /* v437 : types Europe ayant préparé ce pays, pour savoir quoi retirer au décochage */ ...(fp && !failed.size ? { fp } : {}), colors, shapes: shapes?.segs || 0, walk: walk?.tiles || 0, sizes: { ...(wc.sizes || {}), ...(colorsB ? { colors: colorsB } : {}), ...(shapes?.bytes ? { shapes: shapes.bytes } : {}), ...(pfaedle?.bytes ? { pfaedle: pfaedle.bytes } : ((TYPES.has('pfaedle') || pfKeep) && index.countries[cc]?.sizes?.pfaedle ? { pfaedle: index.countries[cc].sizes.pfaedle } : {})), ...(walk?.bytes ? { walk: walk.bytes } : {}) }, source: (cc === 'CH' || cc === 'LI') && TYPES.has('addr') ? 'swisstopo + OpenStreetMap' : 'OpenStreetMap' };
-      await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
+      await saveIndex(cc); /* v505 */
       /* v429 : suppressions seulement maintenant que le nouveau moteur est publié */
       { const ks = [`geo/${cc}/sh/manifest.json`]; for (let x = 0; x < 256; x++) ks.push(`geo/${cc}/sh/${x.toString(16).padStart(2, '0')}.json`); await B.delete(ks).catch(() => {}); }
       if (!TYPES.has('walk')) { const W = await import('./walk.mjs'); await W.removeWalk(B, cc).catch(() => {}); }
@@ -768,18 +840,38 @@ export async function main(B) {
     } catch (e) { const why = e.cause?.code || e.cause?.message || ''; const msg = (st.cstep ? st.cstep + ' : ' : '') + e.message + (why ? ' (' + why + ')' : '') + (index.countries[cc]?.eng ? ' — ancien moteur conservé' : ''); /* v429 */ console.error(`${cc} : ${msg}`, e); st.errors[cc] = msg; streets.clear(); places.clear(); filtP.delete(cc); if (existsSync(`/tmp/geo-${cc}.osm.pbf`)) rmSync(`/tmp/geo-${cc}.osm.pbf`); if (existsSync(`/tmp/geo-${cc}-f.osm.pbf`)) rmSync(`/tmp/geo-${cc}-f.osm.pbf`);
       if (e.fatal) { st.fatal = msg; break; } /* v485 : arrêt du run, les pays suivants ne sont pas traités */ }
   }
-  if (euActive) { const failedCC = euCountries.filter((c) => st.errors[c]);
+  if (FINAL) { /* v505 : fusion des fragments pays (run courant seulement) */
+    const stopped = JSON.parse((await env.CFG.get('geo_stop').catch(() => 'false')) || 'false') === true;
+    for (const cc of list) {
+      const frag = JSON.parse((await env.CFG.get(`geo_frag_${cc}`).catch(() => null)) || 'null');
+      const sf = JSON.parse((await env.CFG.get(`geo_status_${cc}`).catch(() => null)) || 'null');
+      if (sf && (!RUNID || sf.run === RUNID) && sf.items?.[cc]) st.items[cc] = sf.items[cc];
+      if (!frag || (RUNID && frag.run !== RUNID)) {
+        if (!stopped) st.errors[cc] = 'job pays absent ou interrompu, ancien moteur conservé';
+        continue; }
+      if (frag.entry) index.countries[cc] = frag.entry; else delete index.countries[cc];
+      if (frag.dirty) geoDirty = true; /* v505 : tout sauté = aucune réécriture, comme avant */
+      if (frag.done || (frag.entry && !frag.error)) st.done.push(cc);
+      if (frag.error) st.errors[cc] = frag.error;
+      if (frag.fatal) st.fatal = frag.fatal; /* v485 : publication bloquée par l'échec du job final */
+      for (const x of frag.euSkipped || []) if (!euSkipped.includes(x)) euSkipped.push(x);
+    }
+    if (euActive) euPending.push(...euCountries.filter((c) => list.includes(c) && !st.done.includes(c) && !st.errors[c]));
+    console.log(`Fusion Adresses & lieux : ${st.done.length}/${list.length} pays terminés${stopped ? ' (arrêt demandé)' : ''}`);
+  }
+  if (euActive && !ONE) { const failedCC = euCountries.filter((c) => st.errors[c]);
     index.countries.EU = { ...(index.countries.EU || {}), at: new Date().toISOString(), types: euTypes, pending: euPending, skipped: euSkipped, euDone: euCountries.filter((c) => st.done.includes(c)).length, euTotal: euCountries.length };
     if (euPending.length || failedCC.length || euSkipped.length) st.errors.EU = [euPending.length ? `Europe : reste ${euPending.length} pays à reprendre (relance Europe)` : '', failedCC.length ? 'échecs : ' + failedCC.join(', ') : '', euSkipped.length ? 'tracés sans horaire GTFS : ' + euSkipped.join(', ') : ''].filter(Boolean).join(' ; ');
     console.log(`Europe : ${index.countries.EU.euDone}/${euCountries.length} pays, reste ${euPending.length}, échecs ${failedCC.length}, tracés sautés ${euSkipped.length}`); }
-  if (geoDirty) { await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
+  if (ONE) { await writeFrag(ONE); } /* v505 : fragment final (done/erreur/fatal), fusion par le job final */
+  else if (geoDirty) { await B.put('geo/index.json', await gzipA(JSON.stringify(index)), { httpMetadata: { contentType: 'application/json', contentEncoding: 'br', cacheControl: 'no-cache' } });
     await cleanOrphans(env, console.log).catch((e) => console.warn('Nettoyage R2 : ' + e.message)); }
   else console.log('Adresses & lieux : tout déjà installé, aucun fichier réécrit, aucun nettoyage repassé'); /* v447 */
-  if (geoDirty && st.done?.length) await env.CFG.put('pub_pending', '1') /* v447 */.catch(() => {}); /* v335 : idem adresses & lieux */
+  if (!ONE && geoDirty && st.done?.length) await env.CFG.put('pub_pending', '1') /* v447 */.catch(() => {}); /* v335 : idem adresses & lieux */
   for (const cc of list) { const x = index.countries[cc], err = st.errors[cc], done = st.done.includes(cc);
     geoItem(cc, { state: err && !done ? 'error' : done ? 'done' : 'queued', pct: done ? 100 : (st.items[cc]?.pct || 0), step: err && !done ? 'Erreur' : done ? 'Terminé' : 'À reprendre', endedAt: Date.now(), size: x ? Object.values(x.sizes || {}).reduce((a, v) => a + (+v || 0), 0) || x.eng || x.bytes || null : null, types: x?.types || st.items[cc]?.types || [], typePct: Object.fromEntries((x?.types || st.items[cc]?.types || []).map((t) => [t, done && !err ? 100 : (st.items[cc]?.typePct?.[t] || 0)])) }); } /* v445 */
   st.running = false; st.endedAt = new Date().toISOString(); await status(st.fatal ? 'arrêté : ' + st.fatal : 'terminé');
-  await env.CFG.put('geo_stop', 'false');
+  if (!ONE) await env.CFG.put('geo_stop', 'false'); /* v505 */
   if (st.fatal) throw new Error(st.fatal); /* v485 : job geo en échec = run arrêté, publication non lancée (workflow) */
 }
 

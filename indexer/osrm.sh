@@ -20,6 +20,8 @@ SRC="$D/map.osm.pbf"
 # garde tout ce que les profils lisent : voies, rails, téléphériques, ferries,
 # restrictions, barrières et quais (nœuds référencés gardés avec leurs tags,
 # jamais -R) ; même filtre déjà utilisé pour les gros pays depuis v488.
+# v505 : extrait voies déjà filtré par geo.mjs (partagé tracés + marche), ne pas refiltrer
+case "$PBF" in *-routes.osm.pbf) echo "OSRM $CC : extrait voies partagé ($SZ0 octets), filtrage déjà fait" ;; *)
 if [ "$SZ0" -gt 50000000 ] && command -v osmium >/dev/null 2>&1; then
   if osmium tags-filter -o "$D/map-routes.osm.pbf" --overwrite "$D/map.osm.pbf" \
       nwr/highway nwr/railway nwr/aerialway nwr/route=ferry nwr/barrier \
@@ -28,6 +30,7 @@ if [ "$SZ0" -gt 50000000 ] && command -v osmium >/dev/null 2>&1; then
     SRC="$D/map-routes.osm.pbf"; echo "OSRM $CC : extrait filtré voies seules ($(stat -c%s "$SRC") octets contre $SZ0)"
   else echo "OSRM $CC : filtrage voies impossible, extrait complet utilisé" >&2; fi
 fi
+;; esac
 ln -f "$SRC" "$D/car/map.osm.pbf"; ln -f "$SRC" "$D/rail/map.osm.pbf"; ln -f "$SRC" "$D/free/map.osm.pbf"
 cp "$(dirname "$0")/rail.lua" "$D/rail/rail.lua"
 # profil « bus » : profil voiture d'OSRM + voies réservées aux bus (access=bus/psv, highway=busway, sens unique levé pour les bus)

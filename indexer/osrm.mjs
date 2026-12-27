@@ -35,18 +35,27 @@ export function routerFor(cc, pbf) {
   up.set(cc, p); return p;
 }
 // Parcours avec étapes : un tracé par tronçon (entre deux étapes), demi-tour interdit aux étapes
+/* v505 : géométries en polyline6 au lieu de GeoJSON — mêmes points (1e-6°, le
+   stockage arrondit à 1e-5°), réponse OSRM et JSON.parse beaucoup plus légers
+   sur des dizaines de milliers de parcours. */
+export function decPoly6(str) { const out = []; let i = 0, la = 0, lo = 0;
+  while (i < str.length) { for (const which of [0, 1]) { let x = 0, sh = 0, b;
+      do { b = str.charCodeAt(i++) - 63; x |= (b & 31) << sh; sh += 5; } while (b >= 32);
+      const d = (x & 1) ? ~(x >> 1) : (x >> 1); if (which === 0) la += d; else lo += d; }
+    out.push([lo / 1e6, la / 1e6]); }
+  return out; }
 export async function routeLegs(base, pts) {
-  const url = `${base}/route/v1/driving/${pts.map((p) => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(';')}?overview=false&steps=true&geometries=geojson&continue_straight=true`;
+  const url = `${base}/route/v1/driving/${pts.map((p) => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(';')}?overview=false&steps=true&geometries=polyline6&continue_straight=true`;
   const r = await fetch(url, { signal: AbortSignal.timeout(15000) }).catch(() => null); /* v503 : 15 s max par morceau, découpé ensuite (queue 39'011/39'227 bloquée 5 min le 26.12) */ if (!r || !r.ok) return null;
   const j = await r.json().catch(() => null); if (!j || j.code !== 'Ok' || !j.routes?.[0]) return null;
-  return j.routes[0].legs.map((L) => { const c = []; for (const st of L.steps || []) for (const q of st.geometry?.coordinates || []) { const l = c[c.length - 1]; if (!l || l[0] !== q[0] || l[1] !== q[1]) c.push(q); } return { coords: c, dist: L.distance }; });
+  return j.routes[0].legs.map((L) => { const c = []; for (const st of L.steps || []) for (const q of decPoly6(st.geometry || '')) { const l = c[c.length - 1]; if (!l || l[0] !== q[0] || l[1] !== q[1]) c.push(q); } return { coords: c, dist: L.distance }; });
 }
 // pts : [[lon, lat], ...] → { coords: [[lon, lat], ...], dist (m) } ou null
 export async function routeLine(base, pts) {
-  const url = `${base}/route/v1/driving/${pts.map((p) => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(';')}?overview=full&geometries=geojson&continue_straight=false`;
+  const url = `${base}/route/v1/driving/${pts.map((p) => p[0].toFixed(6) + ',' + p[1].toFixed(6)).join(';')}?overview=full&geometries=polyline6&continue_straight=false`;
   const r = await fetch(url, { signal: AbortSignal.timeout(15000) }).catch(() => null); /* v503 */ if (!r || !r.ok) return null;
   const j = await r.json().catch(() => null); if (!j || j.code !== 'Ok' || !j.routes?.[0]) return null;
-  return { coords: j.routes[0].geometry.coordinates, dist: j.routes[0].distance };
+  return { coords: decPoly6(j.routes[0].geometry || ''), dist: j.routes[0].distance };
 }
 
 // Clé d'un tronçon (identique dans l'app, api.js) : type + coordonnées des deux arrêts à 5 décimales
@@ -200,8 +209,10 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
   console.log(`${cc} : tracés parcours en ${Math.round((Date.now() - tShapes) / 1000)} s, ${skipped} morceaux déjà couverts sautés sans appel OSRM`); /* v425 */
   // 2) Tronçons restés sans tracé (parcours refusé par OSRM) : un par un
   const rest = [...segs.entries()].filter(([key]) => !best.has(key)); i = 0;
+  let done2 = 0, last2 = 0; /* v505 : battement de progression (phase muette = statut gelé, 26.12) */
   const work2 = async () => { while (i < rest.length) { const [, [k, a, b]] = rest[i++];
-    const r = await routeLine(k === 'C' ? srv.car : srv.rail, [a, b]).catch(() => null); if (r) keep(1e9, k, a, b, r.coords, r.dist); } };
+    const r = await routeLine(k === 'C' ? srv.car : srv.rail, [a, b]).catch(() => null); if (r) keep(1e9, k, a, b, r.coords, r.dist);
+    if (++done2 - last2 >= 250 || done2 === rest.length) { last2 = done2; prog(76 + (done2 / Math.max(1, rest.length)) * 8, `tracés : tronçons restants ${done2.toLocaleString('fr-CH')}/${rest.length.toLocaleString('fr-CH')}`); } } };
   await Promise.all(Array.from({ length: 24 }, work2)); /* v503 : 24, OSRM a nproc fils, 48 requêtes géantes se marchaient dessus */
   // 3) Tronçons de bus trop longs (arrêt accroché à une petite rue voisine → détour) : on essaie les 3 routes les plus proches
   //    de chaque arrêt et on garde le chemin le plus court
@@ -210,8 +221,9 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
       return (r?.waypoints || []).filter((w) => w.distance < 50).map((w) => w.location); };
     // tous les tronçons de bus qui ne vont pas à peu près tout droit (plus de 5 % + 15 m au-delà de la distance directe)
     const bad = [...best.entries()].filter(([key, [, a, coords]]) => key[0] === 'C' && segs.get(key) && plen(coords) > hav(a, segs.get(key)[2]) * 1.05 + 15);
-    let fixed = 0; i = 0;
+    let fixed = 0, done3 = 0, last3 = 0; i = 0; /* v505 : battement */
     const work3 = async () => { while (i < bad.length) { const [key, v] = bad[i++], [, a, b] = segs.get(key);
+      if (++done3 - last3 >= 250 || done3 === bad.length) { last3 = done3; prog(84 + (done3 / Math.max(1, bad.length)) * 6, `tracés : raccourcissement ${done3.toLocaleString('fr-CH')}/${bad.length.toLocaleString('fr-CH')}`); }
       /* v425 : avant, jusqu'à 18 appels OSRM en série par tronçon (2 nearest + 16 routes + libre) ;
          maintenant nearest en parallèle, toutes les combinaisons et le chemin libre en parallèle */
       const [na, nb, f] = await Promise.all([near(a), near(b), srv.free ? routeLine(srv.free, [a, b]).catch(() => null) : null]);
@@ -240,8 +252,9 @@ export async function buildShapes(B, feeds, cc, prog = () => {}, pbf) {
     const A = bbox(c1), Bq = bbox(c2r), T = 6e-5; /* v502 : rejet rapide par boîte englobante (~6 m) avant le test point à point O(n·m) */
     if (Math.abs(A[0] - Bq[0]) > T || Math.abs(A[1] - Bq[1]) > T || Math.abs(A[2] - Bq[2]) > T || Math.abs(A[3] - Bq[3]) > T) return false;
     return near(c1, c2r, 5) && near(c2r, c1, 5); };
-  let twin = 0;
-  for (const [key, [, a, coords]] of best) { const rk = revKey(key), o = rk && best.get(rk);
+  let twin = 0, twinN = 0;
+  for (const [key, [, a, coords]] of best) { if (++twinN % 5000 === 0) prog(90, `tracés : déduplication aller/retour ${twinN.toLocaleString('fr-CH')}/${best.size.toLocaleString('fr-CH')}`); /* v505 */
+    const rk = revKey(key), o = rk && best.get(rk);
     if (o && rk < key && same(coords, o[2].slice().reverse())) { twin++; continue; } // l'autre sens (déjà gardé) sert pour celui-ci
     const pts = coords.filter((p,i)=>!i||p[0]!==coords[i-1][0]||p[1]!==coords[i-1][1]); rows.push([fnv(key), a, pts]); ok++; } // v470 : géométrie routée exacte, tous les sommets OSM gardés (aucune simplification, doublons exacts seuls retirés)
   console.log(`${cc} : ${twin} tronçons retour identiques à l'aller (non stockés)`);
