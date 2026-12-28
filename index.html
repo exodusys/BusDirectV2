@@ -146,7 +146,7 @@ window.bdFileDb=()=>new Promise(res=>{ try{ const q=indexedDB.open('bd-files-db'
   q.onsuccess=()=>res(q.result); q.onerror=()=>res(null) }catch{ res(null) } });
 window.bdFileIdbGet=async k=>{ /* v519 : tous modes */ const db=await window.bdFileDb(); if(!db) return null;
   return new Promise(res=>{ try{ const q=db.transaction('f').objectStore('f').get(k);
-    q.onsuccess=()=>{ const v=q.result; res(v&&v.buf&&v.buf.byteLength>0?v:null) }; q.onerror=()=>res(null) }catch{ res(null) } }) };
+    q.onsuccess=()=>{ const v=q.result; res(v&&v.buf&&(v.buf.byteLength>0||v.status===404)?v:null) }; q.onerror=()=>res(null) }catch{ res(null) } }) };
 window.bdFileIdbPut=async(k,buf,meta)=>{ /* v519 : tous modes */ const db=await window.bdFileDb(); if(!db) return false;
   return new Promise(res=>{ try{ const tx=db.transaction('f','readwrite');
     tx.objectStore('f').put({buf:buf instanceof ArrayBuffer?buf:buf.slice().buffer,...(meta||{})},k);
@@ -172,13 +172,26 @@ window.bdFileIdbDel=async k=>{ const db=await window.bdFileDb(); if(!db) return;
    // Tous les éléments persistants, y compris les fichiers immuables .bin, suivent la même durée réglée dans Sources.
    const isG=RC.test(k)||RR.test(k), isR=RR.test(k); const fresh=!!(!force&&old&&old.status===200); /* v517 (Chris : minimum appels R2 partout) : tout fichier téléchargé présent est utilisé, sans expiration ni marque ; appel seulement s'il manque (absence 404 gardée selon durée, sinon un fichier publié ensuite resterait invisible) */ /* v316 : un 404 groupé/régional n'est jamais servi comme frais */ /* force = relecture après incohérence index/pack : on retélécharge et on remplace la copie */ /* .bin sans marque = ancienne section Range gardée par erreur : ignorée */
    const unwrap=async r=>{ if(r&&r.headers.get('X-BD-Gz')){ try{ const buf=await new Response(r.clone().body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); return new Response(buf,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/json','X-BD-At':r.headers.get('X-BD-At')||''}}) }catch{} } return r }; /* gros JSON gardés compressés dans le téléphone (v313 : le démarrage groupé décompressé pesait 22,4 Mo en « Autres ») */
-   if(fresh) return unwrap(old);
-   if(!force&&old&&old.status===404&&at&&Date.now()-at<ttl) return old; /* v518 : absence gardée (durée Sources) servie sans redemander à R2 à chaque ouverture */
-   if(!force){ const mir=await window.bdFileIdbGet(k).catch(()=>null); /* v518 : Cache Storage purgé par iOS en mode app -> copie IndexedDB, aucun appel, cache regarni */
-     if(mir){ const resp=new Response(new Blob([mir.buf]),{status:200,headers:{'Content-Type':mir.type||'application/octet-stream','X-BD-At':String(mir.at||Date.now()),...(mir.gz?{'X-BD-Gz':'1'}:{}),...(mir.whole?{'X-BD-Whole':'1'}:{})}});
-       if(c) c.put(k,resp.clone()).catch(()=>{}); return unwrap(resp) } }
-   try{ window.bdCountNet&&bdCountNet(u); const r=await F(u,o); if(r.ok&&c){ const b=await r.clone().blob(); if(/meta\.json/.test(u)) b.text().then(t=>{ const d=+JSON.parse(t).rtb; if(d>0) localStorage.setItem('bd_ttl',String(d*864e5)) }).catch(()=>{}); await (async()=>{ try{ let body=b,gz=false; /* v320 : écriture du cache attendue, sinon un pack pfaedle téléchargé puis page fermée aussitôt n'était pas gardé entre visites */ const _h=new Uint8Array(await b.slice(0,2).arrayBuffer()); if(!isB&&!isR&&!RP.test(k)&&b.size>1024&&(_h[0]===0x7b||_h[0]===0x5b)) /* v449 : déjà compressé (Brotli stops.json) gardé tel quel, pas de recompression gzip qui échouait en silence sur iOS */{ body=await new Response(b.stream().pipeThrough(new CompressionStream('gzip'))).blob(); gz=true } await c.put(k,new Response(body,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','X-BD-At':String(Date.now()),...(isB||isR?{'X-BD-Whole':'1'}:{}),...(gz?{'X-BD-Gz':'1'}:{})}}));
-     await window.bdFileIdbPut(k,await body.arrayBuffer(),{type:r.headers.get('Content-Type')||'application/octet-stream',gz:gz?1:0,whole:(isB||isR)?1:0,at:Date.now()}).catch(()=>false); /* v518 : copie de secours mode app, écriture attendue */ }catch{} })(); prune(c) /* v359 : purge moteur aussi */ } else if(r.status===404&&c&&!isB&&!RP.test(k)&&!isG){ /* un pack pfaedle, un groupé pays ou un fichier régional absent n'est pas gardé : il peut être publié par l'indexation suivante */ /* l'absence est conservée pendant la durée configurée */ c.put(k,new Response(new Blob([]),{status:404,headers:{'X-BD-At':String(Date.now())}})).catch(()=>{}) } if(!r.ok&&old) return unwrap(old); return r }
+   /* v522 (Chris : toujours 1 appel à la réouverture complète mode app) :
+      copie durable UNIQUE dans bd-files-db (la base du commun, persistant
+      prouvé : 0 appel commun), lue en premier. Avant, chaque fichier existait
+      en double Cache Storage + IndexedDB (v519) et les régions dans une
+      seconde base : quota mode app saturé, copie refusée/purgée entre
+      ouvertures, 1 région redemandée à chaque réouverture. Cache Storage =
+      migration/repli seulement, doublon supprimé dès la copie IndexedDB
+      vérifiée. */
+   if(!force){ const mir=await window.bdFileIdbGet(k).catch(()=>null);
+     if(mir&&mir.status===404){ if(mir.at&&Date.now()-mir.at<ttl) return new Response(new Blob([]),{status:404,headers:{'X-BD-At':String(mir.at)}}) }
+     else if(mir){ if(c) c.delete(k).catch(()=>{});
+       return unwrap(new Response(new Blob([mir.buf]),{status:200,headers:{'Content-Type':mir.type||'application/octet-stream','X-BD-At':String(mir.at||Date.now()),...(mir.gz?{'X-BD-Gz':'1'}:{}),...(mir.whole?{'X-BD-Whole':'1'}:{})}})) } }
+   if(fresh){ try{ const bb=await old.clone().arrayBuffer();
+       if(await window.bdFileIdbPut(k,bb,{type:old.headers.get('Content-Type')||'application/octet-stream',gz:old.headers.get('X-BD-Gz')?1:0,whole:old.headers.get('X-BD-Whole')?1:0,at:at||Date.now()}).catch(()=>false)) await c.delete(k).catch(()=>{}) }catch{}
+     return unwrap(old) }
+   if(!force&&old&&old.status===404&&at&&Date.now()-at<ttl) return old;
+   try{ window.bdCountNet&&bdCountNet(u); const r=await F(u,o); if(r.ok&&c){ const b=await r.clone().blob(); if(/meta\.json/.test(u)) b.text().then(t=>{ const d=+JSON.parse(t).rtb; if(d>0) localStorage.setItem('bd_ttl',String(d*864e5)) }).catch(()=>{}); await (async()=>{ try{ let body=b,gz=false; /* v320 : écriture du cache attendue, sinon un pack pfaedle téléchargé puis page fermée aussitôt n'était pas gardé entre visites */ const _h=new Uint8Array(await b.slice(0,2).arrayBuffer()); if(!isB&&!isR&&!RP.test(k)&&b.size>1024&&(_h[0]===0x7b||_h[0]===0x5b)) /* v449 : déjà compressé (Brotli stops.json) gardé tel quel, pas de recompression gzip qui échouait en silence sur iOS */{ body=await new Response(b.stream().pipeThrough(new CompressionStream('gzip'))).blob(); gz=true } const _bb=await body.arrayBuffer();
+     const _ok=await window.bdFileIdbPut(k,_bb,{type:r.headers.get('Content-Type')||'application/octet-stream',gz:gz?1:0,whole:(isB||isR)?1:0,at:Date.now()}).catch(()=>false); /* v522 : copie unique IndexedDB */
+     if(_ok) await c.delete(k).catch(()=>{});
+     else await c.put(k,new Response(new Blob([_bb]),{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','X-BD-At':String(Date.now()),...(isB||isR?{'X-BD-Whole':'1'}:{}),...(gz?{'X-BD-Gz':'1'}:{})}})); }catch{} })(); prune(c) /* v359 : purge moteur aussi */ } else if(r.status===404&&c&&!isB&&!RP.test(k)&&!isG){ /* un pack pfaedle, un groupé pays ou un fichier régional absent n'est pas gardé : il peut être publié par l'indexation suivante */ /* l'absence est conservée pendant la durée configurée */ window.bdFileIdbPut(k,new ArrayBuffer(0),{status:404,at:Date.now()}).catch(()=>false) } /* v522 : absence aussi dans la copie unique */ if(!r.ok&&old) return unwrap(old); return r }
    catch(e){ if(old) return unwrap(old); throw e } }
  let prT=0; async function prune(c){ if(Date.now()-prT<60e3) return; prT=Date.now(); try{ const all=await c.keys(), ks=all.filter(q=>RB.test(q.url)), kp=all.filter(q=>RP.test(q.url)), kg=all.filter(q=>RC.test(q.url)||RR.test(q.url));  /* au plus 40 fichiers adresses, 24 fichiers pfaedle (index + packs régionaux, packs en tronçons de 60 à 130 Ko mesurés le 2026-12-20) et 12 fichiers groupés pays/régionaux (v316) */
    const trim=async(list,max)=>{ const L=await Promise.all(list.map(async q=>[q,+((await c.match(q))?.headers.get('X-BD-At')||0)])); L.sort((a,b)=>a[1]-b[1]); for(const [q] of L.slice(0,Math.max(0,list.length-max))) await c.delete(q) }; const ke=all.filter(q=>/\/idx\/[^/]+\/o\//.test(q.url)); /* v517 : sections moteur téléchargées gardées, pas d'éviction */ /* v386 : retour v373, 8 sections moteur gardées sur le téléphone (Chris) */ /* v372 : 4 sections, les 2 semaines + base, sinon retéléchargement à chaque ouverture */
@@ -249,7 +262,7 @@ window.bdFileIdbDel=async k=>{ const db=await window.bdFileDb(); if(!db) return;
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-28-00521'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-28-00522'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -272,22 +285,26 @@ let r2CacheP=null; const r2Cache=()=>r2CacheP||(r2CacheP=(self.caches?caches.ope
    + copie IndexedDB (bd-files-db, clé range:), lecture IndexedDB si cache
    purgé, appel R2 seulement si absente des deux. Comme régions/communs. */
 window.bdRangeGet=async ck=>{ const mir=await window.bdFileIdbGet('range:'+ck).catch(()=>null); if(!mir) return null;
-  const u=new Uint8Array(mir.buf); try{ const c=await r2Cache(); if(c) await c.put(ck,new Response(new Blob([u.slice()]),{headers:{'Content-Type':'application/octet-stream','Content-Length':String(u.length),'X-BD-At':String(mir.at||Date.now())}})) }catch{} return u };
-window.bdRangePut=async(ck,u)=>{ try{ const c=await r2Cache(); if(c) await c.put(ck,new Response(new Blob([u.slice()]),{headers:{'Content-Type':'application/octet-stream','Content-Length':String(u.length),'X-BD-At':String(Date.now())}})) }catch{}
-  await window.bdFileIdbPut('range:'+ck,u.slice().buffer,{type:'application/octet-stream',at:Date.now()}).catch(()=>false) };
+  return new Uint8Array(mir.buf) }; /* v522 : copie unique, plus de regarnissage cache */
+window.bdRangePut=async(ck,u)=>{ const ok=await window.bdFileIdbPut('range:'+ck,u.slice().buffer,{type:'application/octet-stream',at:Date.now()}).catch(()=>false);
+  try{ const c=await r2Cache(); if(c){ if(ok) await c.delete(ck); else await c.put(ck,new Response(new Blob([u.slice()]),{headers:{'Content-Type':'application/octet-stream','Content-Length':String(u.length),'X-BD-At':String(Date.now())}})) } }catch{} };
 async function r2fetch(k){
-  if(R2_IMMUTABLE(k)){ const c=await r2Cache(); if(c){ const hit=await c.match(k).catch(()=>null);
-    if(hit&&hit.status===200) return hit; /* v517 : téléchargé = utilisé, sans expiration */
-    { const mir=await window.bdFileIdbGet('imm:'+k).catch(()=>null); /* v518 : mode app, copie IndexedDB si cache purgé */
-      if(mir){ const resp=new Response(new Blob([mir.buf]),{status:200,headers:{'Content-Type':mir.type||'application/octet-stream','Content-Length':String(mir.buf.byteLength),'X-BD-Gz':'1','X-BD-At':String(mir.at||Date.now())}});
-        c.put(k,resp.clone()).catch(()=>{}); return resp } }
+  if(R2_IMMUTABLE(k)){ const c=await r2Cache(); if(c){
+    { const mir=await window.bdFileIdbGet('imm:'+k).catch(()=>null); /* v522 : copie unique d'abord */
+      if(mir){ c.delete(k).catch(()=>{});
+        return new Response(new Blob([mir.buf]),{status:200,headers:{'Content-Type':mir.type||'application/octet-stream','Content-Length':String(mir.buf.byteLength),'X-BD-Gz':'1','X-BD-At':String(mir.at||Date.now())}}) } }
+    const hit=await c.match(k).catch(()=>null);
+    if(hit&&hit.status===200){ try{ const bb=await hit.clone().arrayBuffer();
+        if(await window.bdFileIdbPut('imm:'+k,bb,{type:hit.headers.get('Content-Type')||'application/octet-stream',gz:1,at:+hit.headers.get('X-BD-At')||Date.now()}).catch(()=>false)) await c.delete(k).catch(()=>{}) }catch{}
+      return hit } /* v517 : téléchargé = utilisé, sans expiration */
     const r=await r2fetchNet(k); if(!r||!r.ok) return r;
     // le navigateur décompresse les fichiers reçus : on les recompresse (gzip) avant de les garder → cache 3 à 6 fois plus petit.
     // L'app reconnaît les fichiers compressés et les décompresse à la lecture.
     const buf=await r.arrayBuffer(), u=new Uint8Array(buf);
     try{ const gz=(u[0]===0x1f&&u[1]===0x8b)?buf:await new Response(new Blob([buf]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
-      await c.put(k,new Response(new Blob([gz]),{headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','Content-Length':String(gz.byteLength),'X-BD-Gz':'1','X-BD-At':String(Date.now())}}));
-      await window.bdFileIdbPut('imm:'+k,gz,{type:r.headers.get('Content-Type')||'application/octet-stream',gz:1,at:Date.now()}).catch(()=>false); }catch{} /* v518 miroir mode app */ /* v449 : écriture cache téléphone attendue, sinon moteur retéléchargé après libération RAM */
+      const _ok=await window.bdFileIdbPut('imm:'+k,gz,{type:r.headers.get('Content-Type')||'application/octet-stream',gz:1,at:Date.now()}).catch(()=>false); /* v522 : copie unique */
+      if(_ok) await c.delete(k).catch(()=>{});
+      else await c.put(k,new Response(new Blob([gz]),{headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream','Content-Length':String(gz.byteLength),'X-BD-Gz':'1','X-BD-At':String(Date.now())}})); }catch{} /* v449 : écriture cache téléphone attendue, sinon moteur retéléchargé après libération RAM */
     return new Response(buf,{status:200,headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream'}}) } }
   return r2fetchNet(k);
 }
@@ -411,33 +428,31 @@ function bdRegValid(buf){ try{ if(!buf||buf.length<4) return false;
   if(hl<=0||4+hl>buf.length) return false;
   const head=JSON.parse(new TextDecoder().decode(buf.subarray(4,4+hl)));
   return !!head&&typeof head.sections==='object'&&head.sections!==null }catch{ return false } }
-async function bdRegGet(cc,rk){ /* v521 (Chris, mode app, v520 déployée : toujours 1 appel CH-regions.bin à chaud) : la région était gardée en double copie Cache Storage + IndexedDB, comme tous les fichiers depuis v519 ; en mode app le quota iOS refuse une copie, le Cache Storage est purgé entre ouvertures et la région repart à R2. IndexedDB d'abord (copie durable unique), copie cache migrée vers IndexedDB vérifiée, plus de regarnissage du cache qui recréait le doublon. */
-  let mir=await bdRegIdbGet(cc,rk).catch(()=>null);
-  if(mir&&!bdRegValid(mir)){ try{ window.bdLog&&bdLog('région '+cc+'_'+rk+' : copie IndexedDB illisible supprimée') }catch{}
-    await bdRegIdbDel(cc,rk).catch(()=>{}); mir=null }
-  if(mir) return mir;
+async function bdRegGet(cc,rk){ /* v522 (Chris : toujours 1 appel à la réouverture complète mode app, v521 déployée) : la région vivait dans une seconde base (bd-regions-db) pendant que tous les autres fichiers existaient en double copie Cache Storage + bd-files-db (v519) : quota mode app saturé, la copie région était refusée ou purgée entre ouvertures complètes, 1 appel CH-regions.bin à chaque réouverture, commun à 0. Région désormais dans bd-files-db, même base et même forme {buf,at} que le commun persistant prouvé, copie unique vérifiée par relecture, doublons (ancienne base, cache) supprimés dès la migration pour libérer le quota. */
+  const mir=await window.bdFileIdbGet('region:'+cc+'_'+rk).catch(()=>null);
+  if(mir){ const buf=new Uint8Array(mir.buf);
+    if(bdRegValid(buf)) return buf;
+    try{ window.bdLog&&bdLog('région '+cc+'_'+rk+' : copie illisible supprimée') }catch{}
+    await window.bdFileIdbDel('region:'+cc+'_'+rk).catch(()=>{}) }
+  const legacy=await bdRegIdbGet(cc,rk).catch(()=>null); /* migration ancienne base */
+  if(legacy&&bdRegValid(legacy)){ await bdRegPut(cc,rk,legacy).catch(()=>false); return legacy }
   if(self.caches){
   for(const cn of ['bd-regions-v1','bd-small']){ try{ const c=await caches.open(cn);
     for(const key of [r2url('pub/region/'+cc+'_'+rk+'.bin'),r2url('pub/region/'+cc+'_'+rk+'.bin').replace('?cors=1','')]){
       const old=await c.match(key).catch(()=>null);
       if(old&&old.status===200){ const buf=new Uint8Array(await old.arrayBuffer());
-        if(bdRegValid(buf)){ await bdRegPut(cc,rk,buf).catch(()=>false); return buf } /* v521 : migration durable avant purge */
+        if(bdRegValid(buf)){ await bdRegPut(cc,rk,buf).catch(()=>false); return buf }
         if(buf.length>4){ try{ window.bdLog&&bdLog('région '+cc+'_'+rk+' : copie cache illisible supprimée') }catch{} await c.delete(key).catch(()=>{}) } } }
   }catch{} } }
   return null }
 async function bdRegPut(cc,rk,bytes){ const k=r2url('pub/region/'+cc+'_'+rk+'.bin');
-  /* v520 : IndexedDB d'abord et VÉRIFIÉ par relecture (avant : succès dès le
-     Cache Storage accepté, résultat IndexedDB ignoré ; en mode app iOS purge
-     le Cache Storage entre ouvertures, une copie IndexedDB refusée en silence
-     = 1 appel régions à chaque ouverture). Réessais, doublon cache supprimé
-     si le quota bloque, échec journalisé avec le nom de la région. */
   let idbOk=false;
-  for(let i=0;i<3&&!idbOk;i++){ idbOk=await bdRegIdbPut(cc,rk,bytes).catch(()=>false);
-    if(idbOk){ const back=await bdRegIdbGet(cc,rk).catch(()=>null);
-      idbOk=!!back&&back.length===bytes.length&&bdRegValid(back) }
-    if(!idbOk&&self.caches){ try{ const c=await caches.open('bd-regions-v1'); await c.delete(k) }catch{} } }
+  for(let i=0;i<3&&!idbOk;i++){ idbOk=await window.bdFileIdbPut('region:'+cc+'_'+rk,bytes.slice().buffer,{type:'application/octet-stream',at:Date.now()}).catch(()=>false);
+    if(idbOk){ const back=await window.bdFileIdbGet('region:'+cc+'_'+rk).catch(()=>null);
+      idbOk=!!back&&back.buf.byteLength===bytes.length&&bdRegValid(new Uint8Array(back.buf)) } }
+  if(idbOk){ await bdRegIdbDel(cc,rk).catch(()=>{}); /* doublons supprimés : quota libéré */
+    if(self.caches) for(const cn of ['bd-regions-v1','bd-small']){ try{ const c=await caches.open(cn); await c.delete(k); await c.delete(k.replace('?cors=1','')) }catch{} } }
   let cacheOk=false;
-  if(idbOk&&self.caches){ try{ const c=await caches.open('bd-regions-v1'); await c.delete(k) }catch{} } /* v521 : copie durable unique, pas de doublon cache qui sature le quota mode app */
   for(let i=0;i<2&&!cacheOk&&!idbOk;i++){ try{ const c=await caches.open('bd-regions-v1');
     await c.put(k,new Response(new Blob([bytes.slice()]),{headers:{'Content-Type':'application/octet-stream','Content-Length':String(bytes.length),'X-BD-At':String(Date.now()),'X-BD-Whole':'1'}}));
     const back=await c.match(k).catch(()=>null);
