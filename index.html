@@ -262,7 +262,7 @@ window.bdFileIdbDel=async k=>{ const db=await window.bdFileDb(); if(!db) return;
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-28-00522'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-28-00523'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -543,6 +543,7 @@ async function bdRegionLoad0(){
       const fetchBin=async k=>{ const r=await r2fetchDirect(k).catch(()=>null);
         if(r&&r.status===404) markAbsent(k);
         if(r&&r.ok&&await absorb(new Uint8Array(await r.arrayBuffer())).catch(()=>false)) return true;
+        try{ window.bdLog&&bdLog('groupé '+k+' non absorbé (statut '+(r?r.status:'aucune réponse')+')') }catch{} /* v523 : raison visible, jamais un repli silencieux vers un appel régions */
         return false };
       /* v482 : région ancienne gardée dans le téléphone (durée Sources) alors qu'une republication
          a réécrit les tracés : taille différente de celle publiée dans search.json (fraîche, relue
@@ -556,6 +557,8 @@ async function bdRegionLoad0(){
          gardée). Région reçue gardée dans le cache téléphone sous son
          nom habituel, visite chaude inchangée. */
       const fetchRegion=async(rk,retried)=>{ /* v520 */
+        if(!retried){ const local=await bdRegGet(cc,rk).catch(()=>null); /* v523 (Chris, journal 28.12 09 h 08 : démarrage, appel CH-regions.bin 53 ms plus tard, puis « région CH_92_12 gardée : IndexedDB oui », sans ligne « manquantes » ni « groupe contigu ») : l'appel venait du repli commun en échec, qui demandait la région à R2 sans jamais relire la copie IndexedDB pourtant présente. Région du téléphone relue et absorbée d'abord, dans tous les chemins ; appel seulement si elle manque vraiment. */
+          if(local&&await absorb(local,true).catch(()=>false)){ try{ window.bdLog&&bdLog('région '+cc+'_'+rk+' relue du téléphone, 0 appel') }catch{} return true } }
         let off=(binOff[cc]||{})[rk];
         if(!Array.isArray(off)){ const list=await bdFullList('pub/search.json',true).catch(()=>null);
           for(const x of list||[]) if(x.c&&x.bin){ const c2=String(x.c).toUpperCase(); binSizes[c2]=x.bin; if(x.bin.o) binOff[c2]=x.bin.o }
@@ -577,6 +580,11 @@ async function bdRegionLoad0(){
           return ok;
         }catch{ return false } };
       let done=await fetchBin('pub/country/'+cc+'-common.bin');
+      if(!done){ const mirC=await window.bdFileIdbGet(r2url('pub/country/'+cc+'-common.bin').replace('?cors=1','')).catch(()=>null);
+        if(mirC){ try{ window.bdLog&&bdLog('commun '+cc+' : copie téléphone illisible ou absence gardée, réparation une fois') }catch{} /* v523 : sans réparation, le commun local en échec renvoyait chaque ouverture vers le repli régions (1 appel à chaud malgré IndexedDB oui). Copie fautive supprimée, commun relu une fois et regarni ; ouvertures suivantes 0 appel. Si aucune copie locale, aucun appel ajouté : régions du téléphone d'abord (fetchRegion ci-dessus). */
+          await window.bdForgetR2(r2url('pub/country/'+cc+'-common.bin')).catch(()=>{});
+          try{ bdPubMemo.delete('pub/country/'+cc+'-common.bin') }catch{}
+          done=await fetchBin('pub/country/'+cc+'-common.bin'); } }
       if(done){ /* v464 : commun ancien gardé dans le téléphone (durée Sources) alors qu'une republication a ajouté les couleurs : incohérence détectée sans appel (index geo du commun annonce des couleurs mais base absente du commun, ou taille différente de celle publiée dans search.json), relecture forcée UNE fois, cache téléphone remplacé. Cas lignes 20/8 rouges 24.12 21 h 53 malgré commun publié correct (1 905 couleurs). */
         const manH=files[`geo/${cc}/manifest.json`]?.engine?.h, colN=+(files['geo/index.json']?.countries?.[cc]?.colors||0);
         const expect=+(binSizes[cc]?.c||0), sizeBad=expect>0&&absorbLen>0&&absorbLen!==expect;
