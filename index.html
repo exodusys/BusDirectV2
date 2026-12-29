@@ -262,7 +262,7 @@ window.bdFileIdbDel=async k=>{ const db=await window.bdFileDb(); if(!db) return;
 // et le calcul des trajets se fait dans le téléphone (api.js). L'adresse « API » ci-dessous est fictive :
 // elle ne sert qu'à reconnaître les demandes internes interceptées plus bas, elle n'est jamais appelée.
 const API = 'https://busdirect.local/api';
-const BD_BUILD = '2026-12-28-00525'; // version de la page (affichée dans les messages d'erreur)
+const BD_BUILD = '2026-12-29-00526'; // version de la page (affichée dans les messages d'erreur)
 /* Fichiers d'index, d'adresses et temps réel : lus directement sur le compartiment R2 public
    (aucune requête Worker : la limite de 100 000 requêtes par jour du forfait gratuit n'est pas consommée).
    Les petits fichiers de démarrage sont réunis dans pub/start.json (une seule demande, voir plus bas). */
@@ -1523,6 +1523,7 @@ function localApi(){
     /* v398 : décompressé en RAM pour le calcul, cache mémoire vidé après calcul.
        Stockage téléphone inchangé et compressé (gzip/Brotli, durée Sources, 8 sections
        moteur) : on ne vide que la RAM, jamais Cache Storage. */
+    window.bdRtGapMs=()=>m.rtGapMs?m.rtGapMs():600e3; /* v526 : intervalle temps réel Sources */
     window.bdMemStats=()=>{ let grouped=0; try{ for(const v of (window.bdRegionSections||new Map()).values()) grouped+=v?.length||0 }catch{} let geo=0; try{ for(const v of GEO_STATS.values()) geo+=v.b||0 }catch{} return {files:MEM.size,fileBytes:memTot,groupedBytes:grouped,geoBytes:geo,gtfsStops:gtfsIdx.length,geoEngines:Object.keys(geoMem.eng||{}).length,...(m.memStats?m.memStats():{})} }; /* v513 : mémoire en direct */
     window.bdReleaseParts=()=>{ const n=memTot; MEM.clear(); MEMSZ.clear(); memTot=0; for(const p of Object.values(geoMem.eng||{})) Promise.resolve(p).then(E=>{ if(E) E._hay=null }).catch(()=>{}); /* v498 : texte de recherche adresses jeté, reconstruit à la prochaine recherche */ bdPubMemo.clear(); bdFullMemo.clear(); /* v513 : aucune liste mémoïsée gardée après 3 s */ window.bdReleaseVisit&&bdReleaseVisit(); geoBinMem.clear(); m.releaseParts&&m.releaseParts(); return n };
     /* v498 : carte ouverte allégée — une fois le parcours dessiné, on libère
@@ -2785,7 +2786,7 @@ function badge(l,size){const [bg,fg]=lineColor(l);const rail=/RAIL|LONG|SUBURBAN
   return `<span class="lb ${size}${rail?' rail':''}${cls?' '+cls:''}" style="background:${bg};color:${fg}"${kind?' title="'+kind+'" aria-label="'+kind+' ligne '+esc(l.routeShortName||l.displayName||'')+'"':''}>${esc(l.routeShortName||l.displayName||'?')}</span>`}
 function fmtDay(d){const t=new Date(d);return t.toLocaleDateString('fr-CH',{weekday:'short',day:'numeric',month:'short'})}
 function fmtMapCountdown(at){const t=fmtCd(Number(at));return t==='à quai'?t:'dans '+t}
-setInterval(()=>document.querySelectorAll('#mapSub .map-countdown').forEach(el=>{const text=fmtMapCountdown(el.dataset.at);if(el.textContent!==text)el.textContent=text}),1000);
+setInterval(()=>{ if(!document.getElementById('mapView')?.classList.contains('open')) return; document.querySelectorAll('#mapSub .map-countdown').forEach(el=>{const text=fmtMapCountdown(el.dataset.at);if(el.textContent!==text)el.textContent=text}) },1000); /* v526 */
 function fmtCd(at){let d=Math.round((at-Date.now())/1000);if(d<=0)return 'à quai';const h=Math.floor(d/3600),m=Math.floor(d%3600/60),x=d%60;return (h?h+'h ':'')+(h||m?String(m).padStart(h?2:1,'0')+'m ':'')+String(x).padStart(2,'0')+'s'}
  
 // bandes « Maintenant » / « atteignables à pied » : repositionnées chaque minute (allégé : moins de calculs, téléphone moins chaud)
@@ -3899,11 +3900,14 @@ async function openMap(it,walkLeg){ it=addXferWalks(it); /* v472 : marche de cor
   mlMap.resize();drawItinerary(mapIt); renderMapSteps(); try{ bdScheduleRelease() }catch{} /* v513 : mémoire cache vidée entièrement 3 s après le dessin de la carte, moteur et temps réel compris (géométrie dessinée gardée à l'écran) */
   if(mapWalk!=null) focusWalk(); else {setRouteDim(false);mapFit();}
   mapTimers.forEach(clearInterval); mapTimers=[];
-  updateVehicle(); mapTimers.push(setInterval(updateVehicle,15000));    
+  /* v526 : affichage carte allégé — un seul minuteur 15 s (avant : updateVehicle et liveRefreshIt en parallèle, chacun
+     relisant les courses et le flux), jamais deux rafraîchissements en même temps (l'attente du flux peut durer) */
   { const apply=ch=>{ if(!ch||!mapIt) return; if(mapIt.legs.some(l=>l._geo)){ mapIt.legs.forEach(l=>delete l._geo); drawItinerary(mapIt); boardStop=boardOf(mapIt); walkGeo=null } refreshStopLbls() };
-    mapTimers.push(setInterval(async()=>{ if(mapIt) apply(await liveRefreshIt(mapIt)) },15000)); liveRefreshIt(mapIt).then(apply) }
+    let mapTickBusy=false; const mapTick=async()=>{ if(mapTickBusy||!mapIt) return; mapTickBusy=true;
+      try{ apply(await liveRefreshIt(mapIt).catch(()=>false)); await updateVehicle() }catch{} finally{ mapTickBusy=false } };
+    mapTick(); mapTimers.push(setInterval(mapTick,15000)) }
   syncFollowBtn();
-  mapTimers.push(setInterval(syncFollowBtn,500));
+  mapTimers.push(setInterval(syncFollowBtn,2000)); /* v526 : 500 ms → 2 s (updateVehicle appelle déjà syncFollowBtn) */
   if(pos) onMyPos().catch(()=>{});
   startMeWatch();
 }
@@ -4368,7 +4372,8 @@ function focusStep(i,refit){
   mlMap.fitBounds(b,{padding:mapPad(20),maxZoom:18.5,pitch:is3D?55:0,bearing:0,duration:600});
 }
 function placeMapSteps(){ const el=$('#mapSteps'), wc=$('#walkCard'); if(!el) return;
-   
+  const sig=el.innerHTML.length+'|'+(wc?wc.className:'')+'|'+innerHeight+'|'+innerWidth; /* v526 : pas de mesure de mise en page toutes les 500 ms si rien n'a changé */
+  if(placeMapSteps._sig===sig) return; placeMapSteps._sig=sig;
   const B=16, hasSteps=!!el.innerHTML, on=wc&&wc.classList.contains('on')&&wc.offsetHeight;
   if(wc) wc.style.bottom=`calc(var(--safe-b) + ${B}px)`;
   const sb=on?B+wc.offsetHeight+8:B; el.style.bottom=`calc(var(--safe-b) + ${sb}px)`;
@@ -4443,13 +4448,14 @@ function patchLegFromTrip(l,trip){
   if(!trip?.stops?.length) return false; const nm=x=>nrmS(x?.name); let ch=false;
   const find=(p,from=0)=>{ for(let i=from;i<trip.stops.length;i++) if(nm(trip.stops[i])===nm(p)) return i; return -1 };
   const i0=find(l.from), i1=find(l.to,Math.max(0,i0)); if(i0<0||i1<0) return false;
+  const keepRt=!!(l.realTime&&!trip.rt); /* v526 : un temps réel déjà connu ne redevient jamais horaire prévu (flux momentanément illisible après libération mémoire 3 s) : sinon l'heure d'arrivée et le véhicule sautaient, vidéo ligne 8 du 29.12 00 h 55 */
   const set=(o,k,v)=>{ const iso=new Date(v).toISOString(); if(o[k]!==iso){ o[k]=iso; ch=true } };
-  set(l,'startTime',trip.stops[i0].d); set(l,'endTime',trip.stops[i1].a);
+  if(!keepRt){ set(l,'startTime',trip.stops[i0].d); set(l,'endTime',trip.stops[i1].a) }
   for(const [pl,k] of [[l.from,i0],[l.to,i1]]){ const ts=trip.stops[k];    
     if(pl&&ts.lat!=null&&(!pl.track||kmDist([pl.lon,pl.lat],[ts.lon,ts.lat])>0.02)&&(ts.track||ts.scheduledTrack)){ pl.lat=ts.lat; pl.lon=ts.lon; if(ts.stopId) pl.stopId=ts.stopId; if(!pl.track) pl.track=ts.track||ts.scheduledTrack; if(!pl.scheduledTrack&&ts.scheduledTrack) pl.scheduledTrack=ts.scheduledTrack; l._geo=true; ch=true }
     const tk=ts.track; if(pl&&tk&&pl.track!==tk){ if(!pl.scheduledTrack) pl.scheduledTrack=trip.stops[k].scheduledTrack||pl.track; pl.track=tk; ch=true } }    
   (l.intermediateStops||[]).forEach(st=>{ const k=find(st,i0); if(k>i0&&k<i1){
-    const ts=trip.stops[k]; set(st,'arrival',ts.a); set(st,'departure',ts.d);
+    const ts=trip.stops[k]; if(!keepRt){ set(st,'arrival',ts.a); set(st,'departure',ts.d) } /* v526 */
     // Le quai/la voie du flux temps réel remplace la valeur théorique sur la carte.
     if(ts.track&&st.track!==ts.track){ if(!st.scheduledTrack) st.scheduledTrack=st.track||st.platformCode||st.platform||''; st.track=ts.track; ch=true }
     if(ts.stopId&&!st.stopId){ st.stopId=ts.stopId; ch=true }
@@ -4479,14 +4485,23 @@ async function liveRefreshIt(it){   // toutes les étapes d'un parcours, d'aprè
   return ch;
 }
 async function refreshTripTimes(ft,trip){
-  if(!trip||!ft?.tripId||Date.now()-(trip._t||0)<15000) return trip;    
-  trip._t=Date.now();
+  if(!trip||!ft?.tripId) return trip;
+  /* v526 (vidéo ligne 8, 29.12 00 h 55 : « horaire en direct » ↔ « position estimée », arrivée 01:05 ↔ 01:02, véhicule qui saute) :
+     l'index temps réel est vidé 3 s après le dessin de la carte (v513), puis relu toutes les 15 s ; la course /trip rendait
+     l'horaire prévu dès 600 ms sans attendre le flux, écrasant les heures temps réel connues. Correctifs : /trip attend le
+     flux (api.js), un échec/flux en cours ne remplace jamais un temps réel connu, et une fois le temps réel lu on ne relit
+     le flux qu'à l'intervalle Sources (avant : flux suisse retéléchargé toutes les 15 s carte ouverte). */
+  const now0=Date.now(), gap=window.bdRtGapMs?bdRtGapMs():600e3;
+  if(trip.rt&&trip._rtAt&&now0-trip._rtAt<gap) return trip; /* temps réel connu encore dans l'intervalle Sources : aucun appel, véhicule interpolé localement */
+  if(now0-(trip._t||0)<15000||now0<(trip._rtRetry||0)) return trip;
+  trip._t=now0;
   for(const v of tripV?[tripV,...['v5','v4','v3','v2','v1'].filter(x=>x!==tripV)]:['v5','v4','v3','v2','v1']){
     try{const r=await fetch(`${API}/${v}/trip?tripId=${encodeURIComponent(ft.tripId)}`,{cache:'no-store'}); if(!r.ok) continue; tripV=v;
       const d=await r.json(); const leg=(d.legs||[]).find(l=>l.mode!=='WALK'); if(!leg) break;
       const fresh=[{arr:leg.startTime,dep:leg.startTime,cancelled:!!leg.from?.cancelled,track:platformValue(leg.from)},...(leg.intermediateStops||[]).map(s=>({arr:s.arrival||s.departure,dep:s.departure||s.arrival,cancelled:!!s.cancelled||(s.pickupType==='NOT_ALLOWED'&&s.dropoffType==='NOT_ALLOWED'),track:platformValue(s)})),{arr:leg.endTime,dep:leg.endTime,cancelled:!!leg.to?.cancelled,track:platformValue(leg.to)}];
+      if(!leg.realTime&&trip.rt&&(leg.rtState==='pending'||leg.rtState==='failed')){ trip._rtRetry=Date.now()+15000; if(window.bdLog) bdLog('temps réel : flux '+(leg.rtState==='pending'?'en cours de lecture':'illisible')+', heures en direct gardées'); break } /* v526 : jamais de retour à l'horaire prévu sur un échec */
       if(fresh.length===trip.stops.length) fresh.forEach((f,i)=>{ trip.stops[i].a=+new Date(f.arr); trip.stops[i].d=+new Date(f.dep); trip.stops[i].arr=f.arr; trip.stops[i].t=f.dep; if(!!trip.stops[i].cancelled!==!!f.cancelled) trip._cxChg=true; trip.stops[i].cancelled=f.cancelled; if(f.track) trip.stops[i].track=f.track }); if(trip._cxChg){ trip._cxChg=false; rerenderAlerts() }
-      trip.rt=!!leg.realTime; break;
+      trip.rt=!!leg.realTime; if(trip.rt) trip._rtAt=Date.now(); break;
     }catch{}
   }
   return trip;
@@ -4532,7 +4547,7 @@ function tripFromLeg(ft){
     const a=st.arr?+new Date(st.arr):NaN, d=st.dep?+new Date(st.dep):a;
     return {...st,lon:Number.isFinite(+st.lon)?+st.lon:null,lat:Number.isFinite(+st.lat)?+st.lat:null,t:st.dep||st.arr||'',a:Number.isFinite(a)?a:0,d:Number.isFinite(d)?d:0,sa:st.sarr?+new Date(st.sarr):null,km:cum[bi]||0};
   });
-  return {coords,cum,stops,rt:!!ft.realTime,dashed:[],_fallback:true};
+  return {coords,cum,stops,rt:!!ft.realTime,_rtAt:ft.realTime?Date.now():0,dashed:[],_fallback:true}; /* v526 */
 }
 function straightTrip(t){ /* v428 : tracé de repli = exactement les arrêts reliés en ligne droite (avant montée et après descente compris) ; un tracé pfaedle simplifié a des points hors arrêts */
   const c=t?.coords,st=t?.stops; if(!c||!st||c.length>st.length+1) return false;
@@ -4567,7 +4582,7 @@ async function loadTrip(ft){
         if(stops.some(x=>x.cancelled)){ const cd=cutDeviation(coords,stops); tcCoords=cd.coords; tcDash=cd.dashed;
           tcCum=[0]; for(let i=1;i<tcCoords.length;i++) tcCum.push(tcCum[i-1]+kmDist(tcCoords[i-1],tcCoords[i]));
           let f2=0, lastKm=0; stops.forEach(st=>{ if(st.cancelled){ st.km=lastKm; return } let bi=f2,bd=Infinity; for(let i=f2;i<tcCoords.length;i++){const d=kmDist(tcCoords[i],[st.lon,st.lat]);if(d<bd){bd=d;bi=i}} f2=bi; st.km=lastKm=tcCum[bi] }) }
-        const tcObj=tripCache[ft.tripId]={coords:tcCoords,cum:tcCum,stops,rt:!!leg.realTime,dashed:tcDash}; tcObj._shpTries=shpTries; if(straightTrip(tcObj)||straightSegs(tcObj)>0) tcObj._shpTried=Date.now(); /* v428/v433 */ if(stops.some(x=>x.cancelled||x.added)) rerenderAlerts(); return tcObj;
+        const tcObj=tripCache[ft.tripId]={coords:tcCoords,cum:tcCum,stops,rt:!!leg.realTime,_rtAt:leg.realTime?Date.now():0,dashed:tcDash}; /* v526 */ tcObj._shpTries=shpTries; if(straightTrip(tcObj)||straightSegs(tcObj)>0) tcObj._shpTried=Date.now(); /* v428/v433 */ if(stops.some(x=>x.cancelled||x.added)) rerenderAlerts(); return tcObj;
       }catch{}
     }
   }
@@ -4717,7 +4732,7 @@ function drawApproach(trip,p,ft){ // trait d'approche : du véhicule jusqu'à mo
         else mlMap.addSource('approach',{type:'geojson',tolerance:0,lineMetrics:true,data}) /* v482 idem approche */;
         if(!mlMap.getLayer('approach')) mlMap.addLayer({id:'approach',type:'line',source:'approach',paint:{'line-color':color,'line-gradient':apprGradient(color,0),'line-width':4,'line-opacity':.9},layout:{'line-cap':'round','line-join':'round'}},mlMap.getLayer('stops-minor')?'stops-minor':undefined);
       }
-      const prog=apprKb&&vehKm!=null&&vehKmTrip===trip?(vehKm>=apprKb?1:vehKm/(apprTotal||apprKb)):(trip.cum&&apprTotal?trip.cum[iv]/apprTotal:iv/Math.max(1,ib));
+      const prog=apprKb&&vehKm!=null&&vehKmTrip===(ft?.tripId||'')?(vehKm>=apprKb?1:vehKm/(apprTotal||apprKb)):(trip.cum&&apprTotal?trip.cum[iv]/apprTotal:iv/Math.max(1,ib)); /* v526 */
       apprSetProg(color,prog);
     }
   }
@@ -4726,7 +4741,7 @@ function drawApproach(trip,p,ft){ // trait d'approche : du véhicule jusqu'à mo
 }
 
 let vehState=null, vehShown=null, vehRaf=null, lastApproach=0;
-let vehLastT=0, vehKm=null, vehKmTrip=null, liveFix={at:0,until:0};
+let vehLastT=0, vehKm=null, vehKmTrip='', liveFix={at:0,until:0}; /* v526 : vehKmTrip = tripId */
 
 
 function liveOffset(t){ return 0; const o=delayShown??delayTarget; if(!o) return 0; if(!liveFix.until) return o;
@@ -4783,9 +4798,9 @@ function startVehAnim(){
     let target=null;
     if(vehState.trip&&vehState.trip.cum){   // suivi le long du tracé en kilomètres : vitesse ajustée, jamais de saut ni de marche arrière
       const kT=kmOnTrip(vehState.trip,nowT-liveOffset(nowT));
-      if(kT!=null){ if(vehKm==null||vehKmTrip!==vehState.trip) { vehKm=kT; vehKmTrip=vehState.trip }
+      if(kT!=null){ const vk=activeLeg(mapIt)?.tripId||''; if(vehKm==null||(vehKmTrip&&vehKmTrip!==vk)) vehKm=kT; vehKmTrip=vk /* v526 : même course relue = on garde le kilomètre affiché, pas de saut */
         const diff=kT-vehKm;
-        if(diff>0) vehKm+=diff*Math.min(1,dt*(diff>0.3?1.2:2.5));           
+        if(diff>0) vehKm+=Math.min(diff*Math.min(1,dt*2.5),dt*0.05); /* v526 : rattrapage plafonné à 50 m/s, le véhicule glisse au lieu de sauter quand le retard change */           
         else if(diff<-0.4) vehKm+=diff*Math.min(1,dt*0.15);                 
          
         target=pointAtKm(vehState.trip,vehKm) } }
@@ -4802,7 +4817,7 @@ function startVehAnim(){
         else followResume=true;
       }
       vehMk.setLngLat(vehShown);
-      if(Date.now()-lastApproach>2000){ lastApproach=Date.now(); const ft=activeLeg(mapIt); drawApproach(vehState.trip,vehShown,ft) }
+      if(Date.now()-lastApproach>15000){ lastApproach=Date.now(); const ft=activeLeg(mapIt); drawApproach(vehState.trip,vehShown,ft) } /* v526 : approche recalculée au rythme du minuteur carte, pas toutes les 2 s (balayage complet des coordonnées + marqueurs) ; la progression reste fluide par le dégradé */
       updateApproachLive();    
     }
     vehRaf=requestAnimationFrame(tick);
@@ -4813,7 +4828,7 @@ async function updateVehicle(){
   if(!mapIt||!mlMap) return;
   const ft=activeLeg(mapIt); if(!ft) return;
   const lk=(ft.tripId||'')+'|'+ft.startTime;
-  if(lk!==vehLegKey){ vehLegKey=lk; delayTarget=0; delayShown=null; vehShown=null; vehKm=null; liveFix={at:0,until:0}; apprMks.forEach(m=>m.remove()); apprMks.clear();    
+  if(lk!==vehLegKey){ vehLegKey=lk; delayTarget=0; delayShown=null; vehShown=null; vehKm=null; vehKmTrip=''; liveFix={at:0,until:0}; /* v526 */ apprMks.forEach(m=>m.remove()); apprMks.clear();    
     const ttl=$('#mapTitle'); if(ttl&&mapWalk==null) ttl.textContent=`${ft.routeShortName||''} → ${ft.headsign||ft.to?.name||''}` }
    
   if(!vehMk){ const n0=Date.now(), tc=tripCache[ft.tripId]; let q=null;

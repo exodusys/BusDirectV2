@@ -125,7 +125,7 @@ async function rtGrouped(id, retry = false) { try { // v415 : un seul fichier mu
   if (buf[0] === 0x1f && buf[1] === 0x8b) buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); /* ancien membre gzip */
   else buf = await unbr(buf, 'br'); /* v415 : membre Brotli 11 */
   return { obj: { arrayBuffer: async () => buf.buffer }, at: e.at || Date.now() }; } catch { return retry ? null : rtGrouped(id, true); } }
-async function realtime(env, cc) {
+async function realtime(env, cc, waitMs = 600) { /* v526 : waitMs long pour /trip (carte) : attendre le flux en cours au lieu de rendre l'horaire prévu après 600 ms, ce qui faisait disparaître le temps réel et sauter le véhicule à chaque libération mémoire de 3 s */
   if (typeof document !== 'undefined' && document.hidden) return mem.rt.get(cc || '')?.data || {}; // app en arrière-plan : aucun appel
   const key = cc || '', c = mem.rt.get(key), age = c ? Date.now() - c.at : Infinity;
   const gap = mem.rtGap || 600e3; // intervalle « Temps réel (GTFS-RT) » de Sources, appris à la première lecture
@@ -133,7 +133,7 @@ async function realtime(env, cc) {
   let p = rtInflight.get(key);
   if (!p) { p = realtimeLoad(env, cc).finally(() => rtInflight.delete(key)); rtInflight.set(key, p); }
   if (c) return c.data; // ancienne copie tout de suite, la nouvelle arrive pour la prochaine liste
-  return Promise.race([p, new Promise((r) => setTimeout(() => r({}), 600))]); // premier lancement : la liste s'affiche sans attendre le temps réel, qui s'ajoute dès décodé (bd-rt-ready)
+  return Promise.race([p, new Promise((r) => setTimeout(() => r({ _pending: true }), waitMs))]); // premier lancement : la liste s'affiche sans attendre le temps réel, qui s'ajoute dès décodé (bd-rt-ready) ; _pending distingue « pas encore lu » de « lu, course absente »
 }
 /* v497 : temps réel démarré dès l'ouverture du parcours, en parallèle du
    chargement du moteur et du calcul (avant : seulement à la construction de la
@@ -169,6 +169,7 @@ async function realtimeLoad(env, cc) {
       if (c) { if (window.bdCrumb) window.bdCrumb('temps réel : index ' + f.id); IX.push(indexTripUpdates(new Uint8Array(await c.obj.arrayBuffer()))); if (window.bdLog) window.bdLog('temps réel : ' + IX.at(-1).size + ' courses indexées'); } } catch (e) { if (window.bdLog) window.bdLog('temps réel : erreur ' + e.message); } }));
     const all = new Proxy({}, { get: (t, k) => { if (typeof k !== 'string' || k === '_byKey') return undefined; for (const x of IX) { const v = x.get(k); if (v) return v; } return undefined; },
       has: (t, k) => IX.some((x) => x.has(k)), ownKeys: () => [], getOwnPropertyDescriptor: () => undefined });
+    if (!IX.length) Object.defineProperty(all, '_failed', { value: true }); /* v526 : aucun flux lu (échec réseau) ≠ course absente du flux */
     if (IX.length) mem.rt.set(cc || '', { at: Date.now(), data: all });
     if (IX.length) try { window.dispatchEvent(new CustomEvent('bd-rt-ready')); } catch {} /* v497 : pas d'événement si aucun flux lu */
     return all;
@@ -718,17 +719,17 @@ async function nearerAlight(env, it) {
   if (changed) { const st0 = L[0].startTime, en = L.at(-1).endTime; it.duration = Math.round((new Date(en) - new Date(st0)) / 1000); }
   return it;
 }
-async function transitLeg(env, I, ti, ymd, i0, i1) {
+async function transitLeg(env, I, ti, ymd, i0, i1, rtWait) { /* v526 : rtWait seulement pour /trip */
   const T0 = await trip(env, I, ti); if (!T0) return null; const { tr, B } = T0, st = tr[4], base = dayBase(I.tz, ymd);
   const feed = (await config(env).catch(() => [])).find((f) => f.id === I.id) || {}; /* v478 : pays/réseau/ville pour reconnaître la couleur OSM, Europe comprise */
-  const live = applyRt(rtFor(await realtime(env, I.country), tr, st, base, B), st, base, B);
+  const rtData0 = await realtime(env, I.country, rtWait), live = applyRt(rtFor(rtData0, tr, st, base, B), st, base, B);
   const sched = st.map((s) => ({ a: base + s[1] * 1000, d: base + s[2] * 1000 })), L = live.stops;
   const r = B.r[tr[1]] || ['', '', 3, '', '', ''], S = (j) => B.s[st[j][0]];
   const P = (j) => place(I, S(j), st[j][0], S(j)[5], L[j], sched[j]);
   return {
     mode: modeOf(r[2]), from: P(i0), to: P(i1),
     startTime: iso(L[i0].d), endTime: iso(L[i1].a), scheduledStartTime: iso(sched[i0].d), scheduledEndTime: iso(sched[i1].a),
-    duration: Math.round((L[i1].a - L[i0].d) / 1000), realTime: live.rt,
+    duration: Math.round((L[i1].a - L[i0].d) / 1000), realTime: live.rt, rtState: live.rt ? 'live' : rtData0?._pending ? 'pending' : rtData0?._failed ? 'failed' : 'none', /* v526 */
     routeShortName: r[0] || r[1], routeLongName: r[1] || undefined, displayName: r[0] || r[1], routeColor: r[3] || undefined, routeTextColor: r[4] || undefined,
     agencyName: I.agencies?.[r[5]] || Object.values(I.agencies || {})[0] || '', country: I.country || feed.country || undefined,
     network: feed.network || undefined, city: feed.city || undefined, headsign: B.h[tr[3]] || S(st.length - 1)[1],
@@ -2072,7 +2073,7 @@ async function tripEp(env, q) {
   const I = await info(env, id); if (!I || ti == null) return json({ error: 'course inconnue' }, 404);
   if (I.rt && I.rt[+ymd]) { if (supersededToday(await infos(env), I)) releaseMem(); await rtData(env, I, +ymd).catch(() => null); } /* ancien horaire : on libère d'abord l'autre moteur */
   const t = await trip(env, I, +ti); if (!t?.tr) return json({ error: 'course inconnue' }, 404);
-  const leg = await transitLeg(env, I, +ti, +ymd, 0, t.tr[4].length - 1); if (!leg) return json({ error: 'course inconnue' }, 404);
+  const leg = await transitLeg(env, I, +ti, +ymd, 0, t.tr[4].length - 1, 15000); if (!leg) return json({ error: 'course inconnue' }, 404); /* v526 : /trip attend le flux (carte, véhicule) au lieu de l'horaire prévu après 600 ms */
   return json({ duration: leg.duration, startTime: leg.startTime, endTime: leg.endTime, transfers: 0, legs: [leg] });
 }
 
@@ -2169,6 +2170,7 @@ export function memStats() { let eng = 0, days = 0;
   for (const L of ENGDAYS.values()) for (const D of L) { days++; for (const k of ['rSO', 'rStops', 'rTO', 'tTi', 'tSh', 'rHO', 'tm', 'trO', 'trTo', 'trSec', 'srO', 'srR', 'srP']) eng += D[k]?.byteLength || 0; eng += (D.X?.tc?.n?.byteLength || 0) + (D.X?.tc?.r?.byteLength || 0) + (D.X?.tc?.h?.byteLength || 0) + (D.X?.tc?.sh?.byteLength || 0); }
   return { pack: PACKMEM.size, base: BASEMEM.size, x: XMEM.size, rt: rtMem.size, rtFeeds: mem.rt.size, infos: mem.infos.size, sources: ENG.size, days, engBytes: eng, depBytes: depTotal, tiles: mem.tiles.size, pf: pfCache.size }; } /* v513 : mémoire en direct */
 export function releaseParts() { try { PACKMEM.clear(); mem.geoSh.clear(); mem.shapes.clear(); mem.tiles.clear(); tileW.clear(); tileTotal = 0; mem.buckets.clear(); mem.months.clear(); mem.nb.clear(); pfCache.clear(); depMem.clear(); depTotal = 0; } catch {} }
+export function rtGapMs() { return mem.rtGap || 600e3; } /* v526 : intervalle temps réel Sources, pour ne relire le flux qu'à cette cadence sur la carte */
 export function releaseMem() { try { releaseParts(); XMEM.clear(); BASEMEM.clear(); rtMem.clear(); ENG.clear(); ENGDAYS.clear(); ZSET.clear();
   /* v513 (Chris, 27.12 23 h 25) : mémoire cache vidée entièrement après
      3 secondes, index temps réel compris — remplace la garde v497 dans
