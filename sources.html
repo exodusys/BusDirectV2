@@ -143,12 +143,12 @@ dialog dl{margin:0;font-size:14px}dialog dt{color:var(--mut);font-size:12px;marg
     <div class="card" style="display:block">
       <b>📊 Consommation Cloudflare</b>
       <div id="useProg" style="display:none;margin-top:8px"><div class="meta" id="useProgTxt">Actualisation…</div><div class="pbar"><i id="useProgBar" style="width:0%"></i></div></div><div id="useBody" class="meta" style="margin-top:8px">Chargement…</div>
-      <div class="acts" style="margin-top:10px"><button class="sm" id="useRefresh">🔄 Actualiser</button><button class="sm" id="useCfgBtn">❓ Aide identifiants</button></div>
-      <div style="margin-top:10px">
-        <input id="useAcc" placeholder="Identifiant de compte (Account ID)" style="width:100%;margin:4px 0">
-        <input id="useTok" type="password" placeholder="Jeton API Cloudflare (Account Analytics : lecture)" style="width:100%;margin:4px 0">
+      <div class="acts" style="margin-top:10px"><button class="sm" id="useRefresh">🔄 Actualiser</button><button class="sm" id="useCredBtn">🔑 Identifiants Cloudflare</button><button class="sm" id="useCfgBtn">❓ Aide identifiants</button></div>
+      <div id="useCreds" style="display:none;margin-top:10px"><!-- v529 : données de connexion masquées, affichées seulement sur demande -->
+        <input id="useAcc" type="password" autocomplete="off" placeholder="Identifiant de compte (Account ID)" style="width:100%;margin:4px 0">
+        <input id="useTok" type="password" autocomplete="off" placeholder="Jeton API Cloudflare (Account Analytics : lecture)" style="width:100%;margin:4px 0">
         <div class="acts"><button class="sm" id="useSave">💾 Enregistrer</button><button class="sm" type="button" id="useTokShow">👁 Afficher le jeton</button><button class="sm" type="button" id="useTokCopy">📋 Copier le jeton</button></div>
-        <div class="meta" style="margin-top:4px">L'identifiant et le jeton restent affichés ici et sont gardés sur cet appareil.</div>
+        <div class="meta" style="margin-top:4px">L'identifiant et le jeton sont masqués et gardés sur cet appareil.</div>
       </div>
       <div class="meta" id="useMsg" style="margin-top:6px;white-space:pre-wrap"></div>
       <div id="useCfg" style="display:none;margin-top:10px">
@@ -1119,16 +1119,16 @@ const fmtN=n=>Math.round(n||0).toLocaleString('fr-CH'), fmtD=s=>new Date(s).toLo
 const fmtB=b=>b>=1e9?(b/1e9).toFixed(2)+' Go':b>=1e6?(b/1e6).toFixed(1)+' Mo':Math.round((b||0)/1e3)+' Ko';
 const useBar=(v,max)=>{ const p=Math.min(100,(v/max)*100); return `<div class="pbar" style="margin:3px 0 8px"><i style="width:${p}%;${p>=100?'background:#e5484d':p>=80?'background:#f5a524':''}"></i></div>` };
 let useAt=0, useTimer=null;
-function useRender(j){
+function useRender(j,displayB,lastB){ /* v529 : appels classe B pour afficher cette consommation */
   const el=$('useBody');
   try{
-    if(j.needCfg){ el.innerHTML='Renseigne d’abord l’identifiant de compte et le jeton API (champs ci-dessous, aide : ❓).'; if(!$('useAcc').value) $('useAcc').value=j.account||''; return }
+    if(j.needCfg){ el.innerHTML='Renseigne d’abord l’identifiant de compte et le jeton API (bouton 🔑, aide : ❓).'; $('useCreds').style.display='block'; if(!$('useAcc').value) $('useAcc').value=j.account||''; return }
     if(j.error){ el.innerHTML='<span style="color:#e5484d">⚠️ '+esc(j.error)+'</span>'; log('Consommation : '+j.error); return }
     if(!j.month){ el.innerHTML='Consommation pas encore publiée : elle est publiée à la demande, à l’ouverture de cet écran, dès que l’identifiant de compte et le jeton sont enregistrés ci-dessous.'; return }
     const L=j.limits, b=Object.entries(j.buckets||{}).map(([n,x])=>`<li><b>${esc(n)}</b> : ${fmtB(x.size)} · ${fmtN(x.objects)} objets · A ${fmtN(x.a)} · B ${fmtN(x.b)}</li>`).join('');
     el.innerHTML=`<p><b>Taille actuelle de R2</b><br>${fmtB(j.r2.size)} / 10 Go gratuits · ${fmtN(j.r2.objects)} objets</p>${useBar(j.r2.size,L.size)}
       <p><b>Opérations classe A (écritures, listes) — ce mois</b> (du ${fmtD(j.month.from)} au ${fmtD(j.month.to)})<br>${fmtN(j.month.classA)} / ${fmtN(L.classA)} gratuites</p>${useBar(j.month.classA,L.classA)}
-      <p><b>Opérations classe B (lectures) — ce mois</b> (du ${fmtD(j.month.from)} au ${fmtD(j.month.to)})<br>${fmtN(j.month.classB)} / ${fmtN(L.classB)} gratuites</p>${useBar(j.month.classB,L.classB)}
+      <p><b>Opérations classe B (lectures) — ce mois</b> (du ${fmtD(j.month.from)} au ${fmtD(j.month.to)})<br>${fmtN(j.month.classB)} / ${fmtN(L.classB)} gratuites<br><span class="meta">Appels classe B pour afficher cette consommation : <b>${displayB==null?(j._bCalls??'—'):displayB}</b>${displayB===0?' (chiffres gardés sur l’appareil'+(lastB!=null?' ; dernière actualisation : '+lastB+' = 2 lectures config du job + '+(lastB-2)+' lecture(s) usage.json':' ; dernière actualisation non comptée, avant v529 : 3 à 5')+')':displayB!=null?' (2 lectures config du job + '+(displayB-2)+' lecture(s) usage.json ; ouverture sans Actualiser : 0)':''}</span></p>${useBar(j.month.classB,L.classB)}
       ${(()=>{ // estimation du prix en cas de dépassement (tarifs R2 standard, en dollars US)
         const oA=Math.max(0,j.month.classA-L.classA), oB=Math.max(0,j.month.classB-L.classB), oS=Math.max(0,j.r2.size-L.size)/1e9;
         const pA=oA/1e6*4.5, pB=oB/1e6*0.36, pS=oS*0.015, tot=pA+pB+pS;
@@ -1168,7 +1168,7 @@ let useBusy=false, useLast=0; /* v527 : 0 lecture R2 à l'ouverture, Actualiser 
 async function loadUse(fresh){
   if(!fresh){ /* affichage seul : chiffres gardés sur l'appareil, aucun appel */
     try{ const j=JSON.parse(localStorage.getItem('bd_usage')||'null');
-      if(j&&j.month){ useAt=j.at||0; useRender(j); return } }catch(e){}
+      if(j&&j.month){ useAt=j.at||0; useRender(j,0,j._bCalls??null); return } /* v529 : 0 appel B pour cet affichage */ }catch(e){}
     $('useBody').textContent='Aucun chiffre gardé sur cet appareil : touche « Actualiser » pour mesurer (seul moment où R2 est lu).';
     return }
   if(useBusy||Date.now()-useLast<60000){ log('Consommation : actualisation déjà en cours ou de moins d\'une minute, aucun nouvel appel.'); return }
@@ -1186,13 +1186,14 @@ async function loadUse(fresh){
     const j0=await r.json().catch(()=>({error:'réponse illisible ('+r.status+')'}));
     if(j0.error){ done('⚠️ '+j0.error); return }
     /* v527 : au plus 3 lectures du fichier publié (avant : toutes les 5 s, jusqu'à 36) */
+    let bReads=0; /* v529 : lectures usage.json comptées une à une */
     for(const wait of [30000,25000,35000]){
-      await new Promise(res=>setTimeout(res,wait));
+      await new Promise(res=>setTimeout(res,wait)); bReads++;
       const rr=await fetch('https://pub-a30426a765f644d5abe4071160287a10.r2.dev/pub/usage.json?cors=1',{cache:'no-store'}).catch(()=>null);
       const j=rr&&rr.ok?await rr.json().catch(()=>null):null;
-      if(j&&j.month&&(j.at||0)>Math.max(prev,t0-5000)){ useAt=j.at;
+      if(j&&j.month&&(j.at||0)>Math.max(prev,t0-5000)){ useAt=j.at; j._bCalls=2+bReads; /* job : cfg/cf_usage + cfg/usage_cache = 2 lectures B */
         try{ localStorage.setItem('bd_usage',JSON.stringify(j)) }catch(e){}
-        useRender(j); done('✅ Chiffres à jour du '+fmtD(j.at)+'.'); return }
+        useRender(j,j._bCalls); done('✅ Chiffres à jour du '+fmtD(j.at)+'.'); return }
       if(j&&j.needCfg){ useRender(j); done('Actualisation impossible.'); return }
     }
     done('⚠️ Pas de nouveaux chiffres après ~1 min 30 : vérifie le workflow « BusDirect – indexation GTFS » dans Actions.');
@@ -1201,9 +1202,10 @@ $('useRefresh').onclick=()=>loadUse(true);
 $('useAcc').value=LS('cfacc'); $('useTok').value=LS('cftok');
 $('useTokShow').onclick=()=>{ const i=$('useTok'); i.type=i.type==='password'?'text':'password'; $('useTokShow').textContent=i.type==='password'?'👁 Afficher le jeton':'🙈 Masquer le jeton' };
 $('useTokCopy').onclick=async()=>{ const v=$('useTok').value; if(!v){ log('Aucun jeton saisi.'); return } try{ await navigator.clipboard.writeText(v); log('Jeton API copié.') }catch(e){ const i=$('useTok'); i.type='text'; i.select(); log('Sélectionne le jeton affiché et copie-le.') } };
+$('useCredBtn').onclick=()=>{ const c=$('useCreds'); c.style.display=c.style.display==='none'?'block':'none'; if(c.style.display==='none'){ $('useTok').type='password'; $('useTokShow').textContent='👁 Afficher le jeton' } };
 $('useCfgBtn').onclick=()=>{ const c=$('useCfg'); c.style.display=c.style.display==='none'?'block':'none' };
 $('useSave').onclick=async()=>{ const r=await fetch(LS('wurl')+'/usage/cfg',{method:'PUT',headers:{...auth(),'Content-Type':'application/json'},body:JSON.stringify({account:$('useAcc').value,token:$('useTok').value})}).catch(e=>({ok:false,status:e.message}));
-  SS('cfacc',$('useAcc').value.trim()); SS('cftok',$('useTok').value.trim()); if(r.ok){ log('Identifiants Cloudflare enregistrés.'); loadUse(true) } else log('Erreur '+r.status+' : vérifie les clés R2 dans les réglages (onglet Catalogues).') };
+  SS('cfacc',$('useAcc').value.trim()); SS('cftok',$('useTok').value.trim()); if(r.ok){ $('useCreds').style.display='none'; $('useTok').type='password'; log('Identifiants Cloudflare enregistrés et masqués.'); loadUse(true) } else log('Erreur '+r.status+' : vérifie les clés R2 dans les réglages (onglet Catalogues).') };
 // ---------- Onglet « Adresses & lieux » ----------
 const GEO_CC={EU:'Europe',CH:'Suisse',LI:'Liechtenstein',FR:'France',DE:'Allemagne',IT:'Italie',AT:'Autriche',BE:'Belgique',NL:'Pays-Bas',LU:'Luxembourg',ES:'Espagne',PT:'Portugal',GB:'Royaume-Uni',IE:'Irlande',DK:'Danemark',SE:'Suède',NO:'Norvège',FI:'Finlande',PL:'Pologne',CZ:'Tchéquie',SK:'Slovaquie',HU:'Hongrie',SI:'Slovénie',HR:'Croatie',RO:'Roumanie',BG:'Bulgarie',GR:'Grèce',EE:'Estonie',LV:'Lettonie',LT:'Lituanie',RS:'Serbie',BA:'Bosnie-Herzégovine',ME:'Monténégro',MK:'Macédoine du Nord',AL:'Albanie',XK:'Kosovo',UA:'Ukraine',MD:'Moldavie',IS:'Islande',MT:'Malte',CY:'Chypre',AD:'Andorre',MC:'Monaco'};
 const flagOf=cc=>String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65));
