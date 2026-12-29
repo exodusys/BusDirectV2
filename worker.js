@@ -13,6 +13,14 @@ export class RtCache {
   constructor(state) { this.state = state; this.buf = null; this.at = 0; this.inflight = null; }
   async fetch(req) {
     const body = await req.json();
+    /* v527 : configuration temps réel gardée dans l'objet durable (0 lecture R2
+       par appel /rt après le premier chargement ; invalidée par Sources). */
+    if (body.cfgGet) { const cfg = await this.state.storage.get('cfg');
+      return new Response(JSON.stringify(cfg || null), { headers: { ...CORS, 'Content-Type': 'application/json' } }); }
+    if (body.cfgPut) { await this.state.storage.put('cfg', body.cfgPut);
+      return new Response('ok', { headers: CORS }); }
+    if (body.cfgDrop) { await this.state.storage.delete('cfg');
+      return new Response('ok', { headers: CORS }); }
     if (body.log) { const list = (await this.state.storage.get('log')) || [];
       list.unshift(body.log); await this.state.storage.put('log', list.slice(0, 100));
       return new Response('ok', { headers: CORS }); }
@@ -36,23 +44,38 @@ export class RtCache {
   }
 }
 
+async function rtCfg(env, force) {
+  const stub = env.RT_CACHE.get(env.RT_CACHE.idFromName('__cfg'));
+  if (!force) { try { const j = await (await stub.fetch('https://rt-cache/', { method: 'POST', body: JSON.stringify({ cfgGet: 1 }) })).json();
+    if (j && Array.isArray(j.rt)) return j; } catch (e) {} }
+  const e = withCfg({ BUCKET: routed(env.BUCKET, env.PUBLIC) });
+  const feeds = await getConfig(e), set = await getSettings(e);
+  const cfg = { rt: feeds.filter((f) => f.kind === 'rt'),
+    set: { rtGapAll: set.rtGapAll, showMapBtn: set.showMapBtn } };
+  await stub.fetch('https://rt-cache/', { method: 'POST', body: JSON.stringify({ cfgPut: cfg }) }).catch(() => {});
+  return cfg;
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
     const logStub = env.RT_CACHE.get(env.RT_CACHE.idFromName('__log'));
     if (url.pathname === '/log') return logStub.fetch('https://rt-cache/', { method: 'POST', body: JSON.stringify({ getLog: 1 }) });
+    if (url.pathname === '/cfg-drop' && req.method === 'POST') /* v527 : Sources a écrit feeds/settings */
+      return env.RT_CACHE.get(env.RT_CACHE.idFromName('__cfg')).fetch('https://rt-cache/', { method: 'POST', body: JSON.stringify({ cfgDrop: 1 }) });
     const entry = { at: Date.now(), method: req.method, path: url.pathname,
       ua: (req.headers.get('user-agent') || '').slice(0, 120),
       country: req.cf?.country || '', city: req.cf?.city || '' };
-    await logStub.fetch('https://rt-cache/', { method: 'POST', body: JSON.stringify({ log: entry }) }).catch(() => {});
     const m = url.pathname.match(/^\/rt\/(.+)$/);
+    if (!m) await logStub.fetch('https://rt-cache/', { method: 'POST', body: JSON.stringify({ log: entry }) }).catch(() => {}); /* v527 : /rt non journalisé à chaque appel */
     if (!m) return new Response('BusDirect : pont temps réel, /rt/<id>.', { headers: CORS });
     const id = decodeURIComponent(m[1]);
-    const e = withCfg({ BUCKET: routed(env.BUCKET, env.PUBLIC) });
-    const feed = (await getConfig(e)).find((f) => f.kind === 'rt' && f.id === id);
+    let cfg = await rtCfg(env);
+    let feed = cfg.rt.find((f) => f.id === id);
+    if (!feed) { cfg = await rtCfg(env, true); feed = cfg.rt.find((f) => f.id === id); } /* nouveau flux : une relecture */
     if (!feed) return new Response('flux inconnu', { status: 404, headers: CORS });
-    const set = await getSettings(e); const gap = +set.rtGapAll || +feed.rtGap || 120; /* v408 : réglage Carte joint à la réponse temps réel déjà demandée, aucun appel ajouté */
+    const set = cfg.set || {}; const gap = +set.rtGapAll || +feed.rtGap || 120; /* v408 : réglage Carte joint à la réponse temps réel déjà demandée, aucun appel ajouté */
     const stub = env.RT_CACHE.get(env.RT_CACHE.idFromName(id));
     return stub.fetch('https://rt-cache/', { method: 'POST', body: JSON.stringify({ feed, gap, map: set.showMapBtn !== false }) });
   },

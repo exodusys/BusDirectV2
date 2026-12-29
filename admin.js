@@ -116,9 +116,14 @@
       return out;
     },
   };
+  let cfgDropT = null; /* v527 : le Worker garde la config temps réel en objet durable,
+     0 lecture R2 par appel ; toute écriture feeds/settings l'invalide (coalescé). */
+  const cfgDrop = () => { clearTimeout(cfgDropT); cfgDropT = setTimeout(() =>
+    realFetch('https://busdirectv2.zdhmch4gnb-2ab.workers.dev/cfg-drop', { method: 'POST' }).catch(() => {}), 1500); };
   const CFG = {
     get: async (k) => { const o = await B.get('cfg/' + k); return o ? o.text() : null; },
-    put: (k, v) => B.put('cfg/' + k, v),
+    put: async (k, v) => { const r = await B.put('cfg/' + k, v);
+      if (k === 'feeds' || k === 'settings') cfgDrop(); return r; },
     delete: (k) => B.delete('cfg/' + k),
   };
   const env = () => ({ BUCKET: B, CFG });
@@ -664,6 +669,9 @@
     if (p === '/usage' && method === 'GET') {
       // L'API Cloudflare refuse les appels depuis un navigateur (CORS) : la régénération
       // se fait par le job « consommation » du workflow d'indexation, uniquement à la demande.
+      if (url.searchParams.has('fresh')) { /* v527 : lancement seul, aucune lecture R2 */
+        try { await dispatch('busdirect-usage'); return json({ dispatched: true }); }
+        catch (e) { return err(e.message, 502); } }
       if (!url.searchParams.has('poll')) dispatch('busdirect-usage').catch(() => {}); // publication sur demande, rien entre les consultations
       try { const r = await realFetch(PUBLIC_BASE + '/pub/usage.json?cors=1', { cache: 'no-store' });
         if (r.ok) return json(await r.json()); } catch (e) {}
