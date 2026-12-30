@@ -2085,18 +2085,28 @@ async function mapTrips(env, q) {
   const out = [], seen = new Set();
   await engineLoad(env, Date.now(), [{ lat: (la0 + la1) / 2, lon: (lo0 + lo1) / 2 }]);
   for (const I of await infos(env)) {
-    const E = ENG.get(I.id); if (E && E.X) { const c = { lat: (la0 + la1) / 2, lon: (lo0 + lo1) / 2 }, rad = km(c, { lat: la1, lon: lo1 }) * 1000; if (rad > 15000) continue;
-      for (const x of engineNear(E, c, rad)) { const s = x.s; if (s[2] >= la0 && s[2] <= la1 && s[3] >= lo0 && s[3] <= lo1 && out.length < 800) out.push({ name: s[1], stopId: sid(I, x.g, s[5]), lat: s[2], lon: s[3], track: s[4] || undefined }); } continue; } // arrêts de la carte lus dans le moteur
-    const g = I.grid || 10, keys = [];
-    for (let x = Math.floor(la0 * g); x <= Math.floor(la1 * g); x++) for (let y = Math.floor(lo0 * g); y <= Math.floor(lo1 * g); y++) { const k = x + '_' + y; if (I.tileSet.has(k)) keys.push(k); }
-    const cands = [];
-    for (const k of keys.slice(0, 12)) {
-      const T = await tile(env, I, k); if (!T) continue;
-      for (const [gi, st] of Object.entries(T.s)) {
-        if (st[2] < la0 || st[2] > la1 || st[3] < lo0 || st[3] > lo1) continue;
-        // courses passées à cet arrêt depuis 40 min (elles peuvent être en retard) ou qui y arrivent bientôt
-        for (const d of await departures(env, { I, g: +gi, k }, now - 40 * 60e3, t1 + 10 * 60e3, true)) {
-          const key = I.id + '|' + d.e[1] + '|' + d.ymd; if (seen.has(key)) continue; seen.add(key); cands.push(d);
+    const cands = [], E = ENG.get(I.id);
+    const addDeps = async (ref) => {
+      // courses passées à cet arrêt depuis 40 min (elles peuvent être en retard) ou qui y arrivent bientôt
+      for (const d of await departures(env, ref, now - 40 * 60e3, t1 + 10 * 60e3, true)) {
+        const key = I.id + '|' + d.e[1] + '|' + d.ymd; if (seen.has(key)) continue; seen.add(key); cands.push(d);
+      }
+    };
+    if (E && E.X) { /* v530 : moteur chargé = véhicules déduits des courses du moteur.
+       Avant, cette branche renvoyait les arrêts de la zone et sautait les courses :
+       « Où suis-je ? » ne détectait donc aucun véhicule. */
+      const c = { lat: (la0 + la1) / 2, lon: (lo0 + lo1) / 2 }, rad = km(c, { lat: la1, lon: lo1 }) * 1000;
+      if (rad > 15000) continue;
+      const refs = engineNear(E, c, rad).filter((x) => x.s[2] >= la0 && x.s[2] <= la1 && x.s[3] >= lo0 && x.s[3] <= lo1).sort((a, b) => a.d - b.d).slice(0, 120);
+      for (const x of refs) await addDeps({ I, g: x.g, k: x.s[5], s: x.s });
+    } else {
+      const g = I.grid || 10, keys = [];
+      for (let x = Math.floor(la0 * g); x <= Math.floor(la1 * g); x++) for (let y = Math.floor(lo0 * g); y <= Math.floor(lo1 * g); y++) { const k = x + '_' + y; if (I.tileSet.has(k)) keys.push(k); }
+      for (const k of keys.slice(0, 12)) {
+        const T = await tile(env, I, k); if (!T) continue;
+        for (const [gi, st] of Object.entries(T.s)) {
+          if (st[2] < la0 || st[2] > la1 || st[3] < lo0 || st[3] > lo1) continue;
+          await addDeps({ I, g: +gi, k });
         }
       }
     }
